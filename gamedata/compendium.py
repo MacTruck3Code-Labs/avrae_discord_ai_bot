@@ -132,12 +132,15 @@ class Compendium:
         self.raw_classes = lookup.get("classes", [])
         self.raw_feats = lookup.get("feats", [])
 
-        ldclient.set_config(ldclient.Config(sdk_key=config.LAUNCHDARKLY_SDK_KEY))
+        if not config.SELF_HOSTED:
+            ldclient.set_config(ldclient.Config(sdk_key=config.LAUNCHDARKLY_SDK_KEY))
 
         # TODO: Try importing Context as a standalone method
         try:
             context = ldclient.Context.create("anonymous-user-start-bot")
-            if ldclient.get().variation("data.monsters.gridfs", context, False) or config.TESTING:
+            if not config.SELF_HOSTED and (
+                ldclient.get().variation("data.monsters.gridfs", context, False) or config.TESTING
+            ):
                 fs = motor.motor_asyncio.AsyncIOMotorGridFSBucket(mdb)
                 data = await fs.open_download_stream_by_name(filename="monsters")
                 gridout = await data.read()

@@ -39,3 +39,7 @@ docs/_build/
 **/WorkingChangelog.md
 
 /shared/coverage.xml
+
+# M1 self-host runtime secrets (never committed or included in images)
+.selfhost-secrets/
+.selfhost-secrets-*/

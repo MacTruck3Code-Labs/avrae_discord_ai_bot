@@ -1,0 +1,92 @@
+# M1 isolated, headless readiness environment; no Discord connection or host ports.
+services:
+  mongo:
+    image: mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+    entrypoint: ["/bin/bash", "/bootstrap/mongo-start.sh"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: bootstrap_admin
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo_root
+    secrets: [mongo_root, mongo_key]
+    volumes:
+      - mongo_data:/data/db
+      - ./docker/selfhost/mongo-start.sh:/bootstrap/mongo-start.sh:ro
+    tmpfs: [/run/mongo-key]
+    networks: [internal]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({hello:1}).ok === 1 ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+  mongo-init:
+    image: mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+    entrypoint: ["mongosh", "--nodb", "--quiet", "/bootstrap/mongo-init.js"]
+    environment:
+      HOME: /tmp
+    depends_on:
+      mongo:
+        condition: service_healthy
+    secrets: [mongo_root, mongo_app]
+    volumes:
+      - ./docker/selfhost/mongo-init.js:/bootstrap/mongo-init.js:ro
+    networks: [internal]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+  redis:
+    image: redis:7.4@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
+    entrypoint: ["/bin/sh", "/bootstrap/redis-start.sh"]
+    secrets: [redis_app]
+    volumes:
+      - redis_data:/data
+      - ./docker/selfhost/redis-start.sh:/bootstrap/redis-start.sh:ro
+    tmpfs: [/run/redis-config]
+    networks: [internal]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_app) redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.selfhost
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      AVRAE_SELF_HOSTED: "1"
+      ENVIRONMENT: development
+      NO_DICECLOUD: "1"
+      NO_DICECLOUDV2: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+    secrets: [mongo_app, redis_app]
+    networks: [internal]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3).status == 200"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    stop_grace_period: 15s
+secrets:
+  mongo_root:
+    file: ${AVRAE_SECRETS_DIR:-.selfhost-secrets}/mongo_root
+  mongo_app:
+    file: ${AVRAE_SECRETS_DIR:-.selfhost-secrets}/mongo_app
+  mongo_key:
+    file: ${AVRAE_SECRETS_DIR:-.selfhost-secrets}/mongo_key
+  redis_app:
+    file: ${AVRAE_SECRETS_DIR:-.selfhost-secrets}/redis_app
+volumes:
+  mongo_data:
+  redis_data:
+networks:
+  internal:
+    internal: true

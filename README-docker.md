@@ -1,5 +1,8 @@
 # Using Docker with Avrae Discord Bot
 
+> This is the inherited upstream Docker guide, not the approved isolated AI DM setup.
+> For M1.1 headless readiness use [the self-host guide](docs/M1_SELFHOST.md).
+
 ## Prerequisites
 
 - [Docker Compose](https://docs.docker.com/compose/install/).

@@ -1,5 +1,7 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M1.1 headless self-host validation: [isolated Docker guide](docs/M1_SELFHOST.md). No live Discord deployment.
+
 **Status: M0 — architecture and planning; AI gameplay is not implemented.** This repository currently contains upstream Avrae code, not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 | Capability | Status |
