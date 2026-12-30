@@ -15,9 +15,9 @@ to the actor, scope and grant revision, reauthorized before use, single-use
 and expires after 120 seconds. No state is changed by this menu. Supplied
 instructions or attachments are not read, echoed or used before ingestion work.
 
-The default backend denies every request until M1.3 supplies a persisted,
-authoritative binding with explicit host/delegated operator roles and current
-character ownership. Synthetic grants in tests are not production enrollment.
+The default backend denies every request. [M1.3](M1_PERSISTENCE.md) binds the
+Mongo authority only after successful headless migration. A current persisted role or
+owned PC is required for the corresponding subcommand. Synthetic grants in tests are not production enrollment.
 No model, mechanics, persisted campaign, operator enrollment, or sourcebook
 ingestion is implemented in M1.2.
 
@@ -38,5 +38,5 @@ registration and synthetic interaction tests, covering expected player/operator
 grants, denied guild/channel/character ownership, missing binding, changed
 campaign, revoked or replayed setup callback, and private send failure. The
 existing upstream regression suite remains unchanged. The existing self-host CI
-smoke checks the real managed bot registration at headless boot; actual
-Discord gateway and persisted authority tests are later milestones.
+smoke checks the real managed bot registration at headless boot; M1.3 tests persisted
+authority using synthetic interactions. Actual Discord gateway tests remain gated.

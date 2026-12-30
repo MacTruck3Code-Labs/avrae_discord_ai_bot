@@ -1,16 +1,18 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M1.3 [managed Mongo persistence](docs/M1_PERSISTENCE.md) includes scoped grants, transactional checkpoints and delivery recovery.
 - M1.2 [managed command boundary](docs/M1_COMMANDS.md): authorization contracts and private command registration; no production campaign authority or Discord login.
 - M1.1 headless self-host validation: [isolated Docker guide](docs/M1_SELFHOST.md). No live Discord deployment.
 
-**Status: M1.2 — headless managed command and authorization boundary; AI gameplay is not implemented.** The self-host image boots in isolation; real campaign membership/persistence and live Discord remain gated. This is not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
+**M1.3 provides headless campaign persistence.** Operator enrollment, live Discord and AI gameplay remain gated. This is not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 | Capability | Status |
 | --- | --- |
 | Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Existing Avrae code; runtime not tested here |
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
-| /avrae-ai dm and /avrae-ai setup | Headless registration and permission contract; default deny until persisted authority |
-| NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
+| /avrae-ai dm and /avrae-ai setup | Headless registration and permission contract; deny without current persisted authority |
+| Campaign persistence | Scoped synthetic PC state, checkpoint journal and outbox |
+| NPC autonomy, reaction orchestration and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
 V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.
@@ -62,7 +64,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. Engine, integrations, database, models, content, ingestion, campaign and prompts remain planned.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. Engine, integrations, content, ingestion, campaign and prompts remain planned.
 
 ## Installation and configuration
 
@@ -117,7 +119,7 @@ Existing [test guide](tests/README.md) describes pytest unit, mocked Discord E2E
 
 ## Persistence, backup and security
 
-Planned: one Mongo replica set, campaign-scoped mechanical snapshots, revisioned state, action journal and outbox; Redis ephemeral; protected original document volume backed up alongside Mongo. Backup procedure to validate: pause writes/imports, take consistent authenticated DB backup and document-volume snapshot, record schema/release/checksum manifest, encrypt and restrict backup; restore into isolated DB/storage, verify hashes and migrations, reconcile outbox and pending reactions before allowing play. Never delete named volumes casually. Exact production commands and recovery objectives are M6 deliverables, not verified here.
+The [M1.3 store](docs/M1_PERSISTENCE.md) uses a Mongo replica set for revisioned campaign state, an action journal and an outbox. Redis is ephemeral. Backing up a protected original document volume alongside Mongo remains planned. Backup procedure to validate: pause writes/imports, take consistent authenticated DB backup and document-volume snapshot, record schema/release/checksum manifest, encrypt and restrict backup; restore into isolated DB/storage, verify hashes and migrations, reconcile outbox and pending reactions before allowing play. Never delete named volumes casually. Exact production commands and recovery objectives are M6 deliverables, not verified here.
 
 Security: deny untrusted callers at transport and services, revalidate interactions, scope all queries/cache keys, prevent legacy bypass, no raw model code/DB operations, filter secrets before model and send, redact logs and disable unnecessary analytics/sync, restrict network and admin tools. Use private content only with processing rights; no public fallback on private delivery failures. Retain GPLv3 license and upstream notices; content licenses separate. See [assessment](docs/REPOSITORY_ASSESSMENT.md) for blockers: empty compendium bootstrap, external service dependencies, non-atomic upstream commits, legacy bypass and untested self-host startup.
 

@@ -1,5 +1,5 @@
 # Implementation plan — V1
-Status: M0 documentation proposal; all runtime acceptance tests below are planned, not implemented/passed. Baseline and evidence in REPOSITORY_ASSESSMENT.md; ADRs 0001–0004 are proposed until human approval. Milestones dependency-ordered; use branch/PR per milestone and human gate. No deploy, paid services or merge by agent. Operator-directed naming revision: /avrae-ai is the single AI slash-command root; dm (player) and setup (operator) are its only direct subcommands, superseding previous command names without aliases.
+This plan records the M0 proposal. See [M1.3 persistence evidence](M1_PERSISTENCE.md) and [replica-set checks](../tests/selfhost/persistence.py) for T04/T06 and partial G09/O01/O02/O03 coverage. Baseline and evidence in REPOSITORY_ASSESSMENT.md; ADRs 0001–0004 are proposed until human approval. Milestones dependency-ordered; use branch/PR per milestone and human gate. No deploy, paid services or merge by agent. Operator-directed naming revision: /avrae-ai is the single AI slash-command root; dm (player) and setup (operator) are its only direct subcommands, superseding previous command names without aliases.
 
 ## M0 — Assessment and architecture documentation
 Objective: reconcile handoff 1.1 with target/upstream evidence. Dependencies: source and reference materials. Components: AGENTS, README, assessment, ADRs and this plan. Tasks: inspect baseline/tree, model signatures, runtime/deps, data licensing, tests/CI; record ownership and gaps; map every acceptance ID. Acceptance: docs distinguish facts/proposals, main unchanged, human review requested; test mapping complete. Required checks: compare branch diff, confirm all 25 IDs and relative links, preserve existing source/workflows/license; no runtime test claims. Risks: static analysis only, private gamedata and provider availability unverified. Done: documentation reviewed and approved; no M1 work until gate.
@@ -35,7 +35,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | G06 | Legal human pause, public wait, private eligible choices | M3 | T16,T17 |
 | G07 | Shield/Counterspell phases, opportunity/ready timing and expiry | M3 | T14,T15 |
 | G08 | NPC legal autonomous choices, never PC | M3 | T18,T30 |
-| G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 |
+| G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 | G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 |
 | S01 | Unauthorized setup/import/approval/read incl forged/model | M4 | T03,T07,T23,T29 |
 | S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 |
@@ -49,9 +49,9 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 |
 | A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30 |
-| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 |
-| O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 |
-| O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 |
+| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
+| O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
+| O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 
 ## Cross-cutting risks and gates
 M1 first: safe local boot, license and dependency audit, scoped adapter + transactional spike; then M2 provider/gameplay; M3 explicit phase hooks; M4 versioned content; M5 templates; M6 integration. Default human reaction policy indefinite pause; edition explicit per campaign; simple authoritative coordinates/grid or graph distances with obstacles proposed, choose unit and rules in M3. No provider chosen or purchased; approve processing rights before external calls. Actual coverage by edition and nested effects must be measured, not assumed. If transaction/adapter or content rights fail, stop dependent work and request human ADR resolution. M0 is ready for human document review, not unconditional runtime readiness.
