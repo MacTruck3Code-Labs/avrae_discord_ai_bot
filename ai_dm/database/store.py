@@ -32,9 +32,16 @@ async def _binding(db, actor: Actor, session) -> tuple[CampaignState, Character 
         raise Denied()
     campaign = CampaignState.parse_obj(document)
     row = await db.dm_character_state.find_one(
-        {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0, "scope": 0}, session=session
+        {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0}, session=session
     )
-    return campaign, Character.parse_obj(row) if row is not None else None
+    if row is None:
+        return campaign, None
+    # Dotted Mongo predicates can match arrays and numerically equal floats.
+    # Validate the actual stored binding before granting access to this PC.
+    scope = row.pop("scope", None)
+    if not isinstance(scope, dict) or Scope.parse_obj(scope) != campaign.scope:
+        raise Denied()
+    return campaign, Character.parse_obj(row)
 
 
 class MongoAuthority:

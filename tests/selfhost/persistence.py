@@ -68,6 +68,10 @@ async def before_restart(bot, store):
     await store.provision(campaign, (PC, Character(character_id="peer", owner_id=PEER.user_id, hp=12)))
     await store.provision(Campaign(scope=B, rules=RULES, operators=()), (PC,))
     await command(cog, PLAYER, DM_PENDING)
+    bad_binding = {"scope": {**A.dict(), "channel_id": 20.0}, "owner_id": 8, "character_id": "invalid", "hp": 1}
+    bad = await db.dm_character_state.insert_one(bad_binding)
+    await command(cog, Actor(PLAYER.guild_id, 20, 8), DENIAL)
+    await db.dm_character_state.delete_one({"_id": bad.inserted_id})
     for actor in (HOST, Actor(2, 20, PLAYER.user_id), Actor(PLAYER.guild_id, 99, PLAYER.user_id)):
         await command(cog, actor, DENIAL)
     for actor, role in ((HOST, OperatorRole.HOST), (DELEGATE, OperatorRole.DELEGATED)):
