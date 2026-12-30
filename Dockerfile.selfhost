@@ -11,6 +11,7 @@ RUN groupadd --gid 10001 avrae && useradd --uid 10001 --gid 10001 --no-create-ho
 WORKDIR /app
 COPY --from=build /opt/venv /opt/venv
 COPY --chown=10001:10001 LICENSE dbot.py ./
+COPY --chown=10001:10001 ai_dm ai_dm/
 COPY --chown=10001:10001 aliasing aliasing/
 COPY --chown=10001:10001 cogs5e cogs5e/
 COPY --chown=10001:10001 cogsmisc cogsmisc/

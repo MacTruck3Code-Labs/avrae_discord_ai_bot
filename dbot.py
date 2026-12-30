@@ -90,7 +90,7 @@ class Avrae(commands.AutoShardedBot):
         )
         super().__init__(
             prefix,
-            help_command=help_command,
+            help_command=None if config.SELF_HOSTED else help_command,
             description=description,
             command_sync_flags=sync_flags,
             activity=options.get("activity"),
@@ -273,6 +273,8 @@ async def on_ready():
 @bot.event
 async def on_interaction(interaction: disnake.Interaction):
     """Cache DM button interactions for cross-shard handling."""
+    if config.SELF_HOSTED:
+        return
     if (
         interaction.guild_id is not None
         or interaction.type != disnake.InteractionType.component
@@ -312,6 +314,12 @@ async def on_interaction(interaction: disnake.Interaction):
 @bot.listen("on_command_error")
 @bot.listen("on_slash_command_error")
 async def command_errors(ctx, error):
+    if config.SELF_HOSTED:
+        from ai_dm.commands import DENIAL, private_reply
+
+        if isinstance(ctx, ApplicationCommandInteraction):
+            await private_reply(ctx, DENIAL)
+        return
     # send error to datadog
     if isinstance(error, CommandInvokeError):
         bot.log_exception(error.original, ctx)
@@ -396,6 +404,8 @@ async def command_errors(ctx, error):
 
 @bot.event
 async def on_message(message):
+    if config.SELF_HOSTED:
+        return
     if message.author.id in bot.muted:
         return
 
@@ -412,6 +422,8 @@ async def on_message(message):
 
 @bot.event
 async def on_command(ctx):
+    if config.SELF_HOSTED:
+        return
     try:
         log.debug(
             "cmd: chan {0.message.channel} ({0.message.channel.id}), serv {0.message.guild} ({0.message.guild.id}), "
@@ -423,6 +435,8 @@ async def on_command(ctx):
 
 @bot.event
 async def on_command_completion(ctx: context.AvraeContext):
+    if config.SELF_HOSTED:
+        return
     logging_enabled = await ctx.bot.ldclient.variation_for_discord_user(
         "analytics.on_command_completion.enabled",
         ctx.author,
@@ -434,6 +448,8 @@ async def on_command_completion(ctx: context.AvraeContext):
 
 @bot.event
 async def on_slash_command_completion(interaction: disnake.ApplicationCommandInteraction):
+    if config.SELF_HOSTED:
+        return
     logging_enabled = await interaction.bot.ldclient.variation_for_discord_user(
         "analytics.on_slash_command_completion.enabled",
         interaction.author,
@@ -443,7 +459,7 @@ async def on_slash_command_completion(interaction: disnake.ApplicationCommandInt
         await producer.produce_slash_command(interaction)
 
 
-for cog in COGS:
+for cog in ("ai_dm.commands",) if config.SELF_HOSTED else COGS:
     bot.load_extension(cog)
 
 if __name__ == "__main__":

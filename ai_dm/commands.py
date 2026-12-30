@@ -1,0 +1,135 @@
+"""Discord transport and private setup menu. No model or game-state mutation."""
+
+import disnake
+from disnake.ext import commands
+
+from ai_dm.permissions import Actor, Denied, DenyAll, authorize
+
+
+DENIAL = "This action is unavailable in your current campaign scope."
+DM_PENDING = "Campaign authorization verified. Gameplay is not available yet."
+SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
+
+
+class CommandService:
+    def __init__(self, authority):
+        self.authority = authority
+
+    async def dispatch(self, actor, operation):
+        return await authorize(self.authority, actor, operation)
+
+    async def dm(self, actor, expected, action):
+        grant = await authorize(self.authority, actor, "dm")
+        if grant != expected or not isinstance(action, str) or not action.strip():
+            raise Denied()
+        return DM_PENDING
+
+    async def setup(self, actor, expected):
+        grant = await authorize(self.authority, actor, "setup")
+        if grant != expected:
+            raise Denied()
+        return SETUP_PENDING
+
+
+async def private_reply(interaction, content, **kwargs):
+    """Never use a channel send or public fallback, including after a failed defer."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(content, ephemeral=True, **kwargs)
+        else:
+            await interaction.response.send_message(content, ephemeral=True, **kwargs)
+    except Exception:
+        # No private data, content echo, exception text, or public retry.
+        return
+
+
+class SetupView(disnake.ui.View):
+    def __init__(self, service, grant):
+        super().__init__(timeout=120)
+        self.service = service
+        self.grant = grant
+        self.used = False
+
+    async def interaction_check(self, interaction):
+        try:
+            actor = Actor.from_interaction(interaction)
+            if actor != self.grant.actor or self.used:
+                raise Denied()
+            await self.service.setup(actor, self.grant)
+            return True
+        except Exception:
+            await private_reply(interaction, DENIAL)
+            return False
+
+    @disnake.ui.button(label="Check setup status", custom_id="avrae-ai:setup:status")
+    async def status(self, button: disnake.ui.Button, interaction: disnake.MessageInteraction):
+        try:
+            actor = Actor.from_interaction(interaction)
+            if actor != self.grant.actor or self.used:
+                raise Denied()
+            # Reauthorize in the service and reserve locally before the await.
+            self.used = True
+            message = await self.service.setup(actor, self.grant)
+            self.stop()
+        except Exception:
+            message = DENIAL
+        await private_reply(interaction, message)
+
+    async def on_error(self, error, item, interaction):
+        await private_reply(interaction, DENIAL)
+
+
+class ManagedCommands(commands.Cog):
+    def __init__(self, bot, authority=None):
+        self.bot = bot
+        self.service = CommandService(authority if authority is not None else DenyAll())
+
+    @commands.slash_command(name="avrae-ai", description="Managed campaign commands", dm_permission=False)
+    async def avrae_ai(self, interaction: disnake.ApplicationCommandInteraction):
+        # Discord invokes this parent for direct subcommands; no separate root action.
+        pass
+
+    @avrae_ai.sub_command(name="dm", description="Describe your character's action")
+    async def dm(self, interaction: disnake.ApplicationCommandInteraction, action: str):
+        try:
+            await interaction.response.defer(ephemeral=True)
+            actor = Actor.from_interaction(interaction)
+            grant = await self.service.dispatch(actor, "dm")
+            message = await self.service.dm(actor, grant, action)
+        except Exception:
+            message = DENIAL
+        await private_reply(interaction, message)
+
+    @avrae_ai.sub_command(name="setup", description="Open the private campaign setup menu")
+    async def setup_campaign(
+        self,
+        interaction: disnake.ApplicationCommandInteraction,
+        instruction: str = None,
+        attachment: disnake.Attachment = None,
+    ):
+        try:
+            await interaction.response.defer(ephemeral=True)
+            actor = Actor.from_interaction(interaction)
+            grant = await self.service.dispatch(actor, "setup")
+            message = await self.service.setup(actor, grant)
+            if instruction is not None or attachment is not None:
+                # No ingestion/download or echo until the corresponding milestone.
+                await private_reply(interaction, message)
+                return
+            await private_reply(interaction, message, view=SetupView(self.service, grant))
+        except Exception:
+            await private_reply(interaction, DENIAL)
+
+
+def setup(bot):
+    bot.add_cog(ManagedCommands(bot))
+
+
+def verify_managed_registration(bot):
+    """Fail headless startup if a legacy command or extra cog is registered."""
+    if set(bot.cogs) != {"ManagedCommands"} or bot.commands or bot.user_commands or bot.message_commands:
+        raise RuntimeError("Unexpected managed-mode command surface")
+    if {cmd.name for cmd in bot.slash_commands} != {"avrae-ai"}:
+        raise RuntimeError("Unexpected managed-mode slash command surface")
+    if set(bot.get_slash_command("avrae-ai").children) != {"dm", "setup"}:
+        raise RuntimeError("Unexpected managed-mode subcommands")
