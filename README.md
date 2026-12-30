@@ -6,7 +6,7 @@
 | --- | --- |
 | Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Existing Avrae code; runtime not tested here |
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
-| /avrae-dm and /setup, NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
+| /avrae-ai dm and /avrae-ai setup, NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
 V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.
@@ -15,8 +15,8 @@ V1 aims at complete play of a supported adventure, not every D&D mechanic, graph
 
 ```mermaid
 flowchart TD
-  P["Player /avrae-dm"] --> D["Discord gateway"]
-  O["Operator /setup"] --> D
+  P["Player /avrae-ai dm"] --> D["Discord gateway"]
+  O["Operator /avrae-ai setup"] --> D
   D --> Auth["Authorization and campaign routing"]
   Auth --> I["Typed intent / LLM provider"]
   Auth --> S["Setup and import"]
@@ -94,9 +94,18 @@ See utils/config.py for exact names/defaults and upstream README for remaining h
 
 ## Intended workflows (not available yet)
 
-Player: the sole planned gameplay slash command is `/avrae-dm action:<natural-language text>` (no old-name alias). Associate/import a character through /avrae-dm, then describe actions. For example, "I check how many arrows I have" returns private inventory without rolling; "I cast fireball at the goblin" validates slots, preparation, range/area, action budget and interrupts, then applies recorded saves/damage; "I look through the bookshelf" uses actual scene data and rolls only if required. On a legal reaction, the bot announces waiting publicly, sends private choices and accepts /avrae-dm or authorized components; NPCs act independently. No legacy commands in managed campaigns.
+The planned AI slash-command root is `/avrae-ai`, with two direct subcommands. The root alone is not executable; no standalone player or setup command aliases are planned. Existing upstream commands are governed by managed-campaign isolation.
 
-Operator: open /setup privately, create campaign and explicitly choose edition, upload authorized text PDF/JSON/Markdown/text or manual entries, review provenance and validation warnings, correct/reject/approve immutable release, explicitly enable selected books and house rules, select adventure version and starting chapter, associate players and start. Secure large-file path planned. Sourcebook activation differs from item grant. Rollback changes manifest only; prior history and pinned items remain intact. No OCR or paid-book downloader.
+| Subcommand | Access | Intended options |
+| --- | --- | --- |
+| `/avrae-ai dm` | Authorized players | Required natural-language `action` text |
+| `/avrae-ai setup` | Authorized operators only | Private menu; optional instruction and supported attachment |
+
+Authorization is enforced per subcommand and service; the shared root must not be administrator-only.
+
+Player: the sole planned gameplay subcommand is `/avrae-ai dm action:<natural-language text>` (no old-name alias). Associate/import a character through /avrae-ai dm, then describe actions. For example, "I check how many arrows I have" returns private inventory without rolling; "I cast fireball at the goblin" validates slots, preparation, range/area, action budget and interrupts, then applies recorded saves/damage; "I look through the bookshelf" uses actual scene data and rolls only if required. On a legal reaction, the bot announces waiting publicly, sends private choices and accepts /avrae-ai dm or authorized components; NPCs act independently. No legacy commands in managed campaigns.
+
+Operator: open /avrae-ai setup privately, create campaign and explicitly choose edition, upload authorized text PDF/JSON/Markdown/text or manual entries, review provenance and validation warnings, correct/reject/approve immutable release, explicitly enable selected books and house rules, select adventure version and starting chapter, associate players and start. Secure large-file path planned. Sourcebook activation differs from item grant. Rollback changes manifest only; prior history and pinned items remain intact. No OCR or paid-book downloader.
 
 ## Testing
 
