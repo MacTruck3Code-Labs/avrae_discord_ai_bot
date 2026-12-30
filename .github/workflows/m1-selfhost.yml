@@ -30,11 +30,15 @@ jobs:
         run: docker compose -f docker-compose.selfhost.yml up --build --wait --wait-timeout 300
       - name: Verify authenticated readiness and denial
         run: docker compose -f docker-compose.selfhost.yml exec -T bot python -m scripts.selfhost.verify_runtime
+      - name: Test isolated campaign transactions before restart
+        run: docker compose -f docker-compose.selfhost.yml exec -T bot python - before < tests/selfhost/persistence.py
       - name: Restart bot and recheck persisted fixture
         run: |
           docker compose -f docker-compose.selfhost.yml restart bot
           docker compose -f docker-compose.selfhost.yml up -d --wait --wait-timeout 120
           docker compose -f docker-compose.selfhost.yml exec -T bot python -m scripts.selfhost.verify_runtime
+      - name: Verify journal and outbox recovery after restart
+        run: docker compose -f docker-compose.selfhost.yml exec -T bot python - after < tests/selfhost/persistence.py
       - name: Report isolated service status
         if: always()
         run: docker compose -f docker-compose.selfhost.yml ps -a
