@@ -135,6 +135,9 @@ def main():
     from gamedata.compendium import compendium
 
     try:
+        from ai_dm.commands import verify_managed_registration
+
+        verify_managed_registration(bot)
         bot.loop.run_until_complete(serve(bot, compendium))
     finally:
         bot.loop.run_until_complete(bot.close())
