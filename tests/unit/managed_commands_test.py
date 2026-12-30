@@ -111,6 +111,21 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await view.interaction_check(replay))
         replay.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
+    async def test_expired_and_stopped_callbacks_denied(self):
+        self.authority.resolve.return_value = OPERATOR
+        for expired in (True, False):
+            view = SetupView(self.cog.service, OPERATOR)
+            if expired:
+                view.deadline = 0
+            else:
+                view.stop()
+            inter = interaction()
+            self.assertFalse(await view.interaction_check(inter))
+            inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+            direct = interaction()
+            await view.children[0].callback(direct)
+            direct.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+
     async def test_revoked_callback_and_no_ingestion(self):
         self.authority.resolve.return_value = OPERATOR
         inter = interaction()

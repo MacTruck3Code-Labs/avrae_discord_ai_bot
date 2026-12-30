@@ -3,13 +3,14 @@
 - M1.2 [managed command boundary](docs/M1_COMMANDS.md): authorization contracts and private command registration; no production campaign authority or Discord login.
 - M1.1 headless self-host validation: [isolated Docker guide](docs/M1_SELFHOST.md). No live Discord deployment.
 
-**Status: M0 — architecture and planning; AI gameplay is not implemented.** This repository currently contains upstream Avrae code, not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
+**Status: M1.2 — headless managed command and authorization boundary; AI gameplay is not implemented.** The self-host image boots in isolation; real campaign membership/persistence and live Discord remain gated. This is not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 | Capability | Status |
 | --- | --- |
 | Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Existing Avrae code; runtime not tested here |
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
-| /avrae-ai dm and /avrae-ai setup, NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
+| /avrae-ai dm and /avrae-ai setup | Headless registration and permission contract; default deny until persisted authority |
+| NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
 V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.
@@ -61,7 +62,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. Planned: ai_dm/commands, permissions, engine, integrations, database, models, content, ingestion, campaign and prompts. These are not present at M0.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. Engine, integrations, database, models, content, ingestion, campaign and prompts remain planned.
 
 ## Installation and configuration
 

@@ -1,5 +1,7 @@
 """Discord transport and private setup menu. No model or game-state mutation."""
 
+import time
+
 import disnake
 from disnake.ext import commands
 
@@ -49,11 +51,15 @@ class SetupView(disnake.ui.View):
         self.service = service
         self.grant = grant
         self.used = False
+        self.deadline = time.monotonic() + 120
+
+    def expired_or_used(self):
+        return self.used or self.is_finished() or time.monotonic() >= self.deadline
 
     async def interaction_check(self, interaction):
         try:
             actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.used:
+            if actor != self.grant.actor or self.expired_or_used():
                 raise Denied()
             await self.service.setup(actor, self.grant)
             return True
@@ -65,7 +71,7 @@ class SetupView(disnake.ui.View):
     async def status(self, button: disnake.ui.Button, interaction: disnake.MessageInteraction):
         try:
             actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.used:
+            if actor != self.grant.actor or self.expired_or_used():
                 raise Denied()
             # Reauthorize in the service and reserve locally before the await.
             self.used = True
