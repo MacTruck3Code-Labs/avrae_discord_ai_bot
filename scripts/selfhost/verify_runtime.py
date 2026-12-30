@@ -18,6 +18,8 @@ def verify():
         assert mongo.avrae.static_data.count_documents({"key": "books"}) == 1
         assert mongo.avrae.static_data.find_one({"key": "books"})["object"] == FIXTURE["object"]
         assert mongo.avrae.selfhost_health.find_one({"_id": "readiness"})["ok"]
+        assert mongo.avrae.dm_schema.find_one({"_id": "managed"})["version"] == 1
+        assert mongo.avrae.selfhost_health.find_one({"_id": "managed"})["transactions"]
         try:
             mongo.admin.command("usersInfo")
         except OperationFailure as exc:

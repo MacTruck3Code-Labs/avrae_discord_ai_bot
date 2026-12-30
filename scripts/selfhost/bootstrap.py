@@ -99,11 +99,20 @@ async def seed_fixture(bot, compendium):
         raise RuntimeError("Compendium fixture did not load")
 
 
+async def bind_store(bot):
+    from ai_dm.database.store import Store
+
+    store = await asyncio.wait_for(Store.open(bot.mdb), timeout=30)
+    bot.get_cog("ManagedCommands").service.authority = store.authority
+    return store
+
+
 async def serve(bot, compendium, port=8080):
     from aiohttp import web
 
     await asyncio.wait_for(verify_dependencies(bot), timeout=20)
     await asyncio.wait_for(seed_fixture(bot, compendium), timeout=20)
+    await bind_store(bot)
     app = web.Application()
 
     async def ready(_):
