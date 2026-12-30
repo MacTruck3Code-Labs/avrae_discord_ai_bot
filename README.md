@@ -1,303 +1,113 @@
-# Avrae Discord Bot
+# Discord AI Dungeon Master (Avrae-based)
 
-[![Avrae Website](http://avrae.io/assets/img/AvraeLogo.jpg)](https://avrae.io/)
+**Status: M0 — architecture and planning; AI gameplay is not implemented.** This repository currently contains upstream Avrae code, not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
-![Build Status](https://github.com/avrae/avrae/workflows/Test/badge.svg)
+| Capability | Status |
+| --- | --- |
+| Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Existing Avrae code; runtime not tested here |
+| Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
+| /dm and /setup, NPC autonomy, reaction orchestration, campaign persistence and sourcebook review | Planned, not operational |
+| Production Docker, backup/restore and integrated gameplay | Not validated |
 
-Avrae is a Discord bot designed to help you and your friends play D&D online.
+V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.
 
-You can join the Avrae Development Discord [here](https://support.avrae.io), and invite Avrae to your own Discord
-server [here](https://invite.avrae.io)!
+## Proposed architecture
 
-## Key Features
-
-### Advanced Dice Roller
-
-With a custom dice parser, Avrae is one of the most advanced dice rollers on Discord, capable of supporting pretty much
-every type of roll needed to play D&D. Advantage, disadvantage, and crits are built in, you can keep, drop, or reroll
-dice as needed, dice can explode, and dice can be bounded.
-
-Want to use the dice roller in your own code? Check out [the code](https://github.com/avrae/d20)!
-
-### Character Sheet Integration
-
-Avrae can read character sheets from D&D Beyond, Dicecloud, or a Google Sheet, automatically generating macros to roll
-attacks, ability checks, and saving throws. A player can then simply use a command to make a check, save, attack, or
-cast, and all necessary rolls will be resolved automatically.
-
-### Initiative Tracking
-
-The initiative tracker is a fast way to track combat in a text channel. It supports automatic combatant sorting, HP, AC,
-resistance, and status effect tracking, and integration with the character sheet manager and 5e content to further
-streamline combat.
-
-### Moddability
-
-Have a feature in mind that isn't already in Avrae? Avrae provides a fully-featured modding API to write your own
-commands, and a place to share them with the community!
-
-Check out [the docs](https://avrae.readthedocs.io/en/latest/aliasing/api.html) and the
-[Alias Workshop](https://avrae.io/dashboard/workshop)!
-
-## Contributing
-
-There are a few options to run Avrae locally. Docker is easier to get started with with less managment of dependencies,
-but slower and more resource-intensive.
-
-### Using Docker (Recommended)
-
-Check out [README-docker.md](README-docker.md).
-
-### Building Manually
-
-#### Dependencies
-
-**Services/OS**
-
-- Ubuntu 18.04+ or other UNIX system (Windows is compatible but untested)
-- Redis Server 4+ (<https://redis.io/download>)
-- MongoDB Community Server 3.6+ (<https://www.mongodb.com/try/download/community>)
-- Python 3.8+ (<https://www.python.org/downloads/>)
-
-**Support Files**
-
-You'll need to create a Google Drive Service Account. You can find instructions on how to do
-this [here](https://gspread.readthedocs.io/en/latest/oauth2.html).
-
-Follow steps 1-7 in the **For Bots: Using Service Account** portion. Rename the JSON `avrae-google.json` and put it in
-the project root.
-
-**Python Packages**
-
-We recommend using a [Virtual Environment](https://docs.python.org/3/library/venv.html) for Avrae development to prevent
-package installs from polluting the global Python install. You can create and active a virtual environment by running:
-
-```bash
-$ python3 --version  # to ensure that you are creating a venv from the right python version
-$ python3 -m venv venv
-$ source venv/bin/activate
-# if the venv was set up correctly, you should see (venv) before your username in the terminal
-# run these commands to check the installed version and path
-(venv) $ python --version
-Python 3.X.X
-(venv) $ pip --version
-pip X.Y.Z from (project root)/venv/lib/python3.X/site-packages/pip (python 3.X)
+```mermaid
+flowchart TD
+  P["Player /dm"] --> D["Discord gateway"]
+  O["Operator /setup"] --> D
+  D --> Auth["Authorization and campaign routing"]
+  Auth --> I["Typed intent / LLM provider"]
+  Auth --> S["Setup and import"]
+  I --> R["Rules and action coordinator"]
+  R --> Q["Reaction coordinator"]
+  R --> V["Avrae adapter"]
+  R --> W["World and adventure"]
+  S --> C["Versioned content and retrieval"]
+  C --> R
+  C --> W
+  V --> J["Transactional repository / journal"]
+  Q --> J
+  W --> J
+  S --> J
+  J --> M[("MongoDB")]
+  S --> F[("Protected document volume")]
+  J --> N["Filtered outcome / narrator"]
+  N --> D
+  D -. "Upstream coordination" .-> Redis[("Redis")]
 ```
 
-To install the dependencies, run:
-
-```bash
-(venv) $ pip install -r requirements.txt
+```mermaid
+stateDiagram-v2
+  [*] --> Proposed
+  Proposed --> Rejected: invalid
+  Proposed --> Validated
+  Validated --> Checkpoint
+  Checkpoint --> Waiting: eligible human
+  Waiting --> Checkpoint: verified response or configured decline
+  Checkpoint --> Checkpoint: legal NPC or nested trigger
+  Checkpoint --> Committed: execute and persist
+  Committed --> Delivered: filtered narration or summary
+  Committed --> Committed: retry delivery only
+  Rejected --> [*]
+  Delivered --> [*]
 ```
 
-*Optional* - You can install the `avrae-automation-common` and `draconic` dependencies from your local filesystem
-rather than pip+git, to make working on depended libraries in parallel easier:
+Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Motor/PyMongo, MongoDB and Redis. LLM provider remains configurable; no paid provider chosen. Proposed local replica set for atomic commits; no PostgreSQL or extra vector database. Campaign-scoped snapshots reuse Avrae models; separate inventory, world, reaction and content records avoid global state and bypass. See [ADRs](docs/decisions/).
 
-```bash
-(venv) $ pip install /path/to/automation-common -e
-(venv) $ pip install /path/to/draconic -e
+## Repository layout
+
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. Planned: ai_dm/commands, permissions, engine, integrations, database, models, content, ingestion, campaign and prompts. These are not present at M0.
+
+## Installation and configuration
+
+Verified from manifests, not a successful boot: Dockerfile uses linux/amd64 Python 3.10, pip, Git dependencies (Draconic master and automation-common v4.4.0), and downloads an AWS CA bundle. Compose requires Docker/Compose, builds bot, and starts MongoDB, Redis 7 and mongo-express. Native development uses Python 3.10, Git, pip, MongoDB and Redis. A real Discord test application/token is required for live bot use, not mocked tests. Upstream README's older minimum versions are not a tested compatibility matrix. Production readiness requires pinned DB images and dependency revisions, verified no-private-service startup and lawful game data.
+
+For source inspection/development only:
+
+```sh
+git clone https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot.git
+cd avrae_discord_ai_bot
+python3.10 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt -r tests/requirements.txt
 ```
 
-Any changes to the library will immediately be picked up in avrae without requiring a reinstall of the library.
+Do not run the existing Compose stack on an exposed host: it publishes database/admin/cache ports, uses sample root credentials and copies the build context. No .dockerignore was present in the baseline; M1 must exclude secrets and private files from images, not merely Git. Existing Docker instructions are upstream development notes only; never use down -v on campaign storage. For an authorized isolated development environment after reviewing these issues, the existing commands are docker compose config --quiet and docker compose up --build with docker/env supplied privately. No AI command will become available by running them. Do not start against production data. M1 will provide a safe self-host profile, example config, health checks, local data bootstrap, no-op external clients, and a verified start/stop procedure; M6 will validate deployment and restore.
 
-#### Environment Variables
+| Existing environment variable | Meaning / caveat |
+| --- | --- |
+| DISCORD_BOT_TOKEN | Own bot token for live connection; never commit |
+| TESTING, ENVIRONMENT | Existing dev mode / environment; TESTING uses presence/truthiness, not string false |
+| MONGO_URL, MONGODB_DB_NAME | Mongo URI (localhost default), database (avrae default) |
+| REDIS_URL, REDIS_DB_NUM | Redis endpoint/db; localhost default |
+| NO_DICECLOUD, NO_DICECLOUDV2, DCV2_NO_AUTH | External integration controls; verify startup behavior |
+| DICECLOUD_USER/PASS/TOKEN, DICECLOUDV2_USER/PASS | Conditional external sheet integration |
+| GOOGLE_SERVICE_ACCOUNT | Conditional Google service account JSON; fallback avrae-google.json |
+| DDB_AUTH_SERVICE_URL, DDB_AUTH_SECRET, DDB_AUTH_WATERDEEP_SECRET, CHARACTER_COMPUTATION_ENDPOINT | Hosted DDB services, not required target functionality |
+| LAUNCHDARKLY_SDK_KEY, KAFKA_BOOTSTRAP_SERVER, KAFKA_API_KEY/SECRET, DD_SERVICE | Hosted flag, analytics and telemetry integrations; disable in self-host profile |
+| DRACONIC_SIGNATURE_SECRET, DEFAULT_PREFIX, NUM_CLUSTERS, NUM_SHARDS, RELOAD_INTERVAL, HEALTHCHECK_PORT | Upstream signing, command, cluster, data reload and health settings; review before use |
+| DISCORD_OWNER_USER_ID | Upstream test/owner setup, not a substitute for scoped operator authorization |
 
-| Name                             | Description                                                                                                                                                                      | Used For                      | Set By (dev)         | Set By (prod)                     | Required?       |
-|----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------|----------------------|-----------------------------------|-----------------|
-| `DISCORD_BOT_TOKEN`              | The bot token used to authenticate to the Discord API. See "Discord Bot Token", below.                                                                                           | Connecting to the Discord API | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `TESTING`                        | Whether the bot is running in a dev environment. See "Testing Env Var", below. Also set if `test` arg supplied in CLI.                                                           | Enabling certain debug logs   | you                  | N/A                               | no              |
-| `ENVIRONMENT`                    | The environment the bot is running in. Defaults to `development` if `TESTING` is set, or `production` otherwise.                                                                 | Logs (e.g. Datadog)            | set to `development` | Terraform                         | **yes**         |
-| `GIT_COMMIT_SHA`                 | The commit SHA of the running deploy.                                                                                                                                            | Cluster coordination key      | N/A                  | Docker via GH Actions             | *prod only*     |
-| `NUM_CLUSTERS`                   | The number of clusters (ECS tasks) Avrae is running across. Defaults to 1.                                                                                                       | Cluster coordination          | N/A                  | Terraform                         | *prod only*     |
-| `NUM_SHARDS`                     | An explicit override for the number of shards to run across all shards. Defaults to dynamic value from Discord.                                                                  | Cluster coordination          | N/A                  | Terraform (nightly/stg)           | no              |
-| `RELOAD_INTERVAL`                | An interval to automatically reload gamedata at, in seconds. Defaults to 0. This should be set to 0.                                                                             | Loading gamedata              | N/A                  | N/A                               | no              |
-| `ECS_CONTAINER_METADATA_URI`     | <https://docs.aws.amazon.com/AmazonECS/latest/userguide/task-metadata-endpoint-v3-fargate.html>                                                                                  | Cluster coordination          | N/A                  | AWS Fargate                       | *prod only*     |
-| `MONSTER_TOKEN_ENDPOINT`         | The base URL that monster token paths defined in monster gamedata are relative to.                                                                                               | `!token`                      | N/A                  | Terraform                         | *prod only*     |
-| `DDB_MEDIA_S3_BUCKET_DOMAIN`     | The S3 bucket domain for DDB media assets, such as character avatars.                                                                                                            | `!token`                      | N/A                  | Terraform                         | *prod only*     |
-| `DRACONIC_SIGNATURE_SECRET`      | The secret used to sign signatures in the Draconic API's `signature()` function. Defaults to `secret`.                                                                           | Aliasing                      | optional             | AWS Secrets Manager via Terraform | *prod only*     |
-| `MONGO_URL`                      | The connection URL used to connect to MongoDB. Defaults to `mongodb://localhost:27017`.                                                                                          | Connecting to database        | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `MONGODB_DB_NAME`                | The name of the database in Mongo to use. Defaults to `avrae`.                                                                                                                   | Connecting to database        | optional             | Terraform                         | no              |
-| `REDIS_URL`                      | The connection URL used to connect to Redis. Defaults to `redis://localhost:6379/0`.                                                                                             | Connecting to database        | you                  | Terraform                         | **yes**         |
-| `REDIS_DB_NUM`                   | The database number to use in Redis. Defaults to `0`.                                                                                                                            | Connecting to database        | optional             | Terraform                         | no              |
-| `DEFAULT_PREFIX`                 | The default command prefix. Defaults to `!`.                                                                                                                                     | Running commands              | optional             | Terraform                         | no              |
-| `DD_SERVICE`                     | The name of the service, used for DataDog. If not set, disables DataDog tracing and profiling.                                                                                   | Monitoring                    | optional             | Terraform                         | *prod only*     |
-| `NO_DICECLOUD`                   | If set, disables Dicecloud v1 connections in the running bot. Defaults to true if `DICECLOUD_USER` is not set.                                                                   | CI                            | optional             | N/A                               | no              |
-| `DICECLOUD_USER`                 | The [Dicecloud v1](https://v1.dicecloud.com) username of the bot account.                                                                                                        | Sheet Import                  | you                  | Terraform                         | **yes**         |
-| `DICECLOUD_PASS`                 | The Dicecloud v1 password of the bot account.                                                                                                                                    | Sheet Import                  | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `DICECLOUD_TOKEN`                | The Dicecloud v1 API key of the bot account.                                                                                                                                     | Sheet Import                  | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `NO_DICECLOUDV2`                 | If set, disables Dicecloud v2 connections in the running bot.                                                                                                                    | CI                            | optional             | N/A                               | no              |
-| `DCV2_NO_AUTH`                   | If set, connects to Dicecloud v2 without any form of authentication. As such, any imported sheets must be public. Defaults to true if `DICECLOUDV2_USER` is not set.             | CI                            | optional             | N/A                               | no              |
-| `DICECLOUDV2_USER`               | The [Dicecloud v2](https://dicecloud.com) username of the bot account.                                                                                                           | Sheet Import                  | you                  | Terraform                         | **yes**         |
-| `DICECLOUDV2_PASS`               | The Dicecloud v2 password of the bot account.                                                                                                                                    | Sheet Import                  | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `GOOGLE_SERVICE_ACCOUNT`         | The contents of the [Google Drive Service Account](https://gspread.readthedocs.io/en/latest/oauth2.html) JSON key file. Defaults to a file named `avrae-google.json` if not set. | Sheet Import                  | you                  | AWS Secrets Manager via Terraform | **yes**         |
-| `DDB_AUTH_SECRET`                | The secret used to sign JWT claims to exchange Discord user info for a STT via the Auth Service.                                                                                 | Entitlements                  | 1Password            | AWS Secrets Manager via Terraform | *DDB team only* |
-| `DDB_AUTH_WATERDEEP_SECRET`      | The secret used to verify JWTs returned from the Auth Service.                                                                                                                   | Entitlements                  | 1Password            | AWS Secrets Manager via Terraform | *DDB team only* |
-| `DDB_AUTH_AUDIENCE`              | Override a verification for the `aud` claim of an Auth Service JWT. Defaults to `avrae.io`.                                                                                      | Entitlements                  | N/A                  | N/A                               | no              |
-| `DDB_AUTH_ISSUER`                | Override a verification for the `iss` claim of an Auth Service JWT. Defaults to `dndbeyond.com`.                                                                                 | Entitlements                  | N/A                  | N/A                               | no              |
-| `DDB_AUTH_EXPIRY_SECONDS`        | Override a JWT's lifetime for the Discord -> STT exchange. Defaults to 5 minutes (300).                                                                                          | Entitlements                  | N/A                  | N/A                               | no              |
-| `DDB_AUTH_SERVICE_URL`           | The base URL for requests to the DDB Auth Service. If not set, all entitlements code is disabled.                                                                                | Entitlements                  | 1Password            | Terraform                         | *DDB team only* |
-| `DYNAMO_REGION`                  | The AWS region to search for resources in. This controls more than Dynamo. Defaults to `us-east-1`.                                                                              | Entitlements                  | 1Password            | Terraform                         | *DDB team only* |
-| `DYNAMO_ENTITLEMENTS_TABLE`      | The name of the DynamoDB table to query for entitlements data. Defaults to `entitlements-live`.                                                                                  | Entitlements                  | 1Password            | Terraform                         | *DDB team only* |
-| `AWS_ACCESS_KEY_ID`              | The AWS Access Key ID to connect to AWS resources.                                                                                                                               | Entitlements                  | 1Password            | AWS Fargate                       | *DDB team only* |
-| `AWS_SECRET_ACCESS_KEY`          | The AWS Secret Access Key to connect to AWS resources.                                                                                                                           | Entitlements                  | 1Password            | AWS Fargate                       | *DDB team only* |
-| `NLP_KINESIS_DELIVERY_STREAM`    | The name of the AWK Kinesis Firehose delivery stream used to ingest NLP events.                                                                                                  | UPenn NLP                     | N/A                  | Terraform                         | no              |
-| `CHARACTER_COMPUTATION_ENDPOINT` | The API endpoint used to call the Character Computation lambda.                                                                                                                  | Sheet Import                  | you                  | Terraform                         | *DDB team only* |
-| `DDB_WATERDEEP_URL`              | The base URL for requests to the Waterdeep monoloth. Defaults to `https://www.dndbeyond.com`.                                                                                    | Campaign Link                 | 1Password            | Terraform                         | no              |
-| `DDB_GAMELOG_ENDPOINT`           | The endpoint used to post Game Log events to the Game Log. Defaults to `https://game-log-rest-live.dndbeyond.com/v1`.                                                            | Campaign Link                 | 1Password            | Terraform                         | no              |
-| `DDB_CHARACTER_SERVICE_URL`      | The base URL for requests to the Character Service. Defaults to `https://character-service.dndbeyond.com/character/v5`.                                                          | Campaign Link                 | 1Password            | Terraform                         | no              |
-| `DDB_SCDS_SERVICE_URL`           | The base URL for requests to the Simple Character Data Store. Defaults to `https://character-service-scds.dndbeyond.com/v2`.                                                     | Campaign Link                 | 1Password            | Terraform                         | no              |
-| `LAUNCHDARKLY_SDK_KEY`           | The [LaunchDarkly SDK Key](https://docs.launchdarkly.com/sdk/server-side/python).                                                                                                | Feature Flags                 | 1Password            | AWS Secrets Manager via Terraform | *DDB team only* |
-| `DBL_TOKEN`                      | The Discord Bot List API token.                                                                                                                                                  | Updating server count         | N/A                  | AWS Secrets Manager via Terraform | no              |
+See utils/config.py for exact names/defaults and upstream README for remaining hosted knobs. Planned configuration (names not finalized): operator IDs/roles, guild and campaign scope, LLM endpoint/model/credential/budgets, protected content directory/limits, explicit edition, timeout and data retention policies. No new variables are implemented in M0.
 
-**Discord Bot Token**
+## Intended workflows (not available yet)
 
-To create a Discord bot user, go to the [Discord Developer Portal](https://discord.com/developers/).
+Player: associate/import a character through /dm, then describe actions. For example, "I check how many arrows I have" returns private inventory without rolling; "I cast fireball at the goblin" validates slots, preparation, range/area, action budget and interrupts, then applies recorded saves/damage; "I look through the bookshelf" uses actual scene data and rolls only if required. On a legal reaction, the bot announces waiting publicly, sends private choices and accepts /dm or authorized components; NPCs act independently. No legacy commands in managed campaigns.
 
-1. **Create the application**
-   - Click `New Application`, give it a name, then click `Create`.
-   - Copy the `Application ID` from `General Information` (you'll need this for the invite link).
+Operator: open /setup privately, create campaign and explicitly choose edition, upload authorized text PDF/JSON/Markdown/text or manual entries, review provenance and validation warnings, correct/reject/approve immutable release, explicitly enable selected books and house rules, select adventure version and starting chapter, associate players and start. Secure large-file path planned. Sourcebook activation differs from item grant. Rollback changes manifest only; prior history and pinned items remain intact. No OCR or paid-book downloader.
 
-2. **Configure the bot**
-   - Navigate to the `Bot` tab.
-   - Under `Privileged Gateway Intents`, enable `Message Content Intent`.
-   - Click `Save Changes`.
+## Testing
 
-3. **Generate the bot token**
-   - Still on the `Bot` tab, scroll down to `Token`.
-   - Reset the `Bot Token` by clicking `Reset Token` (verify authentication if prompted).
-   - Copy the token - this will be your `DISCORD_BOT_TOKEN` for the configuration.
+Existing [test guide](tests/README.md) describes pytest unit, mocked Discord E2E and gamedata simulations. Use dedicated disposable Mongo/Redis, install tests/requirements.txt, set NO_DICECLOUD=1, DISCORD_OWNER_USER_ID to a test ID, MONGO_URL and REDIS_URL to isolated services, TESTING=1. Existing CI command: pytest -m "not gamedata" tests/. Fixture-only simulations require TEST_GAMEDATA_BASE_PATH and TEST_SIMULATION_BASE_PATH as needed; don't run privileged gamedata workflow or use private data. Existing docker-compose.ci.yml uses separate test image but sample credentials and published ports: isolate it and never point at gameplay DB. No tests executed or claimed passed in M0. See plan for proposed test IDs.
 
-4. **Add bot to your server**
-   - Use this URL to invite your bot: `https://discordapp.com/oauth2/authorize?permissions=274878295104&scope=bot&client_id=YOUR_APPLICATION_ID`
-   - Replace `YOUR_APPLICATION_ID` with the Application ID you copied earlier.
-   - Select your server from the dropdown and authorize the bot.
+## Persistence, backup and security
 
-**Testing Env Var**
+Planned: one Mongo replica set, campaign-scoped mechanical snapshots, revisioned state, action journal and outbox; Redis ephemeral; protected original document volume backed up alongside Mongo. Backup procedure to validate: pause writes/imports, take consistent authenticated DB backup and document-volume snapshot, record schema/release/checksum manifest, encrypt and restrict backup; restore into isolated DB/storage, verify hashes and migrations, reconcile outbox and pending reactions before allowing play. Never delete named volumes casually. Exact production commands and recovery objectives are M6 deliverables, not verified here.
 
-The `TESTING` env var, if present, enables/disables the following:
+Security: deny untrusted callers at transport and services, revalidate interactions, scope all queries/cache keys, prevent legacy bypass, no raw model code/DB operations, filter secrets before model and send, redact logs and disable unnecessary analytics/sync, restrict network and admin tools. Use private content only with processing rights; no public fallback on private delivery failures. Retain GPLv3 license and upstream notices; content licenses separate. See [assessment](docs/REPOSITORY_ASSESSMENT.md) for blockers: empty compendium bootstrap, external service dependencies, non-atomic upstream commits, legacy bypass and untested self-host startup.
 
-- Dicecloud Client: Meteor debug logs enabled
-- cogs.publicity: Discord Bot List update disabled
-- config: `ENVIRONMENT` set to `development` by default if not manually set
-- Discord Application Commands: enables command sync debug logs and command testing guilds
+## Roadmap
 
-#### Running
-
-```bash
-(venv) $ python dbot.py test
-```
-
-<details>
-  <summary>VSCode launch.json Template</summary>
-
-  ```json
-    {
-      "version": "0.2.0",
-      "configurations": [
-        {
-          "name": "Run Avrae",
-          "type": "python",
-          "request": "launch",
-          "program": "dbot.py",
-          "console": "integratedTerminal",
-          "env": {
-            "DISCORD_BOT_TOKEN":" ",
-            "DISCORD_OWNER_USER_ID": " ",
-            "DICECLOUD_USER": " ",
-            "DICECLOUD_PASS": " ",
-            "DICECLOUD_TOKEN": " ",
-            "DICECLOUDV2_USER": " ",
-            "DICECLOUDV2_PASS": " ",
-            "MONGO_URL": " ",
-            "REDIS_URL": " ",
-            "ENVIRONMENT": " ",
-            "DDB_AUTH_SECRET": " ",
-            "DYNAMO_REGION": " ",
-            "DYNAMO_ENTITLEMENTS_TABLE": " ",
-            "DDB_AUTH_SERVICE_URL": " ",
-            "AWS_ACCESS_KEY_ID": " ",
-            "AWS_SECRET_ACCESS_KEY": " ",
-            "DDB_AUTH_WATERDEEP_SECRET": " ",
-            "CHARACTER_COMPUTATION_ENDPOINT": " ",
-            "DDB_WATERDEEP_URL": " ",
-            "DDB_GAMELOG_ENDPOINT": " ",
-            "DDB_CHARACTER_SERVICE_URL": " ",
-            "DDB_SCDS_SERVICE_URL": " ",
-            "LAUNCHDARKLY_SDK_KEY": " "
-          }
-        }
-      ]
-    }
-  ```
-
-</details>
-
-### Testing
-
-This repo contains a pytest test suite that mocks a number of interactions between Avrae and the Discord API, and runs
-end-to-end tests between user input, bot output, and database state.
-
-These tests can be found in `tests/`.
-
-#### Dependencies
-
-```bash
-(venv) $ pip install -r tests/requirements.txt
-```
-
-#### Running
-
-Tests can either be run using Docker Compose, or manually.
-
-**Docker**
-
-```bash
-docker-compose -f docker-compose.ci.yml -p avrae up -d --build
-docker logs -f avrae_tests_1
-```
-
-Once tests complete, it is recommended to clean up the containers with `docker-compose down`.
-
-**Manually**
-
-```bash
-(venv) $ TESTING=1 pytest tests/
-```
-
-In either case, you should set `NO_DICECLOUD=1`.
-
-### Docs
-
-Avrae uses Sphinx to generate documentation for the Aliasing API and Automation Engine. The source for this
-documentation can be found in `docs/`.
-
-By default, each push to `master` will trigger a new build of the docs at <https://avrae.readthedocs.io/en/latest/>.
-
-You can also build the docs manually:
-
-```bash
-# install dependencies
-(venv) $ cd docs
-(venv) $ pip install -r requirements.txt
-# build and open browser
-(venv) $ make preview
-# build
-(venv) $ make html
-```
-
-### Committing, Formatting, and Linting
-
-Avrae uses [Black](https://black.readthedocs.io/) to format and lint its Python code.
-Black is automatically run on every commit via pre-commit hook, and takes its configuration options from the `pyproject.toml` file.
-
-The pre-commit hook is installed by by running `pre-commit install` from the repo root.
-The hook's configuration is governed by the `.pre-commit-config.yaml` file.
-
-#### Dependencies
-
-In order to run `pre-commit` or `black`, they must be installed.
-These dependencies are contained within the `test/requirements.txt` file, and can be installed like so:
-
-```bash
-(venv) $ pip install -r test/requirements.txt
-```
+M0 assessment/docs → M1 runtime/state → M2 natural-language gameplay → M3 interruptions/NPCs → M4 setup/import → M5 adventure → M6 integrated validation. Each gate requires human review. See [traceability and tests](docs/IMPLEMENTATION_PLAN.md). Do not deploy, purchase or merge on behalf of the approver.
