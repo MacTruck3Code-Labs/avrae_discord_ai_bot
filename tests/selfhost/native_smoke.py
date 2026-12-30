@@ -128,10 +128,12 @@ def native(mongod, redis_server):
                 "AVRAE_SELF_HOSTED": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
-            code = (
+            config = (
                 "from pathlib import Path\n"
                 "from scripts.selfhost.bootstrap import configure, serve\n"
                 f"configure(Path({str(directory)!r}), mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
+            )
+            code = config + (
                 "from dbot import bot\n"
                 "from gamedata.compendium import compendium\n"
                 "try:\n"
@@ -155,6 +157,14 @@ def native(mongod, redis_server):
                 wait_for(ready, 40)
                 assert scoped.avrae.static_data.count_documents({"key": "books"}) == 1
                 assert scoped.avrae.selfhost_health.find_one({"_id": "readiness"})["ok"]
+                stage = ("before", "after")[index]
+                test = config + f"from tests.selfhost.persistence import run; run({stage!r})"
+                probe = start([sys.executable, "-c", test], stage, env)
+                if probe.wait(timeout=60) != 0:
+                    raise RuntimeError("Managed persistence checks failed")
+                for line in (temp / (stage + ".log")).read_text().splitlines():
+                    if line.startswith("PASS "):
+                        print(line, flush=True)
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")
@@ -164,7 +174,7 @@ def native(mongod, redis_server):
         except Exception:
             # Output only nonsensitive messages; logs may contain generated secrets, remain private.
             print("Native smoke failed; inspecting sanitized local logs", file=sys.stderr)
-            for name in ("bot-0", "bot-1"):
+            for name in ("bot-0", "bot-1", "before", "after"):
                 path = temp / (name + ".log")
                 if path.exists():
                     message = path.read_text()
