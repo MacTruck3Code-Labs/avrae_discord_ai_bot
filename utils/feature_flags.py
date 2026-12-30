@@ -5,6 +5,7 @@ Asyncio wrapper for launchdarkly client to ensure flag evaluation is not a block
 from typing import Optional, TYPE_CHECKING
 
 import ldclient
+from utils import config as bot_config
 from ldclient.config import Config
 
 if TYPE_CHECKING:
@@ -17,7 +18,9 @@ class AsyncLaunchDarklyClient(ldclient.LDClient):
 
     def __init__(self, loop, sdk_key, *args, **kwargs):
         super().__init__(
-            config=Config(sdk_key=sdk_key)
+            config=Config(
+                sdk_key="local-offline" if bot_config.SELF_HOSTED else sdk_key, offline=bot_config.SELF_HOSTED
+            )
         )  # Required for SDK 8.0 and above. *args, **kwargs are not supported
         self.loop = loop
 

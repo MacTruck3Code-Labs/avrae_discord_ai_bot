@@ -117,7 +117,7 @@ class Avrae(commands.AutoShardedBot):
         self.launch_max_concurrency = 1
 
         # ddb entitlements
-        if config.TESTING and config.DDB_AUTH_SERVICE_URL is None:
+        if config.SELF_HOSTED or (config.TESTING and config.DDB_AUTH_SERVICE_URL is None):
             self.ddb = BeyondClientBase()
         else:
             self.ddb = BeyondClient(self.loop)
@@ -127,7 +127,8 @@ class Avrae(commands.AutoShardedBot):
 
         # ddb game log
         self.glclient = GameLogClient(self)
-        self.glclient.init()
+        if not config.SELF_HOSTED:
+            self.glclient.init()
 
         # liveness endpoint for the ECS container healthCheck
         self.health_server = HealthServer(self)
@@ -446,6 +447,8 @@ for cog in COGS:
     bot.load_extension(cog)
 
 if __name__ == "__main__":
+    if config.SELF_HOSTED:
+        raise SystemExit("Self-host mode requires the isolated bootstrap entrypoint.")
     faulthandler.enable()  # assumes we log errors to stderr, traces segfaults
     bot.state = "run"
     bot.loop.create_task(compendium.reload_task(bot.mdb))

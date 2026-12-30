@@ -40,7 +40,8 @@ class GameLogClient(BaseClient):
 
     async def close(self):
         await self.http.close()
-        self.gl_task.cancel()
+        if self.gl_task is not None:
+            self.gl_task.cancel()
 
     # ==== campaign helpers ====
     async def create_campaign_link(self, ctx, campaign_id: str, overwrite=False):

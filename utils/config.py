@@ -7,6 +7,7 @@ import sys
 
 
 # ==== bot config constants / env vars ====
+SELF_HOSTED = os.getenv("AVRAE_SELF_HOSTED") == "1"
 TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
 TESTING = bool(os.environ.get("TESTING")) or "test" in sys.argv
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production" if not TESTING else "development")

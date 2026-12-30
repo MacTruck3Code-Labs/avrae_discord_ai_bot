@@ -1,0 +1,185 @@
+"""Local native equivalent of the M1 app smoke, not a Docker Compose test.
+
+Requires separately verified MongoDB and Redis binaries (never downloads/runs against
+host services). Starts only disposable loopback processes in a temporary directory.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+from pymongo import MongoClient
+from pymongo.errors import OperationFailure
+import redis
+
+from scripts.selfhost.generate_secrets import generate
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait_for(fn, seconds=30):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if fn():
+                return
+        except Exception:
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("Timed out waiting for local smoke prerequisite")
+
+
+def native(mongod, redis_server):
+    with tempfile.TemporaryDirectory(prefix="avrae-native-") as temp:
+        temp = Path(temp)
+        directory = temp / "secrets"
+        generate(directory)
+        root = (directory / "mongo_root").read_text().strip()
+        app = (directory / "mongo_app").read_text().strip()
+        cache = (directory / "redis_app").read_text().strip()
+        key = temp / "mongo.key"
+        key.write_text((directory / "mongo_key").read_text())
+        key.chmod(0o400)
+        (temp / "db").mkdir()
+        redis_config = temp / "redis.conf"
+        mp, rp, hp = free_port(), free_port(), free_port()
+        redis_config.write_text(f'bind 127.0.0.1\nport {rp}\nrequirepass {cache}\ndir {temp}\nsave ""\n')
+        redis_config.chmod(0o600)
+        procs = []
+
+        def start(args, name, env=None):
+            with (temp / (name + ".log")).open("w") as log:
+                proc = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+            procs.append(proc)
+            return proc
+
+        def stop(proc):
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise RuntimeError("Local service failed graceful shutdown")
+
+        try:
+            start(
+                [
+                    mongod,
+                    "--dbpath",
+                    str(temp / "db"),
+                    "--port",
+                    str(mp),
+                    "--bind_ip",
+                    "127.0.0.1",
+                    "--nounixsocket",
+                    "--replSet",
+                    "avrae-rs",
+                    "--keyFile",
+                    str(key),
+                ],
+                "mongo",
+            )
+            start([redis_server, str(redis_config)], "redis")
+            local = MongoClient(f"mongodb://127.0.0.1:{mp}/?directConnection=true", serverSelectionTimeoutMS=800)
+            wait_for(lambda: local.admin.command("hello").get("ok"))
+            local.admin.command(
+                "replSetInitiate", {"_id": "avrae-rs", "members": [{"_id": 0, "host": f"127.0.0.1:{mp}"}]}
+            )
+            wait_for(lambda: local.admin.command("hello").get("isWritablePrimary"))
+            local.admin.command("createUser", "bootstrap_admin", pwd=root, roles=["root"])
+            admin = MongoClient(
+                f"mongodb://bootstrap_admin:{root}@127.0.0.1:{mp}/admin?directConnection=true",
+                serverSelectionTimeoutMS=800,
+            )
+            admin.avrae.command("createUser", "avrae_app", pwd=app, roles=[{"role": "readWrite", "db": "avrae"}])
+            try:
+                local.avrae.static_data.find_one()
+                raise AssertionError("Anonymous Mongo read was allowed")
+            except OperationFailure:
+                pass
+            local.close()
+            admin.close()
+            c = redis.Redis(host="127.0.0.1", port=rp, password=cache)
+            wait_for(c.ping)
+            try:
+                redis.Redis(host="127.0.0.1", port=rp).get("anything")
+                raise AssertionError("Anonymous Redis read was allowed")
+            except redis.exceptions.AuthenticationError:
+                pass
+            c.close()
+
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(temp),
+                "AVRAE_SELF_HOSTED": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+            code = (
+                "from pathlib import Path\n"
+                "from scripts.selfhost.bootstrap import configure, serve\n"
+                f"configure(Path({str(directory)!r}), mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
+                "from dbot import bot\n"
+                "from gamedata.compendium import compendium\n"
+                "try:\n"
+                f"    bot.loop.run_until_complete(serve(bot, compendium, {hp}))\n"
+                "finally:\n"
+                "    bot.loop.run_until_complete(bot.close())\n"
+            )
+
+            def ready():
+                with urllib.request.urlopen(f"http://127.0.0.1:{hp}/ready", timeout=1) as response:
+                    return response.status == 200 and response.read() == b"ready"
+
+            scoped = MongoClient(f"mongodb://avrae_app:{app}@127.0.0.1:{mp}/avrae?replicaSet=avrae-rs")
+            try:
+                scoped.admin.command("usersInfo")
+                raise AssertionError("App user unexpectedly has admin privileges")
+            except OperationFailure:
+                pass
+            for index in range(2):
+                bot = start([sys.executable, "-c", code], f"bot-{index}", env)
+                wait_for(ready, 40)
+                assert scoped.avrae.static_data.count_documents({"key": "books"}) == 1
+                assert scoped.avrae.selfhost_health.find_one({"_id": "readiness"})["ok"]
+                stop(bot)
+                if bot.returncode != 0:
+                    raise RuntimeError("Headless app shutdown failed")
+                print("PASS: authenticated inherited bot boot/readiness/shutdown", index + 1, flush=True)
+            scoped.close()
+            print("PASS: anonymous access denied; app admin denied; fixture remained unique on restart")
+        except Exception:
+            # Output only nonsensitive messages; logs may contain generated secrets, remain private.
+            print("Native smoke failed; inspecting sanitized local logs", file=sys.stderr)
+            for name in ("bot-0", "bot-1"):
+                path = temp / (name + ".log")
+                if path.exists():
+                    message = path.read_text()
+                    for value in (root, app, cache):
+                        message = message.replace(value, "[redacted]")
+                    print(message[-2500:], file=sys.stderr)
+            raise
+        finally:
+            for proc in reversed(procs):
+                stop(proc)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mongod", required=True)
+    parser.add_argument("--redis-server", required=True)
+    args = parser.parse_args()
+    native(args.mongod, args.redis_server)

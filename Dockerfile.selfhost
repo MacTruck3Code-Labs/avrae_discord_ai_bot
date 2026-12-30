@@ -1,0 +1,26 @@
+FROM python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/selfhost/requirements.lock /tmp/requirements.lock
+RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.lock \
+    && /opt/venv/bin/pip check
+
+FROM python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370
+ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AVRAE_SELF_HOSTED=1
+RUN groupadd --gid 10001 avrae && useradd --uid 10001 --gid 10001 --no-create-home avrae
+WORKDIR /app
+COPY --from=build /opt/venv /opt/venv
+COPY --chown=10001:10001 LICENSE dbot.py ./
+COPY --chown=10001:10001 aliasing aliasing/
+COPY --chown=10001:10001 cogs5e cogs5e/
+COPY --chown=10001:10001 cogsmisc cogsmisc/
+COPY --chown=10001:10001 confluent_client confluent_client/
+COPY --chown=10001:10001 ddb ddb/
+COPY --chown=10001:10001 gamedata gamedata/
+COPY --chown=10001:10001 res res/
+COPY --chown=10001:10001 ui ui/
+COPY --chown=10001:10001 utils utils/
+COPY --chown=10001:10001 scripts/selfhost/bootstrap.py scripts/selfhost/bootstrap.py
+COPY --chown=10001:10001 scripts/selfhost/verify_runtime.py scripts/selfhost/verify_runtime.py
+USER 10001:10001
+ENTRYPOINT ["python", "-m", "scripts.selfhost.bootstrap"]
