@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -24,6 +25,17 @@ def interaction(actor=ACTOR):
         followup=SimpleNamespace(send=AsyncMock()),
         channel=SimpleNamespace(send=AsyncMock()),
     )
+
+
+def fresh_component():
+    inter = interaction()
+    inter.response.is_done.return_value = False
+
+    async def defer(**kwargs):
+        inter.response.is_done.return_value = True
+
+    inter.response.defer.side_effect = defer
+    return inter
 
 
 class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
@@ -84,6 +96,95 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
                 await self.cog.dm.callback(self.cog, inter, "look")
                 inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
+    async def test_invalid_identifiers_and_actor_types(self):
+        actor = Actor(1, 2, 1)
+        grant = replace(OPERATOR, actor=actor, character_owner_id=1)
+        for field, operation, values in [
+            ("campaign_id", "setup", ["", "  ", None, 7, True]),
+            ("character_id", "dm", ["", "  ", None, 7, True]),
+            ("character_owner_id", "dm", [True, 1.0, "1", 0, -1, None]),
+        ]:
+            for value in values:
+                with self.subTest(field=field, value=value), self.assertRaises(Denied):
+                    self.authority.resolve.return_value = replace(grant, **{field: value})
+                    await self.cog.service.dispatch(actor, operation)
+        for invalid in (None, Actor(True, 2, 1), Actor(1, 2.0, 1), Actor(1, 2, True), Actor(1, 2, 0)):
+            self.authority.resolve.return_value = replace(grant, actor=invalid)
+            with self.assertRaises(Denied):
+                await self.cog.service.dispatch(actor, "setup")
+            with self.assertRaises(Denied):
+                await self.cog.service.dispatch(invalid, "setup")
+
+    async def test_operator_without_character(self):
+        for role in (OperatorRole.HOST, OperatorRole.DELEGATED):
+            grant = Grant(ACTOR, "campaign-a", 1, operator_role=role)
+            self.authority.resolve.return_value = grant
+            self.assertEqual(await self.cog.service.setup(ACTOR, grant), SETUP_PENDING)
+            with self.assertRaises(Denied):
+                await self.cog.service.dispatch(ACTOR, "dm")
+
+    async def test_dispatch_defers_before_blocking_lookup_and_reserves_once(self):
+        view = SetupView(self.cog.service, OPERATOR)
+        inter = fresh_component()
+        entered = [asyncio.Event(), asyncio.Event()]
+        release = [asyncio.Event(), asyncio.Event()]
+
+        async def resolve(actor):
+            index = self.authority.resolve.await_count - 1
+            entered[index].set()
+            await release[index].wait()
+            return OPERATOR
+
+        self.authority.resolve.side_effect = resolve
+        task = asyncio.create_task(view._scheduled_task(view.children[0], inter))
+        try:
+            await asyncio.wait_for(entered[0].wait(), 2)
+            inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
+            release[0].set()
+            await asyncio.wait_for(entered[1].wait(), 2)
+            concurrent = fresh_component()
+            await view.children[0].callback(concurrent)
+            concurrent.response.send_message.assert_awaited_once_with(DENIAL, ephemeral=True)
+        finally:
+            for event in release:
+                event.set()
+            await task
+        self.assertEqual(self.authority.resolve.await_count, 2)
+        inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
+        inter.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
+        inter.channel.send.assert_not_awaited()
+
+    async def test_component_defer_failure_denies_without_lookup(self):
+        view = SetupView(self.cog.service, OPERATOR)
+        for handler in (view.interaction_check, view.children[0].callback):
+            inter = fresh_component()
+            inter.response.defer.side_effect = RuntimeError("failed")
+            self.assertFalse(await handler(inter))
+            inter.response.send_message.assert_awaited_once_with(DENIAL, ephemeral=True)
+            inter.followup.send.assert_not_awaited()
+            inter.channel.send.assert_not_awaited()
+        self.authority.resolve.assert_not_awaited()
+
+    async def test_expiry_or_stop_during_each_lookup(self):
+        for direct in (False, True):
+            for stop in (False, True):
+                with self.subTest(direct=direct, stop=stop):
+                    view = SetupView(self.cog.service, OPERATOR)
+
+                    async def resolve(actor):
+                        if stop:
+                            view.stop()
+                        else:
+                            view.deadline = 0
+                        return OPERATOR
+
+                    self.authority.resolve.side_effect = resolve
+                    inter = fresh_component()
+                    handler = view.children[0].callback if direct else view.interaction_check
+                    self.assertFalse(await handler(inter))
+                    inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
+                    inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+
     async def test_service_rechecks_binding_and_campaign(self):
         self.authority.resolve.return_value = replace(PLAYER, campaign_id="campaign-b")
         with self.assertRaises(Denied):
@@ -106,6 +207,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
         valid = interaction()
         self.assertTrue(await view.interaction_check(valid))
         await view.children[0].callback(valid)
+        valid.response.defer.assert_not_awaited()
         valid.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
         replay = interaction()
         self.assertFalse(await view.interaction_check(replay))

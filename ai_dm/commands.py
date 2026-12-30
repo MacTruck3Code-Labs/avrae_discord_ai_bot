@@ -45,6 +45,11 @@ async def private_reply(interaction, content, **kwargs):
         return
 
 
+async def defer_component(interaction):
+    if not interaction.response.is_done():
+        await interaction.response.defer(with_message=True, ephemeral=True)
+
+
 class SetupView(disnake.ui.View):
     def __init__(self, service, grant):
         super().__init__(timeout=120)
@@ -53,15 +58,18 @@ class SetupView(disnake.ui.View):
         self.used = False
         self.deadline = time.monotonic() + 120
 
-    def expired_or_used(self):
-        return self.used or self.is_finished() or time.monotonic() >= self.deadline
+    def expired(self):
+        return self.is_finished() or time.monotonic() >= self.deadline
 
     async def interaction_check(self, interaction):
         try:
             actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.expired_or_used():
+            if actor != self.grant.actor or self.used or self.expired():
                 raise Denied()
+            await defer_component(interaction)
             await self.service.setup(actor, self.grant)
+            if self.used or self.expired():
+                raise Denied()
             return True
         except Exception:
             await private_reply(interaction, DENIAL)
@@ -71,11 +79,14 @@ class SetupView(disnake.ui.View):
     async def status(self, button: disnake.ui.Button, interaction: disnake.MessageInteraction):
         try:
             actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.expired_or_used():
+            if actor != self.grant.actor or self.used or self.expired():
                 raise Denied()
             # Reauthorize in the service and reserve locally before the await.
             self.used = True
+            await defer_component(interaction)
             message = await self.service.setup(actor, self.grant)
+            if self.expired():
+                raise Denied()
             self.stop()
         except Exception:
             message = DENIAL
