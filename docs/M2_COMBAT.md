@@ -1,5 +1,7 @@
 # M2.5 · Headless attack and spell automation (#10)
 
+For multi-PC turn order and budgets, see [M3.1](M3_INITIATIVE.md). This page describes the earlier single-action fixture.
+
 An associated player in a [provisioned synthetic encounter](../tests/selfhost/persistence.py)
 can submit either of these actions through the registered player command.
 
