@@ -26,7 +26,14 @@ class Actor:
     @classmethod
     def from_interaction(cls, interaction):
         actor = cls(interaction.guild_id, interaction.channel_id, interaction.author.id)
-        if not actor.valid():
+        channel = getattr(interaction, "channel", None)
+        guild = getattr(channel, "guild", None)
+        if (
+            not actor.valid()
+            or getattr(channel, "id", actor.channel_id) != actor.channel_id
+            or getattr(guild, "id", actor.guild_id) != actor.guild_id
+            or getattr(getattr(interaction, "guild", None), "id", actor.guild_id) != actor.guild_id
+        ):
             raise Denied()
         return actor
 

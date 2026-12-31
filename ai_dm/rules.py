@@ -8,7 +8,7 @@ from ai_dm.database.models import Identifier, Record, Rules, Scope
 
 Layer = Literal["house", "specific", "general", "supplement", "discretionary"]
 PRECEDENCE = ("house", "specific", "general", "supplement", "discretionary")
-Step = Literal["pre_action", "pre_cast", "roll", "hit", "damage", "movement", "post_action"]
+Step = Literal["pre_action", "pre_cast", "roll", "hit", "damage", "movement", "post_action", "end_turn", "start_turn"]
 Target = Literal["bookshelf", "door", "goblin"]
 
 

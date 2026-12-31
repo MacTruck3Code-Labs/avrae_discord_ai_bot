@@ -142,6 +142,42 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Denied):
                 await self.cog.service.dispatch(ACTOR, "dm")
 
+    async def test_combat_ack_does_not_wait_for_authority_or_an_earlier_submission(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_lookup(actor):
+            entered.set()
+            await release.wait()
+            return None
+
+        self.authority.resolve.side_effect = slow_lookup
+        self.cog.service.gameplay = SimpleNamespace(reserve_combat=AsyncMock(), execute=AsyncMock())
+        requests, tasks = [], []
+        try:
+            for number in (41, 42):
+                inter = interaction()
+                inter.id = number
+                acknowledged = asyncio.Event()
+
+                async def acknowledge(**kwargs):
+                    acknowledged.set()
+
+                inter.response.defer.side_effect = acknowledge
+                requests.append(inter)
+                tasks.append(asyncio.create_task(invoke(self.cog, "avrae-dm", inter, action="End my turn")))
+                await asyncio.wait_for(acknowledged.wait(), 2)
+                await asyncio.wait_for(entered.wait(), 2)
+                inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            self.authority.resolve.assert_awaited_once_with(ACTOR)
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+        self.cog.service.gameplay.reserve_combat.assert_not_awaited()
+        self.cog.service.gameplay.execute.assert_not_awaited()
+        for inter in requests:
+            inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+            inter.channel.send.assert_not_awaited()
+
     async def test_dispatch_defers_before_blocking_lookup_and_reserves_once(self):
         view = SetupView(self.cog.service, OPERATOR)
         inter = fresh_component()

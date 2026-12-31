@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M3.1 [scoped initiative](docs/M3_INITIATIVE.md) tracks PC turns and action budgets in provisioned headless encounters. Use `/avrae-dm action:I end my turn.` to advance when no decision is pending.
 - M2.7 [private D&D Beyond refresh](docs/M2_REFRESH.md) applies host-reviewed offline Avrae exports after player confirmation.
 - M2.6 [outcome narration and delivery](docs/M2_NARRATION.md) shares observable combat and exploration outcomes in the campaign channel by default and sends mechanics privately to the actor.
 - M2.5 [headless combat](docs/M2_COMBAT.md) resolves synthetic Fireball and Spark Lance actions with private, recoverable results.

@@ -1,11 +1,12 @@
-"""Closed synthetic encounters. No turn advancement, reaction decisions or active initiative."""
+"""Closed synthetic encounters with optional scoped initiative."""
 
 from typing import Literal
 
 from pydantic import Field, StrictBool, conint, root_validator
 
 from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
-from ai_dm.intent import CombatAction
+from ai_dm.initiative import Round, Timed, Turns, end_turn, spend
+from ai_dm.intent import CombatAction, Drill, EndTurn
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
@@ -25,21 +26,73 @@ class Target(Record):
     effects: tuple[Identifier, ...]
 
 
-class Encounter(Record):
-    encounter_id: Identifier
-    public_result: StrictBool | None = True
+class View(Record):
     facts: SceneFacts
     known_attacks: tuple[Identifier, ...]
     caster_effects: tuple[Identifier, ...]
     clear_path: StrictBool | None = Field(...)
     area_complete: StrictBool | None = Field(...)
+
+    def match(self, aim: Subject) -> Subject | None:
+        candidates = [s for s in self.facts.subjects if s.target == aim.target]
+        if len(candidates) == 1 and candidates[0].instance_id == aim.instance_id:
+            return candidates[0]
+        return None
+
+
+class Encounter(View):
+    encounter_id: Identifier
+    public_result: StrictBool | None = True
     targets: tuple[Target, ...]
+    others: tuple[View, ...] = ()
+    turns: Turns | None = None
+
+    def for_player(self, owner_id: int, character_id: str) -> "Encounter":
+        for view in (self, *self.others):
+            if (view.facts.owner_id, view.facts.character_id) == (owner_id, character_id):
+                if view is self:
+                    return self
+                original = View(**self.dict(include=set(View.__fields__)))
+                others = tuple(original if item is view else item for item in self.others)
+                return self.copy(update={**{key: getattr(view, key) for key in View.__fields__}, "others": others})
+        raise Denied()
+
+    def shared_target(self, aim: Subject) -> bool:
+        # The party sentence names the target. Knowing the same label or another goblin is insufficient.
+        for view in (self, *self.others):
+            subject = view.match(aim)
+            if subject is None or subject.visible is not True:
+                return False
+        return self.observable_actor()
+
+    def observable_actor(self) -> bool:
+        return self.public_result is True and (
+            self.turns is None or self.turns.member(self.facts.owner_id, self.facts.character_id).visible is True
+        )
+
+    def blocked(self) -> bool:
+        return any(f.interrupts != () for f in (self.facts, *(v.facts for v in self.others)))
 
     @root_validator(skip_on_failure=True)
     def distinct(cls, values):
         targets = values["targets"]
         if not 1 <= len(targets) <= 8 or len({t.instance_id for t in targets}) != len(targets):
             raise ValueError("Invalid NPC roster")
+        turns = values["turns"]
+        primary = values["facts"]
+        views = [primary, *(v.facts for v in values["others"])]
+        if not turns:
+            if len(views) != 1 or primary.turn == "initiative":
+                raise ValueError("Missing initiative")
+        elif (
+            turns.scope != primary.manifest.scope
+            or turns.rules != primary.manifest.rules
+            or turns.encounter_id != values["encounter_id"]
+            or len(views) != len(turns.order)
+            or {(s.owner_id, s.character_id) for s in turns.order} != {(v.owner_id, v.character_id) for v in views}
+            or any(v.manifest != primary.manifest or v.turn != "initiative" or v.action_available for v in views)
+        ):
+            raise ValueError("Unbound initiative")
         return values
 
 
@@ -47,6 +100,8 @@ class Attempt(Entry):
     encounter_id: Identifier
     public_result: StrictBool = False
     request: CombatAction
+    grant: Timed | None = None
+    round_num: Round | None = None
     definition: Definition
     subject: Subject
     affected: tuple[Target, ...]
@@ -77,7 +132,16 @@ class CombatEntry(Attempt):
             or values["waiting"]
             or values["committed_revision"] != values["revision"] + 1
             or values["definition"].rules != values["rules"]
-            or values["costs"] != costs(values["definition"])
+            or (values["request"].kind == "extra_lance") != bool(values["grant"])
+            or (
+                values["grant"]
+                and (
+                    values["grant"].kind != "extra_lance"
+                    or values["grant"].character_id != values["character_id"]
+                    or values["grant"].round_num != values["round_num"]
+                )
+            )
+            or values["costs"] != costs(values["definition"], values["grant"])
         ):
             raise ValueError("Incomplete combat result")
         if casting:
@@ -127,6 +191,7 @@ class CombatEntry(Attempt):
             or self.actor_id != facts.owner_id
             or self.character_id != facts.character_id
             or self.encounter_id != encounter.encounter_id
+            or bool(self.round_num) != bool(encounter.turns)
             or self.subject not in facts.subjects
             or self.subject.target != self.request.target
             or self.definition != select(facts.manifest, self.subject, self.request.spell_id, self.request.attack_id)
@@ -135,15 +200,18 @@ class CombatEntry(Attempt):
 
     def summary(self, encounter: Encounter) -> str:
         self.validate_scene(encounter)
+        budget = ""
+        if self.round_num is not None:
+            budget = " Extra action spent." if self.grant else " Action spent."
         if self.request.spell_id:
-            return f"You rolled {self.rolls[0].total} fire damage and spent one level 3 spell slot."
+            return f"You rolled {self.rolls[0].total} fire damage and spent one level 3 spell slot.{budget}"
         outcome = self.impacts[0].outcome
         damage = f" Lightning damage roll: {self.rolls[1].total}." if len(self.rolls) == 2 else ""
-        return f"Spark Lance: {outcome}. Attack roll: {self.rolls[0].total}.{damage} One charge spent."
+        return f"Spark Lance: {outcome}. Attack roll: {self.rolls[0].total}.{damage} One charge spent.{budget}"
 
     def observable(self, encounter: Encounter) -> Fact | None:
         # Only the disclosed aim subject can be identified. The area roster is DM-only.
-        if not self.public_result or encounter.public_result is not True or self.subject.visible is not True:
+        if not self.public_result or not encounter.shared_target(self.subject) or self.subject.visible is not True:
             return None
         aim = next((impact for impact in self.impacts if impact.instance_id == self.subject.instance_id), None)
         if aim is None or self.subject.target != "goblin" or self.subject not in encounter.facts.subjects:
@@ -167,7 +235,7 @@ def supported(rule: Definition, request: CombatAction) -> bool:
     )
 
 
-def costs(rule: Definition) -> tuple[Cost, ...]:
+def costs(rule: Definition, grant: Timed | None = None) -> tuple[Cost, ...]:
     result = rule.resolution
     if isinstance(result, Cast):
         resource = f"slot:{result.level}"
@@ -175,13 +243,25 @@ def costs(rule: Definition) -> tuple[Cost, ...]:
         resource = f"counter:{result.counter}"
     else:
         raise Denied()
-    return (Cost(resource_id="action", amount=1), Cost(resource_id=resource, amount=1))
+    return (Cost(resource_id=grant.event_id if grant else "action", amount=1), Cost(resource_id=resource, amount=1))
 
 
 def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, interaction_id: int) -> Attempt | Block:
     from ai_dm.integrations.avrae import Detached
 
     facts = encounter.facts
+    grant = None
+    if encounter.turns:
+        if encounter.blocked():
+            return Block.INTERRUPT
+        spent = spend(state, encounter.turns, request.kind)
+        if isinstance(spent, Block):
+            return spent
+        if request.kind == "extra_lance":
+            grant = next(e for e in encounter.turns.events if e.event_id == spent[1].resource_id)
+        facts = facts.copy(update={"turn": "own", "action_available": True})
+    elif request.kind == "extra_lance":
+        return Block.TIMING
     frame = Frame(**facts.dict(), revision=state.revision)
     plan = validate(state, frame, request, interaction_id)
     if isinstance(plan, Block):
@@ -199,8 +279,14 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
     if isinstance(effect, Cast):
         if encounter.area_complete is not True or any(t.from_center is None for t in encounter.targets):
             return Block.GEOMETRY
-        if aim.distance <= 20:
-            return Block.EFFECT  # Would also require PC damage.
+        # Each linked PC must be known to be outside the blast around this exact instance.
+        # Do not assume a hidden or absent subject means a safe distance.
+        for view in (encounter, *encounter.others):
+            subject = view.match(aim)
+            if subject is None or subject.distance is None:
+                return Block.GEOMETRY
+            if subject.distance <= 20:
+                return Block.EFFECT  # Would also require PC damage.
         affected = tuple(t for t in encounter.targets if t.from_center <= 20)
     elif isinstance(effect, Attack):
         source = state.character.sheet.beyond
@@ -225,12 +311,136 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         waiting=False,
         hp=state.character.hp,
         rolls=(),
-        costs=costs(rule),
+        costs=costs(rule, grant),
+        grant=grant,
+        round_num=encounter.turns.round_num if encounter.turns else None,
         encounter_id=encounter.encounter_id,
-        public_result=encounter.public_result is True,
+        public_result=encounter.shared_target(aim),
         request=request,
         definition=rule,
         subject=aim,
         affected=affected,
         dc_or_bonus=Detached(state).combat_modifier(effect),
     )
+
+
+class TurnEntry(Entry):
+    encounter_id: Identifier
+    public_result: StrictBool = False
+    request: EndTurn | Drill
+    round_num: Round
+    active_id: Identifier
+    expired: tuple[Timed, ...]
+
+    @root_validator(skip_on_failure=True)
+    def checked(cls, v):
+        kind = v["request"].kind
+        cost = {"signal": "bonus", "brace": "reaction", "footwork": "movement"}.get(kind)
+        expected = (Cost(resource_id=cost, amount=10 if cost == "movement" else 1),) if cost else ()
+        if (
+            v["waiting"]
+            or v["previous_phase_id"]
+            or v["rolls"]
+            or v["costs"] != expected
+            or v["rules"].edition != "2014"
+            or v["committed_revision"] != v["revision"] + 1
+            or v["phase"] != Phase(action_id=f'combat:{v["interaction_id"]}', phase_id="resolve")
+            or (v["active_id"] == v["character_id"]) != (kind != "brace")
+            or (v["expired"] and kind != "end_turn")
+        ):
+            raise ValueError("Invalid economy receipt")
+        return v
+
+    def validate_scene(self, encounter: Encounter) -> None:
+        turns = encounter.turns
+        if (
+            not turns
+            or self.scope != turns.scope
+            or self.rules != turns.rules
+            or self.encounter_id != turns.encounter_id
+            or self.actor_id != encounter.facts.owner_id
+            or self.character_id != encounter.facts.character_id
+        ):
+            raise Denied()
+
+    def summary(self, encounter: Encounter) -> str:
+        self.validate_scene(encounter)
+        return {
+            "end_turn": f"You ended your turn in round {self.round_num}.",
+            "signal": "You gave the signal and spent your bonus action.",
+            "brace": "You braced and spent your reaction.",
+            "footwork": "You practiced footwork and spent 10 feet of movement.",
+        }[self.request.kind]
+
+    def observable(self, encounter: Encounter) -> Fact | None:
+        if not self.public_result or not encounter.observable_actor():
+            return None
+        if not any(s.character_id == self.active_id and s.visible is True for s in encounter.turns.order):
+            return None
+        return {"end_turn": Fact.END, "signal": Fact.SIGNAL, "brace": Fact.BRACE, "footwork": Fact.FOOTWORK}[
+            self.request.kind
+        ]
+
+
+def prepare_turn(
+    state: PlayerState,
+    encounter: Encounter,
+    request: EndTurn | Drill,
+    interaction_id: int,
+    roster: tuple[PlayerState, ...],
+) -> tuple[TurnEntry, Turns] | Block:
+    turns = encounter.turns
+    if not turns:
+        return Block.TIMING
+    if encounter.blocked() or state.pending:
+        return Block.INTERRUPT
+    if (state.character.character_id, state.character.owner_id) != (
+        encounter.facts.character_id,
+        encounter.facts.owner_id,
+    ):
+        raise Denied()
+    if encounter.caster_effects or any(v.caster_effects for v in encounter.others):
+        return Block.EFFECT
+    if isinstance(request, EndTurn):
+        change = end_turn(state, turns, roster)
+        if isinstance(change, Block):
+            return change
+        updated, expired = change
+        costs = ()
+    else:
+        if not encounter.facts.can_act:
+            return Block.PREREQUISITE
+        if request.kind == "brace" and encounter.public_result is not True:
+            return Block.TIMING
+        change = spend(state, turns, request.kind)
+        if isinstance(change, Block):
+            return change
+        updated, cost = change
+        if request.kind == "signal" and not encounter.observable_actor():
+            updated = updated.replace(signal_visible=False)
+        costs, expired = (cost,), ()
+    entry = TurnEntry(
+        scope=state.scope,
+        rules=state.rules,
+        revision=state.revision,
+        committed_revision=state.revision + 1,
+        actor_id=state.character.owner_id,
+        character_id=state.character.character_id,
+        interaction_id=interaction_id,
+        phase=Phase(action_id=f"combat:{interaction_id}", phase_id="resolve"),
+        waiting=False,
+        hp=state.character.hp,
+        rolls=(),
+        costs=costs,
+        request=request,
+        encounter_id=encounter.encounter_id,
+        public_result=encounter.observable_actor() and turns.active.visible is True,
+        round_num=turns.round_num,
+        active_id=turns.active.character_id,
+        expired=expired,
+    )
+    return entry, updated
+
+
+def receipt(row: dict) -> CombatEntry | TurnEntry:
+    return TurnEntry.parse_obj(row) if "active_id" in row else CombatEntry.parse_obj(row)

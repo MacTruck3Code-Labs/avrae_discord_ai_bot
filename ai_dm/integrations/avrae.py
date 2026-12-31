@@ -1,4 +1,4 @@
-"""Detached, single-PC Avrae primitives. No bot, live context, native storage or command parsing."""
+"""Detached Avrae primitives. No bot, live context, native storage or command parsing."""
 
 from copy import deepcopy
 import json
@@ -21,6 +21,7 @@ from cogs5e.utils import checkutils
 from utils.argparser import ParsedArguments
 from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
 
+from ai_dm.initiative import Turns, authorize_turn
 from ai_dm.combat import Attempt, CombatEntry, Impact, supported
 from ai_dm.rules import Attack, Cast, Check, Passive, Save
 from ai_dm.database.models import Beyond, Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
@@ -364,3 +365,50 @@ class Detached:
                     record("lightning", hit.damage_roll, 8)
             impacts.append(Impact(instance_id=block.name, outcome=outcome, damage=damage, hp=block.hp))
         return CombatEntry(**attempt.dict(exclude={"rolls"}), rolls=rolls, faces=faces, impacts=impacts)
+
+
+def advance(state: PlayerState, turns: Turns, roster: tuple[PlayerState, ...]) -> tuple[int, int, set[str]]:
+    """Restore the pinned Avrae cursor and linked PCs without native IDs, lookups, caches or commits."""
+
+    turns = Turns.parse_obj(turns.dict())
+    if (
+        len(roster) != len(turns.order)
+        or authorize_turn(state, turns) != turns.active
+        or roster[turns.current] != state
+    ):
+        raise Unsupported()
+    # The host supplies resolved initiative ties. Re-sorting by live modifiers after a refresh would change order.
+    linked = []
+    combat = Combat(
+        str(state.scope.channel_id),
+        0,
+        0,
+        CombatOptions(),
+        None,
+        combatants=linked,
+        round_num=turns.round_num,
+        turn_num=turns.active.initiative,
+        current_index=turns.current,
+    )
+    for index, (seat, player) in enumerate(zip(turns.order, roster, strict=True)):
+        if authorize_turn(player, turns) != seat or player.revision != state.revision:
+            raise Unsupported()
+        char = Detached(player)._char
+        member = PlayerCombatant.from_character(char, None, combat, seat.owner_id, seat.initiative, True)
+        member.index = index
+        linked.append(member)
+    for event in sorted(turns.events, key=lambda e: e.priority):
+        member = next(c for c in linked if c.character_id == event.character_id)
+        member.add_effect(
+            InitiativeEffect(
+                combat,
+                member,
+                event.event_id,
+                event.event_id,
+                end_round=event.round_num,
+                end_on_turn_end=event.boundary == "end",
+            )
+        )
+    combat.advance_turn()
+    remaining = {effect.id for member in linked for effect in member.get_effects()}
+    return combat.round_num, combat.index, {e.event_id for e in turns.events} - remaining

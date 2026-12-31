@@ -152,10 +152,22 @@ async def interpret(provider: Provider, grant: Grant, action: str) -> Interpreta
     return fallback
 
 
+class Drill(Proposal):
+    kind: Literal["signal", "footwork", "brace"]
+
+
+def local_turn(action: str) -> EndTurn | Drill | None:
+    phrase = action.strip().lower().removesuffix(".").removesuffix("!").removeprefix("i ")
+    if phrase in ("end my turn", "finish my turn", "end turn"):
+        return EndTurn(kind="end_turn")
+    kind = {"give the signal": "signal", "practice footwork": "footwork", "brace on the signal": "brace"}.get(phrase)
+    return Drill(kind=kind) if kind else None
+
+
 class CombatAction(Proposal):
     """Affirmative local requests only. Never proposed by the provider."""
 
-    kind: Literal["fireball", "spark_lance"]
+    kind: Literal["fireball", "spark_lance", "extra_lance"]
     target: Literal["goblin"]
 
     @property
@@ -164,7 +176,7 @@ class CombatAction(Proposal):
 
     @property
     def attack_id(self) -> str | None:
-        return self.kind if self.kind == "spark_lance" else None
+        return "spark_lance" if self.kind in ("spark_lance", "extra_lance") else None
 
 
 def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
@@ -173,6 +185,7 @@ def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
         return None
     for kind, phrase in (
         ("fireball", r"cast fireball(?: (?:at|on) (?:the )?(goblin|it))?"),
+        ("extra_lance", r"attack (?:the )?(goblin|it) with (?:my |the )?spark lance using my extra action"),
         ("spark_lance", r"attack (?:the )?(goblin|it) with (?:my |the )?spark lance"),
     ):
         match = re.fullmatch(rf"(?:i )?{phrase}[.!]?", text)
