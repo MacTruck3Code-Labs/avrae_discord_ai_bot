@@ -4,6 +4,7 @@ from typing import Literal
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
+from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
@@ -819,11 +820,7 @@ class Store:
             or entry.character_id != pc.character_id
             or entry.rules != campaign.rules
             or entry.committed_revision > campaign.revision
-            or (
-                fighting
-                and (entry.geometry if isinstance(entry, combat.CombatEntry) else entry.path)
-                and entry.committed_revision != campaign.revision
-            )
+            or (fighting and entry.spatial and entry.committed_revision != campaign.revision)
         ):
             raise Denied()
         return entry
@@ -834,7 +831,36 @@ class Store:
         fighting = isinstance(entry, combat.CombatEntry | combat.TurnEntry)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         query = _scene_query(entry.scope, entry.actor_id, entry.character_id, fighting)
-        current = await collection.find_one(query, {"_id": 0}, session=session)
+        if fighting and entry.spatial and session is None:
+            # Final dispatch needs one fresh snapshot of both visibility and revision. A turn can
+            # commit after the outbox check even when it leaves every position unchanged.
+            rows = (
+                await collection.with_options(read_concern=ReadConcern("snapshot"))
+                .aggregate([
+                    {"$match": query},
+                    {
+                        "$lookup": {
+                            "from": "dm_campaigns",
+                            "pipeline": [{"$match": entry.scope.query()}, {"$project": {"_id": 0}}],
+                            "as": "_audience_campaign",
+                        }
+                    },
+                    {"$project": {"_id": 0}},
+                ])
+                .to_list(length=2)
+            )
+            if len(rows) != 1 or len(rows[0]["_audience_campaign"]) != 1:
+                raise Denied()
+            current = rows[0]
+            campaign = CampaignState.parse_obj(current.pop("_audience_campaign")[0])
+            if (
+                campaign.scope != entry.scope
+                or campaign.rules != entry.rules
+                or campaign.revision != entry.committed_revision
+            ):
+                raise Denied()
+        else:
+            current = await collection.find_one(query, {"_id": 0}, session=session)
         scene = _scene(current, fighting)
         if fighting:
             scene = scene.for_player(entry.actor_id, entry.character_id)

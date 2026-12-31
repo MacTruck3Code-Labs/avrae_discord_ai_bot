@@ -3,9 +3,13 @@
 In a provisioned headless encounter, use `/avrae-dm action:I move 15 feet northeast.`
 or `/avrae-dm action:Walk 5 feet north, then 10 feet west.` Choose one
 to twelve legs in five-foot increments, using feet or ft and the eight compass
-directions. Use a fresh action for an attack or spell. Commands that claim
-cover, dictate distances to targets or append additional actions cannot set
-game facts. Players still have one command and operators have only the
+directions. Use the exact verb `move` or `walk`, optionally preceded by
+`I`, followed by a space and the complete route. Separate legs with `then`
+or `, then`. A final period is optional. Questions, negations, malformed
+verbs and compound actions cannot reserve or spend movement. For example,
+`Move? 5 feet north` and `move/attack 5 feet north` are rejected. Use a
+fresh action for an attack or spell. Claims about cover or target distances
+cannot set game facts. Players still have one command and operators have only the
 private `/avrae-setup`. Setup does not yet author encounters.
 
 ## The overturned desk
@@ -107,8 +111,20 @@ The grid contains DM-only facts. A future renderer needs its own filtered
 view. Party delivery requires shared visibility of the mover along the path,
 or the acting PC and the same named aim in each view for a shot. Private
 policy, unknown visibility, lost sight or late revocation suppress posting.
-The originating channel, committed revision for spatial results and current
-party facts are checked again during delivery. Private costs stay separate.
+Spatial attacks and bursts carry their committed geometry. Movement receipts
+carry the path, and new turn receipts also record whether the encounter used
+a grid. A spatial receipt requires a complete current board for party delivery
+even after restart. Losing the grid cannot convert it to a fixed encounter.
+A genuine fixed encounter still uses the original visibility checks. A queued
+private receipt can be recovered separately when a grid disappears.
+
+Before sending, the service verifies the originating channel, current owner,
+live outbox claim and journal receipt. For spatial results, a final MongoDB
+snapshot reads the audience and campaign revision together. A newer committed
+turn suppresses the earlier post even when all positions stay the same.
+MongoDB and Discord cannot commit atomically. A revocation or turn change
+after that final read can still overlap a send. Keep uncertain deliveries
+for reconciliation and never widen their audience or retry mechanics.
 
 After restart, inspect the scoped `combat:<interaction>/resolve` receipt
 and outstanding deliveries. Only queued claims can send. Replaying the
@@ -129,6 +145,7 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | Slice | Reproducible evidence |
 | --- | --- |
 | T13 / G05 | [SpatialTests](../tests/unit/managed_spatial_test.py) checks grid bounds, sight, range, cover strength, diagonal costs, terrain, occupancy and unknown facts. [spatial_checks](../tests/selfhost/persistence.py) exercises the desk through registered callbacks with controlled rolls, mocked Discord and provider, rollback, exact path identity, duplicate and competing move/attack/end, separate campaigns, visibility loss and queued recovery. |
+| T13 / G05 dispatch regressions | [spatial_dispatch_checks](../tests/selfhost/persistence.py) submits eleven invalid routes and a valid two-leg control. It removes the grid before dispatch or restart, checks private recovery and commits an end turn between the original claim check and the final read for movement, a shot and a burst. [SpatialTests](../tests/unit/managed_spatial_test.py) covers earlier movement and fixed attack receipts. |
 | T15 detection only | [test_t15_pre_exit_only](../tests/unit/managed_spatial_test.py) checks the cell and cost before leaving reach, entering reach, remaining in reach, spent reactions, smoke and budget rejection. The native trigger case verifies no gameplay write. |
 | G03 spatial portion | [Dexterity and spread cases](../tests/unit/managed_spatial_test.py) cover sealed areas, ordinary cover and the specific exception. [spatial_checks and shared_view_checks](../tests/selfhost/persistence.py) verify supported blast HP and slots, hidden NPC inclusion, excluded distant NPCs and linked-PC overlap with no rolls or costs. |
 | T36 regression | [initiative_checks](../tests/selfhost/persistence.py) includes movement alongside attack, end and refresh denial across a peer's pending checkpoint and restart. |

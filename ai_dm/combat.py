@@ -284,7 +284,14 @@ class CombatEntry(Attempt):
         damage = f" Lightning damage roll: {self.rolls[1].total}." if len(self.rolls) == 2 else ""
         return f"Spark Lance: {outcome}. Attack roll: {self.rolls[0].total}.{damage} One charge spent.{budget}"
 
+    @property
+    def spatial(self) -> bool:
+        return self.geometry is not None
+
     def observable(self, encounter: Encounter) -> Fact | None:
+        # Never let a missing grid switch a committed shot or burst to fixed-scene disclosure.
+        if self.spatial and not encounter.board():
+            return None
         # Only the disclosed aim subject can be identified. The area roster is DM-only.
         if not self.public_result or not encounter.shared_target(self.subject) or self.subject.visible is not True:
             return None
@@ -467,6 +474,7 @@ class TurnEntry(Entry):
     public_result: StrictBool = False
     request: EndTurn | Drill | Move
     path: tuple[Cell, ...] = ()
+    grid_bound: StrictBool = False
     round_num: Round
     active_id: Identifier
     expired: tuple[Timed, ...]
@@ -528,13 +536,20 @@ class TurnEntry(Entry):
             "footwork": "You practiced footwork and spent 10 feet of movement.",
         }[self.request.kind]
 
+    @property
+    def spatial(self) -> bool:
+        # Earlier movement receipts predate grid_bound and already carry their complete path.
+        return self.grid_bound or bool(self.path)
+
     def observable(self, encounter: Encounter) -> Fact | None:
+        if self.spatial and not encounter.board():
+            return None
         if not self.public_result or not encounter.observable_actor(self.path):
             return None
         if not any(s.character_id == self.active_id and s.visible is True for s in encounter.turns.order):
             return None
         if self.path:
-            if not encounter.board() or encounter.grid.locate(self.character_id) != self.path[-1]:
+            if encounter.grid.locate(self.character_id) != self.path[-1]:
                 return None
             return Fact.MOVE
         return {"end_turn": Fact.END, "signal": Fact.SIGNAL, "brace": Fact.BRACE, "footwork": Fact.FOOTWORK}[
@@ -618,6 +633,7 @@ def prepare_turn(
         active_id=turns.active.character_id,
         expired=expired,
         path=path,
+        grid_bound=encounter.grid is not None,
     )
     return entry, updated
 

@@ -103,6 +103,31 @@ class SpatialTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             Move(**FLANK.dict(), cost=0)
 
+    async def test_grid_loss_suppresses_only_the_public_spatial_outcome(self):
+        for request, rolls in ((ATTACK, [9]), (CAST, [1] * 8 + [7, 6])):
+            scene = arena(DESK, start=(0, 6))
+            with patch("d20.expression.random.randrange", side_effect=rolls):
+                receipt = await Detached(player()).automate(prepare(player(), scene, request, 10))
+            entry = CombatEntry.parse_obj(receipt.dict())
+            self.assertIsNotNone(entry.observable(scene))
+            for grid in (None, scene.grid.copy(update={"complete": False})):
+                missing = scene.copy(update={"grid": grid})
+                self.assertIsNone(entry.observable(missing))
+                self.assertEqual(entry.summary(missing), entry.summary(scene))
+        fixed = encounter()
+        with patch("d20.expression.random.randrange", side_effect=[0]):
+            legacy = await Detached(player()).automate(prepare(player(), fixed, ATTACK, 10))
+        restored = CombatEntry.parse_obj(legacy.dict(exclude={"geometry"}))
+        self.assertIsNotNone(restored.observable(fixed))
+        self.assertIsNone(restored.observable(fixed.copy(update={"public_result": None})))
+
+    def test_prior_movement_receipt_still_requires_grid(self):
+        scene = arena(DESK)
+        entry, _ = prepare_turn(player(), scene, FLANK, 10, ())
+        prior = TurnEntry.parse_obj(entry.dict(exclude={"grid_bound"}))
+        self.assertTrue(prior.spatial)
+        self.assertIsNone(prior.observable(scene.copy(update={"grid": None})))
+
     def test_t15_pre_exit_only(self):
         scene = arena(start=(4, 6), reach=10)
         move = local_move("move 5 feet north, then 5 feet west")
