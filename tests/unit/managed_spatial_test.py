@@ -87,6 +87,10 @@ class SpatialTests(IsolatedAsyncioTestCase):
         for fixture in (arena(((2, 5), "wall")), arena(((3, 6), "low")), arena(center=(3, 5))):
             self.assertIs(prepare_turn(player(), fixture, FLANK, 10, ()), Block.PREREQUISITE)
         for phrase in (
+            "Move? 5 feet north",
+            "move/attack 5 feet north",
+            "Move\tNOT 5 feet north",
+            "I walk! 5 feet north",
             "move 0 feet north",
             "move 2 feet north",
             "move 5 feet north -ignore",

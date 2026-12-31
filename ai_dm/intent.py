@@ -216,10 +216,12 @@ def local_move(action: str) -> Move | Unsupported | None:
     phrase = action.strip().lower().removeprefix("i ")
     if not re.match(r"(move|walk)\b", phrase):
         return None
-    if len(phrase) > 512:
+    # A word boundary routes a candidate here, but only an exact affirmative verb can authorize a route.
+    verb, _, route = phrase.partition(" ")
+    if len(action) > 512 or not action.isascii() or verb not in ("move", "walk"):
         return Unsupported(kind="unsupported")
     legs = []
-    for segment in re.split(r",? then ", phrase.split(" ", 1)[-1].removesuffix(".")):
+    for segment in re.split(r",? then ", route.removesuffix(".")):
         match = re.fullmatch(r"([1-9][0-9]{0,3}) (?:feet|ft) ((?:north|south)(?:east|west)?|east|west)", segment)
         if not match or int(match[1]) % 5 or int(match[1]) > 1000 or len(legs) >= 12:
             return Unsupported(kind="unsupported")
