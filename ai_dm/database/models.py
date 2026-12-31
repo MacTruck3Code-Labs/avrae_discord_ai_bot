@@ -81,8 +81,16 @@ class Coins(Record):
     cp: Quantity
 
 
+# Display names never become rule or cost IDs. Allow single spaces between safe words.
+CounterName = constr(
+    strict=True, max_length=128, regex=r"^[A-Za-z0-9][A-Za-z0-9_:-]*(?: [A-Za-z0-9][A-Za-z0-9_:-]*)*\Z"
+)
+# BeyondSheetParser builds live_id from the limited-use ID and type ID. Require canonical positive pairs.
+BeyondCounterId = constr(strict=True, regex=r"^[1-9][0-9]{0,19}-[1-9][0-9]{0,19}\Z")
+
+
 class Counter(Record):
-    name: Identifier
+    name: CounterName
     maximum: Quantity
     value: Quantity
 
@@ -122,8 +130,14 @@ class Beyond(Record):
     attacks: tuple[Label, ...]
     actions: tuple[Label, ...]
     features: tuple[Label, ...]
-    counter_ids: dict[Identifier, Identifier]
+    counter_ids: dict[CounterName, BeyondCounterId]
     playable: tuple[Literal["fireball", "spark_lance"], ...]
+
+    @validator("counter_ids", pre=True)
+    def counter_map(cls, value):
+        if not isinstance(value, dict) or len(value) > 32:
+            raise ValueError("Expected a bounded counter identity map")
+        return value
 
     @property
     def level(self):

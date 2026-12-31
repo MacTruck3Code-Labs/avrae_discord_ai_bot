@@ -9,6 +9,7 @@ from ai_dm.database.models import (
     CampaignState,
     Character,
     Counter,
+    CounterName,
     DiscordId,
     Entry,
     Identifier,
@@ -45,7 +46,7 @@ class Approval(Owner):
     progression_rule: Identifier
     hp_gain: Quantity
     slot_gains: dict[SlotLevel, SlotCount]
-    counter_gains: dict[Identifier, Quantity]
+    counter_gains: dict[CounterName, Quantity]
     features: tuple[Label, ...]
     playable: tuple[Literal["fireball", "spark_lance"], ...]
 
@@ -64,7 +65,7 @@ class Definition(Record):
     ac: conint(strict=True, ge=0, le=100)
     max_hp: conint(strict=True, ge=1, lt=2**31)
     max_slots: dict[SlotLevel, SlotCount]
-    maxima: dict[Identifier, Quantity]
+    maxima: dict[CounterName, Quantity]
 
 
 class Candidate(Record):

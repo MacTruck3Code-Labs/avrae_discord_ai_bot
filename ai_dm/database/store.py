@@ -121,7 +121,9 @@ class Store:
                 raise Denied()
             if pc.sheet is not None:
                 raise Denied()  # Association requires the owning player's dm interaction.
-            records.append({**pc.dict(exclude_none=True), "scope": initial.scope.dict()})
+            # Omit only absent top-level sheets. A noncaster's required casting facts are explicit nulls.
+            record = {key: value for key, value in pc.dict().items() if value is not None}
+            records.append({**record, "scope": initial.scope.dict()})
         async with transaction(self._db) as session:
             await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
             for record in records:
