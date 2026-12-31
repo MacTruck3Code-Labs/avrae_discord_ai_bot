@@ -1,13 +1,16 @@
 """Offline contract tests. Transaction evidence lives in tests/selfhost/persistence.py."""
 
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
 from ai_dm.database.models import Campaign, Character, Checkpoint, Phase, Rules, Scope
 from ai_dm.database.schema import migrate
+from ai_dm.database.store import Store
+from ai_dm.permissions import Actor, Denied, authorize
 
 
 class ContractTests(unittest.TestCase):
@@ -47,6 +50,39 @@ class ContractTests(unittest.TestCase):
         for invalid in ({"actor_id": 3}, {"revision": True}, {"waiting": 1}, {"hp": -1}, {"costs": [{"amount": 0}]}):
             with self.assertRaises(ValidationError):
                 Checkpoint(**{**data, **invalid})
+
+
+class BindingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_campaign_route_must_match_actor_before_grant_or_write(self):
+        actor = Actor(1, 2, 3)
+        rules = Rules(edition="2014", release_id="one")
+        for guild_id, channel_id in ((1, 20), (10, 2)):
+            with self.subTest(guild=guild_id, channel=channel_id):
+                stored = Scope(guild_id=guild_id, channel_id=channel_id, campaign_id="a")
+                campaign = Campaign(scope=stored, rules=rules, operators=[{"user_id": 3, "role": "host"}])
+                db = SimpleNamespace(dm_campaigns=AsyncMock(), dm_character_state=AsyncMock())
+                db.dm_campaigns.find_one.return_value = {**campaign.dict(), "revision": 0}
+                db.dm_character_state.find_one.return_value = None
+                store = Store(db)
+                result = Checkpoint(
+                    scope=stored,
+                    rules=rules,
+                    revision=0,
+                    character_id="pc",
+                    interaction_id=4,
+                    phase=Phase(action_id="action", phase_id="one"),
+                    waiting=False,
+                    hp=10,
+                    rolls=(),
+                    costs=(),
+                )
+                with patch("ai_dm.database.store.transaction", return_value=nullcontext()):
+                    with self.assertRaises(Denied):
+                        await authorize(store.authority, actor, "setup")
+                    with self.assertRaises(Denied):
+                        await store.commit(actor, result)
+                db.dm_character_state.find_one.assert_not_awaited()
+                db.dm_campaigns.update_one.assert_not_awaited()
 
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):

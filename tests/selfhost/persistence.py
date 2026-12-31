@@ -82,6 +82,17 @@ async def before_restart(bot, store):
             await cog.service.dispatch(actor, "setup")
     old_operator = await cog.service.dispatch(DELEGATE, "setup")
     stale = await cog.service.dispatch(PLAYER, "dm")
+    check.assertEqual(stale.campaign_id, A.campaign_id)
+    for scope in (
+        Scope(guild_id=A.guild_id, channel_id=B.channel_id, campaign_id=A.campaign_id),
+        Scope(guild_id=A.guild_id, channel_id=A.channel_id, campaign_id=B.campaign_id),
+    ):
+        with check.assertRaises(Denied):
+            await store.read(PLAYER, scope)
+        with check.assertRaises(Denied):
+            await store.commit(PLAYER, prepared(scope=scope))
+    check.assertEqual((await store.read(PLAYER, A)).revision, 0)
+    check.assertEqual((await store.read(OTHER, B)).revision, 0)
     for actor in (PEER, OTHER, HOST, Actor(2, 20, PLAYER.user_id)):
         with check.assertRaises(Denied):
             await store.commit(actor, prepared())
@@ -197,7 +208,8 @@ async def verify(bot, stage):
         check.assertEqual(len(before[name]), 1 + len(indexes))
     check.assertEqual(await db.dm_schema.count_documents({"_id": "managed", "version": 1}), 1)
     print("PASS T06/O03: repeatable schema and indexes")
-    await {"before": before_restart, "after": after_restart}[stage](bot, store)
+    verify_stage = {"before": before_restart, "after": after_restart}[stage]
+    await verify_stage(bot, store)
 
 
 def run(stage):

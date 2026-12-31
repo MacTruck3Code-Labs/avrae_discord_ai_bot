@@ -28,9 +28,11 @@ def _route(actor: Actor) -> dict:
 
 async def _binding(db, actor: Actor, session) -> tuple[CampaignState, Character | None]:
     document = await db.dm_campaigns.find_one(_route(actor), {"_id": 0}, session=session)
-    if document is None:
+    if document is None or not isinstance(document.get("scope"), dict):
         raise Denied()
     campaign = CampaignState.parse_obj(document)
+    if campaign.scope.guild_id != actor.guild_id or campaign.scope.channel_id != actor.channel_id:
+        raise Denied()
     row = await db.dm_character_state.find_one(
         {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0}, session=session
     )
