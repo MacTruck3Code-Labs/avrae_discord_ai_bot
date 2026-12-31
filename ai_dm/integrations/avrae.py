@@ -1,0 +1,218 @@
+"""Detached, single-PC Avrae primitives. No bot, live context, native storage or command parsing."""
+
+from copy import deepcopy
+import json
+from uuid import UUID
+
+import disnake
+
+# Follow dbot's import order to initialize upstream circular dependencies without creating a bot.
+import aliasing.helpers  # noqa: F401
+from cogs5e.initiative import Combat, CombatOptions, InitiativeEffect, PlayerCombatant
+from cogs5e.initiative.effects import InitPassiveEffect
+from cogs5e.models.automation import Automation
+from cogs5e.models.character import Character
+from cogs5e.models.sheet.base import BaseStats, Saves, Skills
+from cogs5e.models.sheet.coinpurse import CoinsArgs
+from cogs5e.utils import checkutils
+from utils.argparser import ParsedArguments
+from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
+
+from ai_dm.database.models import Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
+
+
+class Unsupported(ValueError):
+    """Missing or unsupported managed state. Never retry against native collections."""
+
+
+def _load(pc: PC, sheet: LocalSheet) -> Character:
+    stats = BaseStats.from_dict(sheet.stats.dict())
+    skills, saves = Skills.default(stats), Saves.default(stats)
+    for name in sheet.proficiencies:
+        if name in SAVE_NAMES:
+            saves.update({name: saves[name].value + stats.prof_bonus})
+        elif name in SKILL_NAMES and name not in STAT_NAMES and name != "initiative":
+            skills.update({name: skills[name].value + stats.prof_bonus})
+        else:
+            raise Unsupported()
+    return Character.from_dict({
+        "owner": str(pc.owner_id),
+        "upstream": pc.character_id,
+        "active": False,
+        "sheet_type": "local",
+        "import_version": 1,
+        "name": sheet.name,
+        "description": "",
+        "image": "",
+        "stats": stats.to_dict(),
+        "levels": {},
+        "attacks": [],
+        "skills": skills.to_dict(),
+        "resistances": {},
+        "saves": saves.to_dict(),
+        "ac": sheet.ac,
+        "max_hp": sheet.max_hp,
+        "hp": pc.hp,
+        "temp_hp": sheet.temp_hp,
+        "cvars": {},
+        "overrides": {},
+        "consumables": [
+            {"name": c.name, "value": c.value, "minv": "0", "maxv": str(c.maximum)} for c in sheet.counters
+        ],
+        "death_saves": {"successes": sheet.successes, "fails": sheet.fails},
+        "spellbook": {"slots": sheet.slots.copy(), "max_slots": sheet.max_slots.copy(), "spells": []},
+        "coinpurse": sheet.coinpurse.dict(),
+        "live": None,
+        "race": None,
+        "background": None,
+    })
+
+
+def _serialize(char: Character) -> PC:
+    data = char.to_dict()
+    sheet = LocalSheet(
+        name=data["name"],
+        stats=data["stats"],
+        proficiencies=[key for field in ("skills", "saves") for key, skill in data[field].items() if skill.get("prof")],
+        ac=data["ac"],
+        max_hp=data["max_hp"],
+        temp_hp=data["temp_hp"],
+        coinpurse=data["coinpurse"],
+        slots=data["spellbook"]["slots"],
+        max_slots=data["spellbook"]["max_slots"],
+        counters=[dict(name=c["name"], value=c["value"], maximum=int(c["maxv"])) for c in data["consumables"]],
+        **data["death_saves"],
+    )
+    pc = PC(character_id=data["upstream"], owner_id=int(data["owner"]), hp=data["hp"], sheet=sheet)
+    # Refuse lossy export, including new integration settings or unsupported automation.
+    if _load(pc, sheet).to_dict() != data:
+        raise Unsupported()
+    return pc
+
+
+def import_local(pc: PC) -> PC:
+    pc = PC.parse_obj(pc.dict())
+    if pc.staged is None:
+        raise Unsupported()
+    return _serialize(_load(pc, pc.staged))
+
+
+class CombatSnapshot(Record):
+    scope: Scope
+    rules: Rules
+    revision: Revision
+    data: dict
+
+
+class Detached:
+    """An isolated working copy. Methods stage changes only, with no gameplay authorization implied."""
+
+    def __init__(self, state: PlayerState):
+        self._state = PlayerState.parse_obj(state.dict())
+        pc = self._state.character
+        if pc.sheet is None:
+            raise Unsupported()
+        self._char = _load(pc, pc.sheet)
+        self._combat = None
+        self._caster = self._char
+
+    def character(self) -> PC:
+        return _serialize(self._char)
+
+    def check(self, skill: str) -> Roll:
+        if skill not in SKILL_NAMES:
+            raise Unsupported()
+        result = checkutils.run_check(skill, self._caster, ParsedArguments.empty_args(), disnake.Embed())
+        return Roll(roll_id=skill, total=result.rolls[0].total)
+
+    def save(self, ability: str) -> Roll:
+        if ability not in STAT_ABBREVIATIONS:
+            raise Unsupported()
+        result = checkutils.run_save(ability, self._caster, ParsedArguments.empty_args(), disnake.Embed())
+        return Roll(roll_id=ability, total=result.rolls[0].total)
+
+    def spend_gold(self, amount: int) -> None:
+        if type(amount) is not int or amount <= 0:
+            raise Unsupported()
+        self._char.coinpurse.update_currency(CoinsArgs(gp=-amount))
+
+    def use_slot(self, level: int) -> None:
+        if type(level) is not int or not 1 <= level <= 9:
+            raise Unsupported()
+        self._char.spellbook.use_slot(level)
+
+    def use_counter(self, name: str) -> None:
+        for counter in self._char.consumables:
+            if counter.name == name:
+                counter.set(counter.value - 1, strict=True)
+                return
+        raise Unsupported()
+
+    async def temp_hp(self, sides: int) -> Roll:
+        """Single synthetic, self-targeted automation. No supplied effects, PM nodes or nested casts."""
+        if type(sides) is not int or sides not in (4, 6, 8, 10, 12):
+            raise Unsupported()
+        effect = {"type": "temphp", "amount": f"1d{sides}"}
+        automation = Automation.from_data([{"type": "target", "target": "self", "effects": [effect]}])
+        result = await automation.run(
+            None, disnake.Embed(), self._caster, [], ParsedArguments.empty_args(), self._combat
+        )
+        return Roll(roll_id="temphp", total=result.children[0].results[0].results[0].amount)
+
+    def join(self, initiative: int) -> None:
+        if self._combat is not None or type(initiative) is not int or not -100 <= initiative <= 100:
+            raise Unsupported()
+        self._combat = Combat.new(str(self._state.scope.channel_id), 0, 0, CombatOptions(), None)
+        self._link(initiative)
+
+    def _link(self, initiative: int) -> None:
+        self._caster = PlayerCombatant.from_character(
+            self._char, None, self._combat, self._state.character.owner_id, initiative, True
+        )
+        self._combat.add_combatant(self._caster)
+
+    def ward(self) -> None:
+        if self._combat is None:
+            raise Unsupported()
+        effect = InitiativeEffect.new(
+            self._combat, self._caster, "Ward", duration=2, passive_effects=InitPassiveEffect(save_bonus="2")
+        )
+        self._caster.add_effect(effect)
+
+    def combat(self) -> CombatSnapshot:
+        if self._combat is None:
+            raise Unsupported()
+        state = self._state
+        return CombatSnapshot(
+            scope=state.scope, rules=state.rules, revision=state.revision, data=deepcopy(self._combat.to_dict())
+        )
+
+    @classmethod
+    def restore(cls, state: PlayerState, snapshot: CombatSnapshot) -> "Detached":
+        """Rebuild only the supported native shape. Never run native PC lookup, even on malformed input."""
+        stage = cls(state)
+        snapshot = CombatSnapshot.parse_obj(snapshot.dict())
+        if (snapshot.scope, snapshot.rules, snapshot.revision) != (state.scope, state.rules, state.revision):
+            raise Unsupported()
+        try:
+            raw = snapshot.data
+            (player,) = raw["combatants"]
+            stage.join(player["init"])
+            stage._caster.id = str(UUID(player["id"]))
+            if player["effects"]:
+                (effect,) = player["effects"]
+                stage.ward()
+                stage._caster.get_effect("Ward").id = str(UUID(effect["id"]))
+            # Exact canonical comparison includes controller, owner, PC, channel, effect payload and types.
+            if json.dumps(stage.combat().data, sort_keys=True) != json.dumps(raw, sort_keys=True):
+                raise Unsupported()
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise Unsupported() from exc
+
+        # Native loaders mutate their inputs. Deserialize only the checked header and passive effect.
+        stage._combat = Combat.from_dict_sync({**deepcopy(raw), "combatants": []}, None)
+        stage._link(player["init"])
+        stage._caster.id = player["id"]
+        for effect in player["effects"]:
+            stage._caster.add_effect(InitiativeEffect.from_dict(deepcopy(effect), stage._combat, stage._caster))
+        return stage
