@@ -2,15 +2,18 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import StrictBool, conint, root_validator
 
 from ai_dm.database.models import DiscordId, Identifier, PlayerState, Record, Revision, Scope
-from ai_dm.database.store import Store
 from ai_dm.intent import Explore
 from ai_dm.permissions import Actor, Denied, Grant, authorize
-from ai_dm.rules import Cast, Check, Definition, Manifest, Step, Subject, Target, select
+from ai_dm.rules import Cast, Check, Definition, Manifest, Save, Step, Subject, Target, select
+
+
+if TYPE_CHECKING:
+    from ai_dm.database.store import Store
 
 
 class CastRequest(Record):
@@ -20,11 +23,10 @@ class CastRequest(Record):
     target: Target
 
 
-class Frame(Record):
-    """Explicit, revision-bound facts supplied by a trusted local harness only."""
+class SceneFacts(Record):
+    """Scoped, disclosable candidates and server-only prerequisites."""
 
     manifest: Manifest
-    revision: Revision
     character_id: Identifier
     owner_id: DiscordId
     subjects: tuple[Subject, ...]
@@ -43,7 +45,14 @@ class Frame(Record):
         return values
 
 
+class Frame(SceneFacts):
+    """Explicit, revision-bound facts supplied by a trusted local harness only."""
+
+    revision: Revision
+
+
 class Block(Enum):
+    DISCOVERED = "already_discovered"
     RULE = "missing_or_conflicting_rule"
     TARGET = "ambiguous_target"
     GEOMETRY = "unknown_geometry"
@@ -78,15 +87,23 @@ class Plan:
     stages: tuple[Stage, ...]
 
 
-def _validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, interaction_id: int) -> Plan | Block:
+def validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, interaction_id: int) -> Plan | Block:
     pc = state.character
-    if state.pending or not pc.sheet or not pc.hp or not frame.can_act:
+    if (
+        frame.manifest.scope != state.scope
+        or frame.manifest.rules != state.rules
+        or frame.revision != state.revision
+        or frame.owner_id != pc.owner_id
+        or frame.character_id != pc.character_id
+    ):
+        raise Denied()
+    if state.pending or not pc.sheet or not pc.hp or pc.sheet.fails == 3 or not frame.can_act:
         return Block.PREREQUISITE
     if frame.turn == "other":
         return Block.TIMING
     subjects = [item for item in frame.subjects if item.target == request.target]
     if not subjects:
-        return Block.PREREQUISITE
+        return Block.TARGET if isinstance(request, Explore) else Block.PREREQUISITE
     if len(subjects) != 1:
         return Block.TARGET
     subject = subjects[0]
@@ -116,11 +133,16 @@ def _validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, 
         ):
             return Block.PREREQUISITE
         stages.append(Stage(step=result.cost_at, slot_level=result.level))
-    elif isinstance(result, Check):
+    else:
         from ai_dm.integrations.avrae import Detached
 
-        modifier = Detached(state).check_modifier(result.skill)
-        stages.append(Stage(step="roll"))
+        # Unsupported sheet data must also block automatic discoveries.
+        stage = Detached(state)
+        if isinstance(result, (Check, Save)):
+            modifier = (
+                stage.check_modifier(result.skill) if isinstance(result, Check) else stage.save_modifier(result.ability)
+            )
+            stages.append(Stage(step="roll"))
     stages.append(Stage(step="post_action"))
     return Plan(
         state.scope,
@@ -136,7 +158,7 @@ def _validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, 
 
 
 class Planner:
-    def __init__(self, store: Store, frames: tuple[Frame, ...]):
+    def __init__(self, store: "Store", frames: tuple[Frame, ...]):
         self._store = store
         self._frames = tuple(Frame.parse_obj(frame.dict()) for frame in frames)
         manifests = {}
@@ -176,4 +198,4 @@ class Planner:
         ]
         if len(matches) != 1:
             return Block.RULE
-        return _validate(state, matches[0], request, interaction_id)
+        return validate(state, matches[0], request, interaction_id)

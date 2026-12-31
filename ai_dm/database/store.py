@@ -5,6 +5,7 @@ from typing import Literal
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
+from ai_dm import exploration
 from ai_dm.database import inventory
 from ai_dm.database.models import (
     Campaign,
@@ -19,6 +20,8 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
+from ai_dm.intent import Explore
+from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, authorize
 
@@ -81,7 +84,12 @@ class Store:
         return cls(db)
 
     async def provision(
-        self, campaign: Campaign, characters: tuple[Character, ...], *, loot: tuple[Item, ...] = ()
+        self,
+        campaign: Campaign,
+        characters: tuple[Character, ...],
+        *,
+        loot: tuple[Item, ...] = (),
+        scenes: tuple[exploration.Scene, ...] = (),
     ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
         initial = CampaignState(**campaign.dict(), revision=0)
@@ -95,6 +103,23 @@ class Store:
             await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
             for record in records:
                 await self._db.dm_character_state.insert_one(record, session=session)
+
+            manifest = None
+            for fixture in scenes:
+                scene = exploration.Scene.parse_obj(fixture.dict())
+                facts = scene.facts
+                if (
+                    facts.manifest.scope != initial.scope
+                    or facts.manifest.rules != initial.rules
+                    or (manifest is not None and manifest != facts.manifest)
+                    or scene.discovered
+                    or not any(
+                        pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters
+                    )
+                ):
+                    raise Denied()
+                manifest = facts.manifest
+                await self._db.dm_scenes.insert_one(scene.dict(), session=session)
 
             for allocation in loot:
                 item = Item.parse_obj(allocation.dict())
@@ -174,6 +199,91 @@ class Store:
             entry = await inventory.apply(self._db, request, campaign, pc, session)
             await self._record(entry, session)
         return entry
+
+    async def explore(
+        self, actor: Actor, expected: Grant, request: Explore, interaction_id: int
+    ) -> tuple[exploration.ExplorationEntry, str] | Block:
+        grant = await authorize(self.authority, actor, "dm")
+        if (
+            grant != expected
+            or type(request) is not Explore
+            or type(interaction_id) is not int
+            or not 0 < interaction_id < 2**63
+        ):
+            raise Denied()
+        request = Explore.parse_obj(request.dict())
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if (
+                campaign.pending
+                or campaign.revision != grant.revision
+                or pc.character_id != grant.character_id
+                or not pc.sheet
+            ):
+                raise Denied()
+            query = {
+                **{f"facts.manifest.{key}": value for key, value in scope.query().items()},
+                "facts.owner_id": pc.owner_id,
+                "facts.character_id": pc.character_id,
+            }
+            row = await self._db.dm_scenes.find_one(query, {"_id": 0}, session=session)
+            if row is None:
+                return Block.RULE
+            scene = exploration.Scene.parse_obj(row)
+            if (
+                scene.facts.manifest.scope != scope
+                or scene.facts.manifest.rules != campaign.rules
+                or scene.facts.owner_id != actor.user_id
+                or scene.facts.character_id != pc.character_id
+            ):
+                raise Denied()
+            # Reuse only a matching private result. The outbox still requires an exclusive queued claim.
+            previous = await self._db.dm_action_journal.find_one(
+                {
+                    **scope.query(),
+                    "interaction_id": interaction_id,
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                },
+                {"_id": 0},
+                session=session,
+            )
+            if previous is not None:
+                entry = exploration.ExplorationEntry.parse_obj(previous)
+                if (
+                    entry.scope != scope
+                    or entry.character_id != pc.character_id
+                    or entry.actor_id != actor.user_id
+                    or entry.interaction_id != interaction_id
+                    or entry.subject.target != request.target
+                    or entry.phase != Phase(action_id=f"explore:{interaction_id}", phase_id="resolve")
+                ):
+                    raise Denied()
+                return entry, entry.summary(scene)
+            state = PlayerState(
+                scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+            )
+            attempt = exploration.prepare(state, scene, request, interaction_id)
+            if isinstance(attempt, Block):
+                return attempt
+            # Claim the campaign revision and unique interaction BEFORE drawing any dice.
+            # The provisional journal row and outbox are never visible outside this transaction.
+            await self._record(attempt, session)
+            entry = exploration.resolve(state, attempt, scene)
+            if entry.discoveries:
+                changed = await self._db.dm_scenes.update_one(
+                    query, {"$addToSet": {"discovered": {"$each": list(entry.discoveries)}}}, session=session
+                )
+                if changed.modified_count != 1:
+                    raise Conflict()
+                scene = scene.copy(update={"discovered": scene.discovered + entry.discoveries})
+            written = await self._db.dm_action_journal.replace_one(
+                {**scope.query(), **entry.phase.query()}, entry.dict(), session=session
+            )
+            if written.matched_count != 1:
+                raise Conflict()
+        return entry, entry.summary(scene)
 
     async def commit(self, actor: Actor, prepared: Checkpoint) -> Entry:
         return await self._commit(actor, prepared)
@@ -274,6 +384,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "scene_id" in doc:
+                return exploration.ExplorationEntry.parse_obj(doc)
             if doc and "change" in doc:
                 return InventoryEntry.parse_obj(doc)
             return Entry.parse_obj(doc) if doc else None

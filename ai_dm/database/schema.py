@@ -42,6 +42,7 @@ def unique(*fields, **options):
 INDEXES = {
     "dm_campaigns": [unique("scope.guild_id", "scope.channel_id"), unique("scope.guild_id", "scope.campaign_id")],
     "dm_character_state": [unique(*SCOPE, "character_id"), unique(*SCOPE, "owner_id")],
+    "dm_scenes": [unique(*(f"facts.manifest.{key}" for key in SCOPE), "facts.owner_id", "facts.character_id")],
     "dm_inventory": [
         unique(*SCOPE, "instance_id"),
         IndexModel([(key, 1) for key in (*SCOPE, "owner_id", "character_id", "offered")]),

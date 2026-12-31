@@ -1,0 +1,225 @@
+"""One static, synthetic scene per linked PC. No adventure retrieval or combat execution."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import Field, StrictInt, conint, constr, root_validator
+
+from ai_dm.database.models import Delivery, Entry, Identifier, Phase, PlayerState, Record
+from ai_dm.intent import Explore
+from ai_dm.permissions import Actor, Denied, Grant, authorize
+from ai_dm.planning import Block, Frame, SceneFacts, validate
+from ai_dm.rules import Check, Definition, NoRoll, Passive, Save, Subject, select
+
+if TYPE_CHECKING:
+    from ai_dm.database.store import Store
+
+
+ClueText = constr(strict=True, regex=r"^[A-Za-z][a-zA-Z0-9 ,.'!?-]{0,239}\Z")
+
+
+class Clue(Record):
+    clue_id: Identifier
+    instance_id: Identifier
+    definition_id: Identifier
+    visibility: Literal["owner", "dm"]
+    text: ClueText
+
+
+class Scene(Record):
+    scene_id: Identifier
+    facts: SceneFacts
+    effects: tuple[Passive, ...]
+    clues: tuple[Clue, ...]
+    discovered: tuple[Identifier, ...]
+
+    @root_validator(skip_on_failure=True)
+    def references(cls, values):
+        facts, effects, clues = values["facts"], values["effects"], values["clues"]
+        if len(effects) > 8 or len({e.effect_id.casefold() for e in effects}) != len(effects):
+            raise ValueError("Invalid passive effects")
+        subjects = {item.instance_id: item for item in facts.subjects}
+        definitions = {rule.definition_id: rule for rule in facts.manifest.definitions}
+        if len(clues) > 8 or len({c.clue_id for c in clues}) != len(clues):
+            raise ValueError("Invalid clue count or duplicate clue")
+        for clue in clues:
+            rule = definitions.get(clue.definition_id)
+            subject = subjects.get(clue.instance_id)
+            if (
+                not rule
+                or not subject
+                or rule.target != subject.target
+                or rule.instance_id not in (None, clue.instance_id)
+            ):
+                raise ValueError("Unbound clue")
+        known = values["discovered"]
+        if len(known) != len(set(known)) or not set(known) <= {c.clue_id for c in clues if c.visibility == "owner"}:
+            raise ValueError("Invalid discovery")
+        return values
+
+
+class Attempt(Entry):
+    """Reserve the scoped interaction with full pre-roll evidence inside the transaction."""
+
+    scene_id: Identifier
+    subject: Subject
+    definition: Definition
+    modifier: StrictInt | None = Field(...)
+    effects: tuple[Passive, ...]
+
+
+class ExplorationEntry(Attempt):
+    faces: tuple[conint(strict=True, ge=1, le=20), ...]
+    discoveries: tuple[Identifier, ...]
+
+    @root_validator(skip_on_failure=True)
+    def consistent_result(cls, values):
+        """Fail closed on incomplete reservations or inconsistent stored Avrae dice."""
+        test = values["definition"].resolution
+        rolls, faces = values["rolls"], values["faces"]
+        modifier, effects = values["modifier"], values["effects"]
+        if values["waiting"] or values["costs"] or values["committed_revision"] != values["revision"] + 1:
+            raise ValueError("Invalid terminal exploration checkpoint")
+        if isinstance(test, NoRoll):
+            if rolls or faces or effects or modifier is not None:
+                raise ValueError("Unexpected dice for automatic or impossible action")
+        elif isinstance(test, (Check, Save)):
+            key = test.skill if isinstance(test, Check) else test.ability
+            adv = any(effect.advantage for effect in effects)
+            dis = any(effect.disadvantage for effect in effects)
+            if (
+                len(rolls) != 1
+                or rolls[0].roll_id != key
+                or modifier is None
+                or any(effect.applies_to != key for effect in effects)
+                or len(faces) != (2 if adv != dis else 1)
+            ):
+                raise ValueError("Invalid roll evidence")
+            kept = max(faces) if adv else min(faces)
+            if rolls[0].total != kept + modifier + sum(effect.bonus for effect in effects):
+                raise ValueError("Inconsistent roll total")
+        else:
+            raise ValueError("Unsupported exploration resolution")
+        return values
+
+    @property
+    def success(self) -> bool:
+        test = self.definition.resolution
+        if isinstance(test, NoRoll):
+            return test.kind == "automatic"
+        return self.rolls[0].total >= test.dc.value
+
+    def summary(self, scene: Scene) -> str:
+        """Recheck the pin, owner, winning definition and earned IDs even for queued recovery."""
+        facts = scene.facts
+        if (
+            self.scene_id != scene.scene_id
+            or self.scope != facts.manifest.scope
+            or self.rules != facts.manifest.rules
+            or self.actor_id != facts.owner_id
+            or self.character_id != facts.character_id
+            or self.subject not in facts.subjects
+            or select(facts.manifest, self.subject, None) != self.definition
+            or not set(self.discoveries) <= set(scene.discovered)
+            or self.discoveries != self.earned(scene)
+        ):
+            raise Denied()
+        test = self.definition.resolution
+        if isinstance(test, NoRoll):
+            message = "No check needed." if self.success else "That is impossible here."
+        else:
+            (roll,) = self.rolls
+            label = test.skill.capitalize() if isinstance(test, Check) else f"{test.ability.upper()} save"
+            message = f"{label} {roll.total}. " + ("Success." if self.success else "Failure.")
+        return " ".join([message, *(clue.text for clue in scene.clues if clue.clue_id in self.discoveries)])
+
+    def earned(self, scene: Scene) -> tuple[str, ...]:
+        if not self.success:
+            return ()
+        return tuple(
+            clue.clue_id
+            for clue in scene.clues
+            if clue.visibility == "owner"
+            and clue.instance_id == self.subject.instance_id
+            and clue.definition_id == self.definition.definition_id
+        )
+
+
+def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: int) -> Attempt | Block:
+    frame = Frame(**scene.facts.dict(), revision=state.revision)
+    if frame.turn != "outside_combat":
+        return Block.TIMING
+    plan = validate(state, frame, request, interaction_id)
+    if isinstance(plan, Block):
+        return plan
+    test = plan.definition.resolution
+    if not isinstance(test, (Check, Save, NoRoll)):
+        raise Denied()
+    if any(c.instance_id == plan.instance_id and c.clue_id in scene.discovered for c in scene.clues):
+        return Block.DISCOVERED
+    key = test.skill if isinstance(test, Check) else test.ability if isinstance(test, Save) else None
+    return Attempt(
+        scope=plan.scope,
+        rules=state.rules,
+        revision=plan.revision,
+        committed_revision=plan.revision + 1,
+        actor_id=plan.owner_id,
+        character_id=plan.character_id,
+        interaction_id=interaction_id,
+        phase=Phase(action_id=f"explore:{interaction_id}", phase_id="resolve"),
+        waiting=False,
+        hp=state.character.hp,
+        rolls=(),
+        costs=(),
+        scene_id=scene.scene_id,
+        subject=next(s for s in frame.subjects if s.instance_id == plan.instance_id),
+        definition=plan.definition,
+        modifier=plan.modifier,
+        effects=tuple(e for e in scene.effects if e.applies_to == key),
+    )
+
+
+def resolve(state: PlayerState, attempt: Attempt, scene: Scene) -> ExplorationEntry:
+    """Purely local. The store has already reserved the revision, DC and interaction."""
+    from ai_dm.integrations.avrae import Detached
+
+    test = attempt.definition.resolution
+    rolls, faces = (), ()
+    if isinstance(test, (Check, Save)):
+        roll, faces = Detached(state).exploration(test, attempt.effects)
+        rolls = (roll,)
+    entry = ExplorationEntry(**attempt.dict(exclude={"rolls"}), rolls=rolls, faces=faces, discoveries=())
+    return entry.copy(update={"discoveries": entry.earned(scene)})
+
+
+@dataclass(frozen=True)
+class PrivateResult:
+    delivery: Delivery
+    message: str
+
+
+class ExplorationService:
+    def __init__(self, store: "Store"):
+        self._store = store
+
+    async def execute(self, actor: Actor, grant: Grant, request: Explore, interaction_id: int) -> PrivateResult | Block:
+        result = await self._store.explore(actor, grant, request, interaction_id)
+        if isinstance(result, Block):
+            return result
+        entry, summary = result
+        delivery = await self._store.transition(actor, entry.scope, entry.phase, "sending")
+        current = await authorize(self._store.authority, actor, "dm")
+        if (
+            delivery.scope != entry.scope
+            or delivery.phase != entry.phase
+            or delivery.actor_id != actor.user_id
+            or delivery.character_id != grant.character_id
+            or delivery.status != "sending"
+            or current.campaign_id != grant.campaign_id
+            or current.character_id != grant.character_id
+        ):
+            raise Denied()
+        return PrivateResult(delivery, summary)
+
+    async def finish(self, actor: Actor, delivery: Delivery, sent: bool) -> None:
+        await self._store.transition(actor, delivery.scope, delivery.phase, "delivered" if sent else "uncertain")

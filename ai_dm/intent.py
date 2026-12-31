@@ -53,6 +53,20 @@ class Clarify(Proposal):
     missing: Literal["item", "target"]
 
 
+def local_exploration(action: str) -> Explore | Clarify | None:
+    """Require a single affirmative request even when a provider proposes execution."""
+    match = re.fullmatch(
+        r"(?:i )?(?:carefully )?(?:look at|inspect|examine|search|study|investigate) "
+        r"(?:the )?(bookshelf|door|it|bookshelf or (?:the )?door|door or (?:the )?bookshelf)(?: carefully)?[.!?]?",
+        action.strip().lower(),
+    )
+    if not match:
+        return None
+    if match[1] not in ("bookshelf", "door"):
+        return Clarify(kind="clarify", missing="target")
+    return Explore(kind="explore", target=match[1])
+
+
 class Unsupported(Proposal):
     kind: Literal["unsupported"]
 

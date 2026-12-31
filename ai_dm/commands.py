@@ -7,8 +7,9 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
+from ai_dm.exploration import ExplorationService, PrivateResult
 from ai_dm.integrations.provider import Provider
-from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret, local_inventory
+from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret, local_exploration, local_inventory
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.planning import Block, Plan, Planner
 
@@ -38,7 +39,9 @@ class CommandService:
         provider: Provider | None = None,
         planner: Planner | None = None,
         inventory_count: Callable[[Actor, Grant, str], Awaitable[int]] | None = None,
+        exploration: ExplorationService | None = None,
     ):
+        self.exploration = exploration
         self.inventory_count = inventory_count
         self.planner = planner
         self.provider = provider
@@ -59,7 +62,9 @@ class CommandService:
             return delivery if delivery is not None else ALREADY_ASSOCIATED
         if self.provider is None:
             intent = local_inventory(action)
-            if intent is None or self.inventory_count is None:
+            if intent is None and self.exploration is not None:
+                intent = local_exploration(action)
+            if intent is None or (isinstance(intent, Inventory) and self.inventory_count is None):
                 return DM_PENDING
         else:
             result = await interpret(self.provider, grant, action.strip())
@@ -73,10 +78,21 @@ class CommandService:
             return f"{intent.item.capitalize()}: {quantity}"
         if isinstance(intent, Clarify):
             return QUESTIONS[intent.missing]
-        if isinstance(intent, Explore) and self.planner is not None:
-            decision = await self.planner.preview(actor, grant, intent, interaction_id)
+        if isinstance(intent, Explore) and (self.planner is not None or self.exploration is not None):
+            if self.planner is not None:
+                decision = await self.planner.preview(actor, grant, intent, interaction_id)
+            else:
+                if local_exploration(action) != intent:
+                    return UNSUPPORTED
+                decision = await self.exploration.execute(actor, grant, intent, interaction_id)
+                if isinstance(decision, PrivateResult):
+                    return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
+            if decision is Block.DISCOVERED:
+                return "You already discovered this."
+            if decision is Block.RULE and self.planner is None:
+                return "I need the scene and applicable rule confirmed before resolving that."
             if isinstance(decision, Plan):
                 return VALIDATED
             if decision is Block.TARGET:
@@ -171,10 +187,14 @@ class ManagedCommands(commands.Cog):
             message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
         except Exception:
             message = DENIAL
-        if isinstance(message, Delivery):
-            sent = await private_reply(interaction, ASSOCIATED)
+        if isinstance(message, (Delivery, PrivateResult)):
+            if isinstance(message, PrivateResult):
+                service, delivery, content = self.service.exploration, message.delivery, message.message
+            else:
+                service, delivery, content = self.service.associations, message, ASSOCIATED
+            sent = await private_reply(interaction, content)
             try:
-                await self.service.associations.finish(actor, message, sent)
+                await service.finish(actor, delivery, sent)
             except Exception:
                 # Interrupted acknowledgements remain in "sending" for reconciliation.
                 pass
