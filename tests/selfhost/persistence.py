@@ -1832,6 +1832,262 @@ async def refresh_checks(bot, store, restart):
     print("PASS T36/T02/T05/T08/T09/T12 and scoped T31:", restart, "private v19 update, CAS, inventory, cast, replay")
 
 
+def initiative_encounter(scope, *, visible=True):
+    from ai_dm.combat import Encounter, View
+    from ai_dm.initiative import Turns
+
+    fixture = combat_encounter(scope)
+    facts = fixture.facts.copy(update={"turn": "initiative", "action_available": False})
+    other = facts.copy(update={"character_id": "friend", "owner_id": PEER.user_id})
+    view = View(**{**fixture.dict(include=set(View.__fields__)), "facts": other})
+    turns = Turns(
+        scope=scope,
+        rules=RULES,
+        encounter_id=fixture.encounter_id,
+        round_num=1,
+        current=0,
+        action=True,
+        bonus=True,
+        movement=20,
+        reacted=(),
+        order=[
+            dict(owner_id=PLAYER.user_id, character_id="same", speed=20, initiative=18, visible=True, drills=True),
+            dict(owner_id=PEER.user_id, character_id="friend", speed=35, initiative=12, visible=visible, drills=True),
+        ],
+        events=[
+            dict(event_id="fade", character_id="same", round_num=1, boundary="end", priority=4, kind="marker"),
+            dict(event_id="ward", character_id="same", round_num=1, boundary="end", priority=2, kind="marker"),
+            dict(event_id="boost", character_id="same", round_num=1, boundary="end", priority=1, kind="extra_lance"),
+            dict(event_id="dawn", character_id="friend", round_num=1, boundary="start", priority=1, kind="marker"),
+        ],
+    )
+    return Encounter(**{**fixture.dict(), "facts": facts, "others": (view,), "turns": turns})
+
+
+async def initiative_checks(bot, store, stage):
+    """T13/T19, G05/G10 and T36. Only real registered requests can initiate gameplay."""
+    from unittest.mock import patch
+    from ai_dm.initiative import Turns
+    from ai_dm.intent import local_turn
+    from ai_dm.stage_refresh import stage as stage_candidate
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    model = SimpleNamespace(complete=AsyncMock(return_value='{"kind":"end_turn"}'))
+    cog.service.gameplay = GameplayService(store, narrator=model)
+    cog.service.provider = model
+    end = "I end my turn."
+    signal = "I give the signal."
+    respond = "I brace on the signal."
+    footwork = "I practice footwork."
+    attack = "I attack the goblin with my Spark Lance"
+    extra = attack + " using my extra action"
+    random = "d20.expression.random.randrange"
+
+    async def send(who, number, phrase, private, public=None, fail=False):
+        inter = synthetic_interaction(cog, who, number, fail, action=phrase)
+        await invoke(inter)
+        inter.followup.send.assert_awaited_once_with(private, ephemeral=True)
+        if public:
+            inter.channel.send.assert_awaited_once()
+            check.assertEqual(inter.channel.send.await_args.args, (public,))
+        else:
+            inter.channel.send.assert_not_awaited()
+
+    for channel in (110, 111, 112):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"turns-{channel}")
+        key = {"facts.manifest.scope": scope.dict()}
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        peer = Actor(scope.guild_id, channel, PEER.user_id)
+        fixture = initiative_encounter(scope, visible=None if channel == 111 else True)
+
+        async def turns():
+            return Turns.parse_obj((await db.dm_combat_state.find_one(key))["turns"])
+
+        if stage == "before":
+            pc = beyond_pc() if channel == 111 else local_pc(2)
+            friend = local_pc(3).copy(update={"owner_id": peer.user_id, "character_id": "friend"})
+            campaign = Campaign(scope=scope, rules=RULES, operators=[dict(user_id=HOST.user_id, role="host")])
+            await store.provision(campaign, (pc, friend), encounter=fixture)
+            await command(cog, actor, ASSOCIATED, "associate my character", 601)
+            await command(cog, peer, ASSOCIATED, "associate my character", 602)
+            with patch(random, side_effect=AssertionError) as dice:
+                await command(cog, peer, BLOCKED, end, 603)
+                await command(cog, peer, BLOCKED, attack, 604)
+                await command(cog, actor, BLOCKED, respond, 605)
+                await command(cog, peer, BLOCKED, respond, 606)
+                dice.assert_not_called()
+            check.assertEqual(await turns(), fixture.turns)
+            grant = await cog.service.dispatch(actor, "dm")
+            with check.assertRaises(Denied):
+                await store.play(
+                    Actor(actor.guild_id, 111 if channel == 110 else 110, actor.user_id), grant, local_turn(end), 607
+                )
+            if channel == 112:
+                # Both requests read the same revision. Force the attack to commit before the stale end CAS.
+                record = store._record
+
+                async def race(entry, session):
+                    if entry.interaction_id == 608:
+                        await send(
+                            actor,
+                            609,
+                            attack,
+                            "Spark Lance: miss. Attack roll: 5. One charge spent. Action spent.",
+                            "A party member fires a Spark Lance. It misses the goblin.",
+                        )
+                    await record(entry, session)
+
+                with patch.object(store, "_record", side_effect=race), patch(random, side_effect=[0]) as dice:
+                    await command(cog, actor, DENIAL, end, 608)
+                    check.assertEqual(dice.call_count, 1)
+                check.assertFalse((await turns()).action)
+                continue
+            await send(
+                actor,
+                610,
+                signal,
+                "You gave the signal and spent your bonus action.",
+                "A party member gives the signal.",
+            )
+            if channel == 111:
+                await send(peer, 611, respond, "You braced and spent your reaction.")
+                await stage_candidate(store, HOST.user_id, beyond_input(scope, await beyond_export()))
+                await store.commit(
+                    peer,
+                    prepared(
+                        scope=scope, character_id="friend", revision=4, hp=16, interaction_id=612, rolls=[], costs=[]
+                    ),
+                )
+            else:
+                await send(
+                    peer,
+                    611,
+                    respond,
+                    "You braced and spent your reaction.",
+                    "A party member braces in response to the signal.",
+                )
+                for number in (612, 613):
+                    await send(
+                        actor,
+                        number,
+                        footwork,
+                        "You practiced footwork and spent 10 feet of movement.",
+                        "A party member practices footwork.",
+                    )
+                with patch(random, side_effect=[0]):
+                    await send(
+                        actor,
+                        614,
+                        extra,
+                        "Spark Lance: miss. Attack roll: 5. One charge spent. Extra action spent.",
+                        "A party member fires a Spark Lance. It misses the goblin.",
+                    )
+                check.assertTrue((await turns()).action)
+                model.complete.reset_mock()
+                for value in (None, ["end_turn"], ["start_turn"]):
+                    await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.interrupts": value}})
+                    await command(
+                        cog,
+                        actor,
+                        "This action needs an interruption check I can't resolve. Nothing was spent.",
+                        end,
+                        615,
+                    )
+                await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.interrupts": []}})
+                before = await snapshot(bot)
+                with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError):
+                    await command(cog, actor, DENIAL, end, 615)
+                check.assertEqual(before, await snapshot(bot))
+        if channel == 112:
+            check.assertEqual(await turns(), fixture.turns.replace(action=False))
+            check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 0)
+            continue
+        before = await snapshot(bot)
+        if channel == 111:
+            for who, phrase in ((actor, end), (actor, attack), (actor, "Refresh my character"), (peer, respond)):
+                await command(cog, who, DENIAL, phrase, 616)
+            check.assertEqual(await snapshot(bot), before)
+            if stage == "after":
+                await store.commit(
+                    peer,
+                    prepared(
+                        scope=scope,
+                        character_id="friend",
+                        revision=5,
+                        hp=16,
+                        interaction_id=617,
+                        phase=Phase(action_id=START.action_id, phase_id="done"),
+                        previous_phase_id=START.phase_id,
+                        waiting=False,
+                        rolls=[],
+                        costs=[],
+                    ),
+                )
+                original = await turns()
+                preview = synthetic_interaction(cog, actor, 618, action="Refresh my character")
+                await invoke(preview)
+                view = preview.followup.send.await_args.kwargs["view"]
+                button = view.children[0]
+                click = synthetic_interaction(cog, actor, 619)
+                click.data.custom_id = button.custom_id
+                await view._scheduled_task(button, click)
+                click.channel.send.assert_not_awaited()
+                check.assertIn("Applied character v2", click.followup.send.await_args.args[0])
+                check.assertEqual(await turns(), original)
+                check.assertFalse(original.bonus)
+                check.assertEqual(original.reacted, ("friend",))
+                cast = "I cast Fireball at the goblin."
+                with patch(random, side_effect=[1] * 8 + [10, 15]):
+                    await send(
+                        actor,
+                        626,
+                        cast,
+                        "You rolled 16 fire damage and spent one level 3 spell slot. Action spent.",
+                        "A party member casts Fireball. The blast catches the targeted goblin.",
+                    )
+                with patch(random, side_effect=AssertionError) as dice:
+                    await command(cog, actor, BLOCKED, cast, 627)
+                    dice.assert_not_called()
+                check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1)
+                await send(
+                    actor, 620, end, "You ended your turn in round 1.", "A party member ends their turn.", fail=True
+                )
+                with patch(random, side_effect=[0]):
+                    await send(peer, 628, attack, "Spark Lance: miss. Attack roll: 5. One charge spent. Action spent.")
+                await send(peer, 621, end, "You ended your turn in round 1.")
+                check.assertEqual((await store.read(peer, scope)).character.sheet.counters[0].value, 0)
+                check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 2)
+                check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1)
+                check.assertTrue((await turns()).action)
+                check.assertEqual((await turns()).round_num, 2)
+            continue
+        with patch(random, side_effect=AssertionError) as dice:
+            for who, phrase in ((actor, signal), (actor, footwork), (peer, respond), (actor, extra)):
+                await command(cog, who, BLOCKED, phrase, 622)
+            dice.assert_not_called()
+        model.complete.assert_not_awaited()
+        check.assertEqual(await snapshot(bot), before)
+        check.assertEqual((await turns()).reacted, ("friend",))
+        if stage == "after":
+            # Duplicate and distinct concurrent callbacks each move the cursor exactly once.
+            for who, ids, index in ((actor, (623, 623), 1), (peer, (624, 625), 0)):
+                pair = [synthetic_interaction(cog, who, n, action=end) for n in ids]
+                await asyncio.gather(*(invoke(i) for i in pair))
+                check.assertEqual(sum(i.channel.send.await_count for i in pair), 1)
+                check.assertEqual((await turns()).current, index)
+                check.assertEqual((await turns()).reacted, ())
+                await command(cog, who, DENIAL, end, next(i.id for i in pair if i.channel.send.await_count))
+            entry = await store.recorded(actor, scope, Phase(action_id="combat:623", phase_id="resolve"))
+            check.assertEqual([e.event_id for e in entry.expired], ["ward", "fade", "dawn"])
+            check.assertEqual(await turns(), fixture.turns.replace(round_num=2, events=()))
+            check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 0)
+            check.assertEqual(await db.dm_action_journal.count_documents(scope.query()), 9)
+    cog.service.provider = None
+    print("PASS T13/T19/G05/G10/T36:", stage, "registered initiative, economy, staged expiry, pending and CAS")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -1857,6 +2113,7 @@ async def verify(bot, stage):
     narrator.complete.assert_not_awaited()
     await narration_checks(bot, store, stage)
     await refresh_checks(bot, store, stage)
+    await initiative_checks(bot, store, stage)
 
 
 def run(stage):
