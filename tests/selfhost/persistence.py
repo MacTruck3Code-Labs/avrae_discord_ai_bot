@@ -1366,7 +1366,7 @@ def beyond_pc():
     return pc.copy(update={"staged": sheet})
 
 
-async def beyond_export():
+async def beyond_export(*, counter_id=1, counter_type=2, fighter=False):
     """Run the actual v19 importer, substituting synthetic data at its network boundary."""
     from unittest.mock import patch
     from ai_dm.integrations.avrae import ParsedArguments
@@ -1436,7 +1436,15 @@ async def beyond_export():
         hp=dict(max=23, current=23, temp=15),
         consumables=[
             dict(
-                name="Spark", id=1, typeId=2, reset=2, max=3, value=3, desc=None, sourceFeatureType=1, sourceFeatureId=1
+                name="Spark",
+                id=counter_id,
+                typeId=counter_type,
+                reset=2,
+                max=3,
+                value=3,
+                desc=None,
+                sourceFeatureType=1,
+                sourceFeatureId=1,
             )
         ],
         spellbook=dict(
@@ -1448,6 +1456,23 @@ async def beyond_export():
         background=None,
         currencies=dict(pp=0, gp=999, ep=0, sp=0, cp=0),
     )
+    if fighter:
+        parser.character_data.update(
+            classes=[dict(name="Fighter", level=5)], spellbook=dict(slots=[], spells=[], pactSlots=[])
+        )
+        parser.character_data["consumables"].append(
+            dict(
+                name="Second Wind",
+                id=3,
+                typeId=4,
+                reset=1,
+                max=2,
+                value=2,
+                desc=None,
+                sourceFeatureType=1,
+                sourceFeatureId=2,
+            )
+        )
     spell = SimpleNamespace(name="Fireball", level=3, source="synthetic")
     with patch.object(parser, "_get_character", new=AsyncMock()), patch.object(
         compendium, "lookup_entity", side_effect=lambda kind, key: spell if key == 90001 else None
@@ -1483,6 +1508,105 @@ def beyond_input(scope, data, **updates):
         playable=["fireball", "spark_lance"],
     )
     return BytesIO(json.dumps({**approval, **updates}).encode() + b"\n" + raw)
+
+
+async def stage_input(stream):
+    """Run the host CLI entry point using the disposable replica set."""
+    from unittest.mock import patch
+    from ai_dm.stage_refresh import main
+
+    with patch.object(sys, "argv", ["ai_dm.stage_refresh", str(HOST.user_id)]), patch.object(
+        sys, "stdin", SimpleNamespace(buffer=stream)
+    ):
+        await main()
+
+
+async def noncaster_checks(bot, store, restart, preview, click):
+    """T36 regressions for explicit noncaster facts, display names and stable limited-use IDs."""
+    from unittest.mock import patch
+    from pydantic import ValidationError
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    actor = Actor(PLAYER.guild_id, 98, PLAYER.user_id)
+    scope = Scope(guild_id=actor.guild_id, channel_id=98, campaign_id="fighter")
+    key = Owner(scope=scope, character_id="same", owner_id=actor.user_id).query()
+    attack = "I attack the goblin with my Spark Lance."
+    if restart == "before":
+        data = beyond_pc().dict()
+        sheet = data["staged"]
+        sheet.update(
+            max_slots={}, slots={}, counters=[*sheet["counters"], dict(name="Second Wind", maximum=1, value=0)]
+        )
+        sheet["beyond"].update(
+            classes={"Fighter": 4},
+            dc=None,
+            sab=None,
+            spell_mod=None,
+            counter_ids={"Spark": "1-2", "Second Wind": "3-4"},
+        )
+        pc = Character.parse_obj(data)
+        campaign = Campaign(scope=scope, rules=RULES, operators=[dict(user_id=HOST.user_id, role="host")])
+        encounter = combat_encounter(scope).copy(update={"public_result": False})
+        # Even a trusted caller using an unchecked Pydantic copy cannot provision the sentinel.
+        invalid = pc.copy(deep=True)
+        invalid.staged.beyond.counter_ids["Spark"] = "None-2"
+        with check.assertRaises(ValidationError):
+            await store.provision(campaign, (invalid,))
+        await store.provision(campaign, (pc,), encounter=encounter)
+        bound = (await db.dm_character_state.find_one(key))["staged"]["beyond"]
+        for field in ("dc", "sab", "spell_mod"):
+            check.assertIsNone(bound[field])
+        await db.dm_character_state.update_one(key, {"$unset": {"staged.beyond.dc": ""}})
+        await command(cog, actor, DENIAL, "associate my character", 540)
+        await db.dm_character_state.update_one(key, {"$set": {"staged.beyond.dc": None}})
+        await command(cog, actor, ASSOCIATED, "associate my character", 541)
+
+        def stream(export):
+            return beyond_input(
+                scope, export, slot_gains={}, counter_gains={"Spark": 1, "Second Wind": 1}, playable=["spark_lance"]
+            )
+
+        before = await snapshot(bot)
+        for params, sentinel in (({"counter_id": None}, "None-2"), ({"counter_type": None}, "1-None")):
+            bad = await beyond_export(fighter=True, **params)
+            check.assertEqual(bad["consumables"][0]["live_id"], sentinel)
+            with check.assertRaises(ValidationError):
+                await stage_input(stream(bad))
+        check.assertEqual(before, await snapshot(bot))
+        await stage_input(stream(await beyond_export(fighter=True)))
+        text, view = await preview(542, actor)
+        check.assertIn("Counter Second Wind • 0/1 → 1/2", text)
+        check.assertIn("Fighter 4 → Fighter 5", text)
+        check.assertIn("Applied character v2", await click(view, 543, actor))
+
+        # A corrupt legacy binding must fail before dice, journal, action cost or charge.
+        await db.dm_character_state.update_one(key, {"$set": {"sheet.beyond.counter_ids.Spark": "None-2"}})
+        before = await snapshot(bot)
+        with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+            await command(cog, actor, DENIAL, attack, 544)
+            dice.assert_not_called()
+        check.assertEqual(before, await snapshot(bot))
+        await db.dm_character_state.update_one(key, {"$set": {"sheet.beyond.counter_ids.Spark": "1-2"}})
+        with patch("d20.expression.random.randrange", side_effect=[9, 6]):
+            await command(
+                cog,
+                actor,
+                "Spark Lance: hit. Attack roll: 16. Lightning damage roll: 7. One charge spent.",
+                attack,
+                545,
+            )
+    state = await store.read(actor, scope)
+    sheet = state.character.sheet
+    check.assertEqual(state.revision, 3)
+    check.assertEqual((sheet.beyond.dc, sheet.beyond.sab, sheet.beyond.spell_mod), (None, None, None))
+    check.assertEqual(sheet.beyond.counter_ids, {"Spark": "1-2", "Second Wind": "3-4"})
+    check.assertEqual([(c.name, c.value, c.maximum) for c in sheet.counters], [("Spark", 1, 3), ("Second Wind", 1, 2)])
+    entry = await store.recorded(actor, scope, Phase(action_id="refresh:542", phase_id="confirm"))
+    check.assertEqual(entry.review.after.sheet.counters[0].value, 2)
+    check.assertEqual(entry.review.before.sheet.beyond.classes, {"Fighter": 4})
+    check.assertEqual(entry.review.after.sheet.beyond.classes, {"Fighter": 5})
+    print("PASS T36:", restart, "noncaster nulls, pinned counter IDs, multiword display and isolated Spark cost")
 
 
 async def refresh_checks(bot, store, restart):
@@ -1577,13 +1701,7 @@ async def refresh_checks(bot, store, restart):
             await stage(store, player.user_id, beyond_input(scope, export))
         with check.assertRaises(ValueError):
             await stage(store, HOST.user_id, beyond_input(scope, dict(export, upstream="beyond-124")))
-        # Invoke the host CLI entry point with the configured disposable replica set and a real byte stream.
-        from ai_dm.stage_refresh import main as stage_main
-
-        with patch.object(sys, "argv", ["ai_dm.stage_refresh", str(HOST.user_id)]), patch.object(
-            sys, "stdin", SimpleNamespace(buffer=beyond_input(scope, export))
-        ):
-            await stage_main()
+        await stage_input(beyond_input(scope, export))
         check.assertEqual(original, await store.read(player, scope))
         before = await snapshot(bot)
         await command(cog, peer, DENIAL, request, 508)
@@ -1710,6 +1828,7 @@ async def refresh_checks(bot, store, restart):
         check.assertEqual(await db.dm_scenes.find_one(key), scene)
         check.assertEqual(history, await store.recorded(reader, study, history.phase))
         await command(cog, reader, "You already discovered this.", "Search the bookshelf", 538)
+    await noncaster_checks(bot, store, restart, preview, click)
     print("PASS T36/T02/T05/T08/T09/T12 and scoped T31:", restart, "private v19 update, CAS, inventory, cast, replay")
 
 

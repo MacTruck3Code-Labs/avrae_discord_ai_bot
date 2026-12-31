@@ -69,6 +69,27 @@ approved executable IDs. The player associates once. Local-only legacy PCs lack 
 of identity and stay ineligible. No inferred association or automatic migration.
 Campaign provisioning accepts `level_cap` (default 20) and `allow_multiclass` (default false).
 
+A noncaster still needs explicit `null` values for `dc`, `sab` and `spell_mod` in the
+original binding and the exported spellbook. Provisioning preserves these values.
+A missing field blocks association or staging. A record written by an earlier draft
+with omitted fields or invalid counter IDs needs host review against the original
+authorized source. Never infer missing values or reimport balances.
+
+For each counter, the [v19 importer](../cogs5e/sheets/beyond.py) builds `live_id`
+from the limited-use ID and type ID. The [native consumer](../cogs5e/models/ddbsync.py)
+splits the pair and converts both parts to integers. Managed play accepts a narrower
+canonical representation. Each part must be a positive ASCII decimal of at most
+20 digits, without leading zeros, separated by one hyphen. Both initial binding
+and refresh reject missing IDs, sentinels such as `None-2`, duplicate IDs and
+malformed pairs. The exact name-to-ID map must survive refresh unchanged.
+
+For example, a binding can include `"counter_ids":{"Arcane Recovery":"123-456"}`.
+Use the same display name in the local counter and any approved `counter_gains`.
+Names allow up to 128 characters, with single spaces between words. Each word
+starts with an ASCII letter or digit and can also contain underscores, colons
+and hyphens. Display names grant no new actions. Rule and cost identifiers
+remain whitespace-free.
+
 The offline trust boundary is the local host shell with self-host secret access. Restrict
 it to the host. The CLI checks the named operator's persisted host role and campaign
 twice. A Discord ID alone cannot authenticate a shell user. Never give this shell to a
@@ -155,5 +176,10 @@ same-level unpreparation and resource conservation. [T36 refresh_checks](../test
 runs the host intake and registered command with mocked Discord, simultaneous confirmations,
 a racing inventory spend, rollback, private send failure, pending state, supersession,
 cross-channel isolation, restart, preserved discoveries and a newly prepared cast.
+The same harness runs `noncaster_checks` through Fighter association, a private
+level-up and Spark Lance across restart. It removes a required casting field, feeds
+the actual parser null IDs, then checks that a corrupt saved mapping blocks play
+before dice or writes. With a valid mapping the attack spends only Spark and leaves
+Second Wind unchanged. Unit cases also cover Arcane Recovery and invalid labels.
 This extends T02/T05/T08/T09/T12 and part of T31. It does not validate real Discord,
 external providers, production data, deployment or the full adventure scenario.
