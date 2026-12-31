@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, StrictBool, conint, constr, root_validator, validator
+from pydantic import BaseModel, Field, StrictBool, conint, constr, root_validator, validator
 
 from ai_dm.permissions import OperatorRole
 
@@ -37,10 +37,15 @@ class Operator(Record):
     role: Literal["host", "delegated"]
 
 
+Level = conint(strict=True, ge=1, le=20)
+
+
 class Campaign(Record):
     scope: Scope
     rules: Rules
     operators: tuple[Operator, ...]
+    level_cap: Level = 20
+    allow_multiclass: StrictBool = False
 
     @validator("operators")
     def distinct_operators(cls, operators):
@@ -88,9 +93,81 @@ class Counter(Record):
         return value
 
 
+Modifier = conint(strict=True, ge=-10, le=40)
+SourceId = constr(strict=True, regex=r"^beyond-[1-9][0-9]{0,19}\Z")
+Label = constr(strict=True, regex=r"^[A-Za-z][A-Za-z0-9 '():,+/-]{0,79}\Z")
+
+
+class KnownSpell(Record):
+    name: Label
+    strict: StrictBool
+    prepared: StrictBool
+    level: conint(strict=True, ge=0, le=9) | None = None
+    dc: Modifier | None = None
+    sab: Modifier | None = None
+    mod: Modifier | None = None
+
+
+class Beyond(Record):
+    """Reviewed definition only. No credentials, script, native activation or external balances."""
+
+    upstream: SourceId
+    version: Revision
+    rules: Rules
+    classes: dict[SheetName, Level]
+    dc: Modifier | None = Field(...)
+    sab: Modifier | None = Field(...)
+    spell_mod: Modifier | None = Field(...)
+    spells: tuple[KnownSpell, ...]
+    attacks: tuple[Label, ...]
+    actions: tuple[Label, ...]
+    features: tuple[Label, ...]
+    counter_ids: dict[Identifier, Identifier]
+    playable: tuple[Literal["fireball", "spark_lance"], ...]
+
+    @property
+    def level(self):
+        return sum(self.classes.values())
+
+    @root_validator(skip_on_failure=True)
+    def unambiguous(cls, v):
+        if not 1 <= sum(v["classes"].values()) <= 20:
+            raise ValueError("Invalid class levels")
+        for names in (
+            v["classes"],
+            v["attacks"],
+            v["actions"],
+            v["features"],
+            v["playable"],
+            v["counter_ids"].values(),
+            [spell.name for spell in v["spells"]],
+        ):
+            if (
+                len(names) > 128
+                or any(n.strip() != n for n in names)
+                or len({n.casefold() for n in names}) != len(names)
+            ):
+                raise ValueError("Ambiguous or oversized list")
+        if "spark_lance" in v["playable"] and "Spark Lance" not in v["attacks"]:
+            raise ValueError("Missing approved attack")
+        if "fireball" in v["playable"] and not any(
+            s.name == "Fireball"
+            and s.prepared
+            and s.level == 3
+            and s.strict
+            and (s.dc, s.sab, s.mod) == (v["dc"], v["sab"], v["spell_mod"])
+            for s in v["spells"]
+        ):
+            raise ValueError("Missing verified prepared spell")
+        if v["playable"] and v["rules"].edition != "2014":
+            raise ValueError("Unsupported executable edition")
+        return v
+
+
 class LocalSheet(Record):
     """Allowlisted Avrae data only. HP and identity stay on the enclosing PC."""
 
+    beyond: Beyond | None = None
     name: SheetName
     stats: Stats
     proficiencies: tuple[Identifier, ...] = ()
@@ -144,6 +221,22 @@ class LocalSheet(Record):
         if len({cc.name.casefold() for cc in counters}) != len(counters):
             raise ValueError("Ambiguous counters")
         return counters
+
+    @root_validator(skip_on_failure=True)
+    def verified_definition(cls, v):
+        source = v["beyond"]
+        if source:
+            stats = v["stats"]
+            if stats.prof_bonus != 2 + (source.level - 1) // 4:
+                raise ValueError("Unexpected proficiency bonus")
+            if set(source.counter_ids) != {c.name for c in v["counters"]}:
+                raise ValueError("Missing counter identity")
+            if "fireball" in source.playable:
+                mod = stats.intelligence // 2 - 5
+                bonus = stats.prof_bonus + mod
+                if (source.dc, source.sab, source.spell_mod) != (8 + bonus, bonus, mod):
+                    raise ValueError("Unsupported casting ability")
+        return v
 
 
 class Character(Record):

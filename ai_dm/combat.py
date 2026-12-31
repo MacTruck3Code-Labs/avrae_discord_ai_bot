@@ -203,7 +203,8 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
             return Block.EFFECT  # Would also require PC damage.
         affected = tuple(t for t in encounter.targets if t.from_center <= 20)
     elif isinstance(effect, Attack):
-        if effect.attack_id not in encounter.known_attacks or not any(
+        source = state.character.sheet.beyond
+        if effect.attack_id not in (source.playable if source else encounter.known_attacks) or not any(
             c.name == effect.counter and c.value > 0 for c in state.character.sheet.counters
         ):
             return Block.PREREQUISITE

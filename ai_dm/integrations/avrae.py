@@ -23,7 +23,7 @@ from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NA
 
 from ai_dm.combat import Attempt, CombatEntry, Impact, supported
 from ai_dm.rules import Attack, Cast, Check, Passive, Save
-from ai_dm.database.models import Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
+from ai_dm.database.models import Beyond, Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
 
 
 class Unsupported(ValueError):
@@ -40,6 +40,16 @@ def _load(pc: PC, sheet: LocalSheet) -> Character:
             skills.update({name: skills[name].value + stats.prof_bonus})
         else:
             raise Unsupported()
+    source = sheet.beyond
+    book = {"slots": sheet.slots.copy(), "max_slots": sheet.max_slots.copy(), "spells": []}
+    if source:
+        book.update(
+            dc=source.dc,
+            sab=source.sab,
+            spell_mod=source.spell_mod,
+            caster_level=source.level,
+            spells=[s.dict() for s in source.spells],
+        )
     return Character.from_dict({
         "owner": str(pc.owner_id),
         "upstream": pc.character_id,
@@ -50,7 +60,7 @@ def _load(pc: PC, sheet: LocalSheet) -> Character:
         "description": "",
         "image": "",
         "stats": stats.to_dict(),
-        "levels": {},
+        "levels": {"classes": source.classes.copy()} if source else {},
         "attacks": [],
         "skills": skills.to_dict(),
         "resistances": {},
@@ -65,7 +75,7 @@ def _load(pc: PC, sheet: LocalSheet) -> Character:
             {"name": c.name, "value": c.value, "minv": "0", "maxv": str(c.maximum)} for c in sheet.counters
         ],
         "death_saves": {"successes": sheet.successes, "fails": sheet.fails},
-        "spellbook": {"slots": sheet.slots.copy(), "max_slots": sheet.max_slots.copy(), "spells": []},
+        "spellbook": book,
         "coinpurse": sheet.coinpurse.dict(),
         "live": None,
         "race": None,
@@ -73,9 +83,10 @@ def _load(pc: PC, sheet: LocalSheet) -> Character:
     })
 
 
-def _serialize(char: Character) -> PC:
+def _serialize(char: Character, source: Beyond | None) -> PC:
     data = char.to_dict()
     sheet = LocalSheet(
+        beyond=source,
         name=data["name"],
         stats=data["stats"],
         proficiencies=[key for field in ("skills", "saves") for key, skill in data[field].items() if skill.get("prof")],
@@ -99,7 +110,7 @@ def import_local(pc: PC) -> PC:
     pc = PC.parse_obj(pc.dict())
     if pc.staged is None:
         raise Unsupported()
-    return _serialize(_load(pc, pc.staged))
+    return _serialize(_load(pc, pc.staged), pc.staged.beyond)
 
 
 class CombatSnapshot(Record):
@@ -115,14 +126,14 @@ class Detached:
     def __init__(self, state: PlayerState):
         self._state = PlayerState.parse_obj(state.dict())
         pc = self._state.character
-        if pc.sheet is None:
+        if pc.sheet is None or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules):
             raise Unsupported()
         self._char = _load(pc, pc.sheet)
         self._combat = None
         self._caster = self._char
 
     def character(self) -> PC:
-        return _serialize(self._char)
+        return _serialize(self._char, self._state.character.sheet.beyond)
 
     def check_modifier(self, skill: str) -> int:
         """Base sheet modifier only. Never ignore combat effects when planning a check."""
