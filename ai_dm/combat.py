@@ -2,12 +2,13 @@
 
 from typing import Literal
 
-from pydantic import Field, StrictBool, conint, root_validator
+from pydantic import Field, StrictBool, ValidationError, conint, root_validator, validator
 
 from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
 from ai_dm.initiative import Round, Timed, Turns, authorize_turn, end_turn, spend
 from ai_dm.intent import CombatAction, Drill, EndTurn, Move
 from ai_dm.narration import Fact
+from ai_dm.party_map import Chart
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.spatial import BONUS, Board, Cell, Grid, Line, distance, steps
@@ -48,6 +49,17 @@ class Encounter(View):
     others: tuple[View, ...] = ()
     turns: Turns | None = None
     grid: Grid | None = None
+    party_map: Chart | None = None
+
+    @validator("party_map", pre=True)
+    def optional_chart(cls, value):
+        # A malformed optional display must never disable otherwise legal mechanics.
+        if isinstance(value, dict):
+            try:
+                return Chart.parse_obj(value)
+            except ValidationError:
+                return None
+        return value if isinstance(value, Chart) else None
 
     def board(self) -> Board | None:
         grid = self.grid
