@@ -5,7 +5,7 @@ from typing import Literal
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
-from ai_dm import combat, exploration, refresh
+from ai_dm import combat, exploration, initiative, refresh
 from ai_dm.database import inventory
 from ai_dm.database.models import (
     Campaign,
@@ -20,7 +20,7 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import CombatAction, Explore
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
@@ -35,12 +35,22 @@ def _scene(row: dict | None, fighting: bool) -> combat.Encounter | exploration.S
     return combat.Encounter.parse_obj(row) if fighting else exploration.Scene.parse_obj(row)
 
 
+def _scene_query(scope: Scope, owner_id: int, character_id: str, fighting: bool) -> dict:
+    query = {f"facts.manifest.{k}": v for k, v in scope.query().items()}
+    binding = {"facts.owner_id": owner_id, "facts.character_id": character_id}
+    if fighting:
+        query["$or"] = [binding, {"others": {"$elemMatch": binding}}]
+    else:
+        query.update(binding)
+    return query
+
+
 def _summaries(
-    entry: combat.CombatEntry | exploration.ExplorationEntry,
+    entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry,
     scene: combat.Encounter | exploration.Scene,
     *,
     replayed: bool,
-) -> tuple[combat.CombatEntry | exploration.ExplorationEntry, str, PublicOutcome | None]:
+) -> tuple[combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry, str, PublicOutcome | None]:
     private = entry.summary(scene)
     fact = entry.observable(scene)
     return entry, private, PublicOutcome(fact, replayed) if fact is not None else None
@@ -158,6 +168,18 @@ class Store:
                         pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters
                     )
                     or {npc.instance_id for npc in encounter.targets}.intersection(pc.character_id for pc in characters)
+                ):
+                    raise Denied()
+                turns = encounter.turns
+                if turns and (
+                    turns.current
+                    or turns.round_num != 1
+                    or turns.reacted
+                    or not turns.action
+                    or not turns.bonus
+                    or turns.movement != turns.active.speed
+                    or not {(s.owner_id, s.character_id) for s in turns.order}
+                    <= {(pc.owner_id, pc.character_id) for pc in characters if pc.staged}
                 ):
                     raise Denied()
                 await self._db.dm_combat_state.insert_one(encounter.dict(), session=session)
@@ -278,14 +300,20 @@ class Store:
                 session=session,
             ):
                 raise Denied()
-            # Closed M2 encounters have no suspended pipeline. Unknown or required interruptions block refresh.
+            # The campaign CAS serializes refresh with every turn. Never replace a suspended definition.
             combat_row = await self._db.dm_combat_state.find_one(
                 {f"facts.manifest.{k}": v for k, v in scope.query().items()},
-                {"_id": 0, "facts.interrupts": 1},
+                {"_id": 0},
                 session=session,
             )
-            if combat_row is not None and combat_row.get("facts", {}).get("interrupts") != []:
-                raise Denied()
+            if combat_row is not None:
+                encounter = _scene(combat_row, True)
+                if (
+                    encounter.facts.manifest.scope != scope
+                    or encounter.facts.manifest.rules != campaign.rules
+                    or encounter.blocked()
+                ):
+                    raise Denied()
             key = {f"approval.{k}": v for k, v in owner.query().items()}
             row = await self._db.dm_refresh.find_one(key, {"_id": 0}, session=session)
             if row is None:
@@ -343,18 +371,18 @@ class Store:
         return result if isinstance(result, Block) else result[:2]
 
     async def play(
-        self, actor: Actor, expected: Grant, request: Explore | CombatAction, interaction_id: int
-    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str, PublicOutcome | None] | Block:
+        self, actor: Actor, expected: Grant, request: Explore | CombatAction | Drill | EndTurn, interaction_id: int
+    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None] | Block:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Explore)
+            or type(request) not in (CombatAction, Explore, Drill, EndTurn)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
             raise Denied()
         request = type(request).parse_obj(request.dict())
-        fighting = isinstance(request, CombatAction)
+        fighting = not isinstance(request, Explore)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
@@ -366,15 +394,13 @@ class Store:
                 or not pc.sheet
             ):
                 raise Denied()
-            query = {
-                **{f"facts.manifest.{key}": value for key, value in scope.query().items()},
-                "facts.owner_id": pc.owner_id,
-                "facts.character_id": pc.character_id,
-            }
+            query = _scene_query(scope, pc.owner_id, pc.character_id, fighting)
             row = await collection.find_one(query, {"_id": 0}, session=session)
             if row is None:
                 return Block.RULE
             scene = _scene(row, fighting)
+            if fighting:
+                scene = scene.for_player(pc.owner_id, pc.character_id)
             if (
                 scene.facts.manifest.scope != scope
                 or scene.facts.manifest.rules != campaign.rules
@@ -394,18 +420,14 @@ class Store:
                 session=session,
             )
             if previous is not None:
-                entry = (
-                    combat.CombatEntry.parse_obj(previous)
-                    if fighting
-                    else exploration.ExplorationEntry.parse_obj(previous)
-                )
+                entry = combat.receipt(previous) if fighting else exploration.ExplorationEntry.parse_obj(previous)
                 prefix = "combat" if fighting else "explore"
                 if (
                     entry.scope != scope
                     or entry.character_id != pc.character_id
                     or entry.actor_id != actor.user_id
                     or entry.interaction_id != interaction_id
-                    or entry.subject.target != request.target
+                    or (not fighting and entry.subject.target != request.target)
                     or (fighting and entry.request != request)
                     or entry.phase != Phase(action_id=f"{prefix}:{interaction_id}", phase_id="resolve")
                 ):
@@ -414,14 +436,28 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
-            prepare = combat.prepare if fighting else exploration.prepare
-            attempt = prepare(state, scene, request, interaction_id)
+            if isinstance(request, (EndTurn, Drill)):
+                roster = ()
+                if scene.turns and isinstance(request, EndTurn):
+                    if initiative.authorize_turn(state, scene.turns) != scene.turns.active:
+                        return Block.TIMING
+                    roster = await self._roster(state, scene.turns, session)
+                result = combat.prepare_turn(state, scene, request, interaction_id, roster)
+                if isinstance(result, Block):
+                    return result
+                attempt, updated = result
+            else:
+                prepare = combat.prepare if fighting else exploration.prepare
+                attempt = prepare(state, scene, request, interaction_id)
             if isinstance(attempt, Block):
                 return attempt
             # Claim the campaign revision and unique interaction BEFORE drawing any dice.
             # The provisional journal row and outbox are never visible outside this transaction.
             await self._record(attempt, session)
-            if fighting:
+            if isinstance(attempt, combat.TurnEntry):
+                entry = attempt
+                await self._write_turns(query, scene, updated, {}, session)
+            elif fighting:
                 entry = await self._resolve_combat(state, attempt, scene, query, session)
             else:
                 entry = exploration.resolve(state, attempt, scene)
@@ -450,6 +486,33 @@ class Store:
                 await self._db.dm_outbox.insert_one(party.dict(), session=session)
         return _summaries(entry, scene, replayed=False)
 
+    async def _roster(self, state: PlayerState, turns: initiative.Turns, session) -> tuple[PlayerState, ...]:
+        # Preserve only linked local PC data, in the approved order. No native/global character lookup.
+        if initiative.authorize_turn(state, turns) != turns.active:
+            raise Denied()
+        bindings = [{"owner_id": seat.owner_id, "character_id": seat.character_id} for seat in turns.order]
+        rows = self._db.dm_character_state.find({**state.scope.query(), "$or": bindings}, {"_id": 0}, session=session)
+        roster = {}
+        async for row in rows:
+            if Scope.parse_obj(row.pop("scope")) != state.scope:
+                raise Denied()
+            pc = Character.parse_obj(row)
+            if not pc.sheet:
+                raise Denied()
+            roster[turns.member(pc.owner_id, pc.character_id)] = state.copy(update={"character": pc})
+        if len(roster) != len(turns.order):
+            raise Denied()
+        return tuple(roster[seat] for seat in turns.order)
+
+    async def _write_turns(self, query, scene: combat.Encounter, turns: initiative.Turns, changes: dict, session):
+        result = await self._db.dm_combat_state.update_one(
+            {**query, "encounter_id": scene.encounter_id, "turns": scene.turns.dict()},
+            {"$set": {**changes, "turns": turns.dict()}},
+            session=session,
+        )
+        if result.modified_count != 1:
+            raise Conflict()
+
     async def _resolve_combat(
         self, state: PlayerState, attempt: combat.Attempt, encounter: combat.Encounter, query: dict, session
     ) -> combat.CombatEntry:
@@ -470,6 +533,12 @@ class Store:
         changes = {
             f"targets.{i}.hp": hp[npc.instance_id] for i, npc in enumerate(encounter.targets) if npc.instance_id in hp
         }
+        if encounter.turns:
+            spent = initiative.spend(state, encounter.turns, attempt.request.kind)
+            if isinstance(spent, Block) or spent[1] != entry.costs[0]:
+                raise Conflict()
+            await self._write_turns(query, encounter, spent[0], changes, session)
+            return entry
         updated = await self._db.dm_combat_state.update_one(
             {**query, "encounter_id": encounter.encounter_id, "facts.action_available": True},
             {"$set": {**changes, "facts.action_available": False}},
@@ -581,7 +650,7 @@ class Store:
             if doc and "review" in doc:
                 return refresh.RefreshEntry.parse_obj(doc)
             if doc and "encounter_id" in doc:
-                return combat.CombatEntry.parse_obj(doc)
+                return combat.receipt(doc)
             if doc and "scene_id" in doc:
                 return exploration.ExplorationEntry.parse_obj(doc)
             if doc and "change" in doc:
@@ -643,7 +712,7 @@ class Store:
 
     async def _party_entry(
         self, campaign: CampaignState, pc: Character, delivery: Delivery, session
-    ) -> combat.CombatEntry | exploration.ExplorationEntry:
+    ) -> combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry:
         if (
             delivery.scope != campaign.scope
             or delivery.actor_id != pc.owner_id
@@ -663,7 +732,7 @@ class Store:
         }
         record = await self._db.dm_action_journal.find_one(key, {"_id": 0}, session=session)
         fighting = phase.action_id.startswith("combat:")
-        entry = combat.CombatEntry.parse_obj(record) if fighting else exploration.ExplorationEntry.parse_obj(record)
+        entry = combat.receipt(record) if fighting else exploration.ExplorationEntry.parse_obj(record)
         prefix = "combat" if fighting else "explore"
         if (
             entry.scope != campaign.scope
@@ -677,19 +746,16 @@ class Store:
             raise Denied()
         return entry
 
-    async def _public_fact(self, entry: combat.CombatEntry | exploration.ExplorationEntry, session) -> Fact:
-        fighting = isinstance(entry, combat.CombatEntry)
+    async def _public_fact(
+        self, entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry, session
+    ) -> Fact:
+        fighting = isinstance(entry, combat.CombatEntry | combat.TurnEntry)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
-        current = await collection.find_one(
-            {
-                **{f"facts.manifest.{key}": value for key, value in entry.scope.query().items()},
-                "facts.owner_id": entry.actor_id,
-                "facts.character_id": entry.character_id,
-            },
-            {"_id": 0},
-            session=session,
-        )
+        query = _scene_query(entry.scope, entry.actor_id, entry.character_id, fighting)
+        current = await collection.find_one(query, {"_id": 0}, session=session)
         scene = _scene(current, fighting)
+        if fighting:
+            scene = scene.for_player(entry.actor_id, entry.character_id)
         entry.validate_scene(scene)
         fact = entry.observable(scene)
         if fact is None:

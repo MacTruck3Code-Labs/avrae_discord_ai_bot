@@ -12,6 +12,7 @@ from ai_dm.integrations.provider import Provider
 from ai_dm.intent import (
     Clarify,
     CombatAction,
+    Drill,
     EndTurn,
     Explore,
     Inventory,
@@ -19,6 +20,7 @@ from ai_dm.intent import (
     local_combat,
     local_exploration,
     local_inventory,
+    local_turn,
 )
 from ai_dm.narration import Narration
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
@@ -85,11 +87,13 @@ class CommandService:
                 raise Denied()
             return result
         # Resource-spending requests require a complete local match. No model receives encounter state.
-        combat = local_combat(action) if self.gameplay is not None and self.planner is None else None
+        combat = (
+            (local_combat(action) or local_turn(action)) if self.gameplay is not None and self.planner is None else None
+        )
         if combat is not None:
             if isinstance(combat, Clarify):
                 return "Where do you want to aim?"
-            if not isinstance(combat, CombatAction):
+            if not isinstance(combat, (CombatAction, EndTurn, Drill)):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
             if isinstance(decision, Replies):

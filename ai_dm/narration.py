@@ -9,6 +9,10 @@ from ai_dm.integrations.provider import Provider, Request, document
 
 
 class Fact(Enum):
+    END = "A party member ends their turn."
+    SIGNAL = "A party member gives the signal."
+    BRACE = "A party member braces in response to the signal."
+    FOOTWORK = "A party member practices footwork."
     FIREBALL = "A party member casts Fireball. The blast catches the targeted goblin."
     HIT = "A party member fires a Spark Lance. It hits the goblin."
     MISS = "A party member fires a Spark Lance. It misses the goblin."
@@ -45,7 +49,7 @@ class Narration:
 async def narrate(outcome: PublicOutcome, provider: Provider | None) -> Narration:
     """One bounded style choice. Recovery uses the same committed fact without another call."""
     fact = outcome.fact
-    if provider is not None and not outcome.replayed:
+    if provider is not None and not outcome.replayed and fact in NARRATIVE:
         request = Request(prompts.NARRATION_VERSION, prompts.NARRATION_SYSTEM, fact.value, 16)
         try:
             raw = await asyncio.wait_for(provider.complete(request), ATTEMPT_SECONDS)
