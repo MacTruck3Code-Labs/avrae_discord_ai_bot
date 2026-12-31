@@ -45,11 +45,20 @@ dict(
   policy or a private override disables the map. Gameplay keeps its
   existing validation and private and public result paths.
 * List approved markers in display order. Only the three labels shown
-  above are supported. PCs require explicit seat visibility. The goblin
-  must be the same unambiguous visible subject in every view. Every
-  marker needs a known cell and engine-verified sight from all linked
-  PCs. Omitted pieces leave no gaps in lettering. Up to eight visible
-  tokens fit the mobile layout. The grid, roster and stats stay private.
+  above are supported. All linked PCs remain required observers. Each
+  must have a PC marker, a positively visible seat and a charted cell.
+  They must also be mutually visible along fully charted paths. When
+  an observer cannot be published, the map shows verified terrain only.
+  This prevents private movement from revealing itself through other
+  tokens appearing, disappearing or changing letters.
+* The goblin must be the same unambiguous visible subject in every view.
+  For each sight check, both endpoints and every cell touched by the
+  engine's ray must be known, including both sides of corner contacts.
+  Only then can the engine confirm sight. Masking a square between the
+  attacker and goblin can therefore hide the goblin while leaving both
+  PCs visible. Changing the masked terrain cannot toggle that marker.
+  Omitted pieces leave no gaps in lettering. Up to eight visible tokens
+  fit the mobile layout. The grid, roster and stats stay private.
 * [Projection](../ai_dm/party_map.py) returns only public bounds, tiles
   and labeled token coordinates. [Pillow](../ai_dm/map_png.py) draws
   original shapes with its bundled font on a worker thread. The file
@@ -112,6 +121,15 @@ bytes with mocked Discord and provider, authenticated disposable services
 and a process restart. It covers duplicate, stale and uncertain sends,
 late revocation, render failure, and two campaigns sharing player, PC,
 encounter and interaction IDs.
+
+[map_sight_checks](../tests/selfhost/persistence.py) changes a masked
+square at (3, 6) from rough ground to a wall and relocates a private
+ally from (1, 12) to (8, 12) behind a masked wall. Both changes reverse
+after restart. A third scenario moves the hidden attacker through the
+registered callback and retries the original interaction after restart.
+Each case compares the peer's requested PNG, filename, description and
+filtered view with the opening projection and checks for extra party
+posts and outbox records.
 
 At 360 pixels wide, check the A circle moving from (2, 6) to (5, 3),
 B at (1, 12), the desk at (5, 6) and the C diamond at (6, 6).

@@ -2980,6 +2980,101 @@ async def map_checks(bot, store, stage):
     print("PASS T37:", stage, "party attachments, visibility, scoped recovery, revocation and desk geometry")
 
 
+def masked_desk(scope, case):
+    """Only the private inputs on a line of sight differ between paired revisions."""
+    from ai_dm.combat import Encounter
+
+    scene = mapped_desk(scope).dict()
+    if case == "barrier":
+        hidden = [(3, 6)]
+    elif case == "ally":
+        scene["turns"]["order"][1]["visible"] = False
+        hidden = [(4, 9), *((x, 12) for x in range(10))]
+    else:
+        scene["turns"]["order"][0]["visible"] = False
+        hidden = [(4, 6), (2, 6), (3, 5), (4, 4), (5, 3)]
+    scene["grid"]["terrain"] += (dict(cell=hidden[0], kind="rough" if case == "barrier" else "wall"),)
+    rows = [list(row) for row in scene["party_map"]["rows"]]
+    for x, y in hidden:
+        rows[y - 2][x] = " "
+    scene["party_map"]["rows"] = ["".join(row) for row in rows]
+    return Encounter(**scene)
+
+
+async def map_sight_checks(bot, store, stage):
+    """T37. Private sight inputs cannot signal a change via posts, numbering, text or file bytes."""
+    from ai_dm.database.schema import transaction
+    from ai_dm.map_png import render
+    from ai_dm.party_map import project
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    (terrain,) = bot.extra_events["on_party_terrain_commit"]
+    for channel, case in enumerate(("barrier", "ally", "attacker"), 220):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"sight-{channel}")
+        actor, peer = (Actor(scope.guild_id, channel, player.user_id) for player in (PLAYER, PEER))
+        fixture = masked_desk(scope, case)
+        expected = project(fixture)
+        check.assertEqual([t.label for t in expected.tokens], ["Attacker", "Ally"] if case == "barrier" else [])
+        check.assertIn("Overturned desk (5, 6)", expected.description())
+        baseline = "battle-map.png", expected.description(), render(expected)
+
+        async def verify_copy(number):
+            inter = synthetic_interaction(cog, peer, number, action="Show the battle map")
+            await invoke(inter)
+            inter.channel.send.assert_not_awaited()
+            check.assertEqual(map_bytes(inter.followup.send), baseline)
+            check.assertEqual(inter.followup.send.await_args.args, (baseline[1],))
+            check.assertTrue(inter.followup.send.await_args.kwargs["ephemeral"])
+
+        if stage == "before":
+            pc = local_pc(2)
+            friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+            await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc, friend), encounter=fixture)
+            await command(cog, actor, ASSOCIATED, "associate my character", 971)
+            opening = synthetic_interaction(cog, peer, 972, action="associate my character")
+            await invoke(opening)
+            check.assertEqual(map_bytes(opening.channel.send), baseline)
+            check.assertEqual(opening.channel.send.await_args.args, (baseline[1],))
+
+        await verify_copy(973)
+        previous = await store.map_snapshot(peer, await cog.service.dispatch(peer, "dm"))
+        check.assertEqual(previous.view, expected)
+        if case == "attacker":
+            # Replay after restart cannot repeat the spend or publish an update.
+            move = "I move 15 feet northeast."
+            message = "You moved 15 feet and spent 15 feet of movement." if stage == "before" else DENIAL
+            await command(cog, actor, message, move, 974)
+            entry = await store.recorded(actor, scope, Phase(action_id="combat:974", phase_id="resolve"))
+            check.assertEqual(entry.path, ((2, 6), (3, 5), (4, 4), (5, 3)))
+            check.assertFalse(entry.public_result)
+            check.assertEqual((await store.read(actor, scope)).revision, 3)
+        else:
+            # Flip one private fact and undo it after restart. Each direction must be silent.
+            if case == "barrier":
+                change = {"grid.terrain.1.kind": "wall" if stage == "before" else "rough"}
+            else:
+                change = {"grid.pieces.1.cell": [8, 12] if stage == "before" else [1, 12]}
+            async with transaction(db) as session:
+                updated = await db.dm_combat_state.update_one(
+                    {"facts.manifest.scope": scope.dict()}, {"$set": change}, session=session
+                )
+                check.assertEqual(updated.modified_count, 1)
+                await db.dm_campaigns.update_one(scope.query(), {"$inc": {"revision": 1}}, session=session)
+            event = synthetic_interaction(cog, peer, 975)
+            grant = await cog.service.dispatch(peer, "dm")
+            check.assertEqual(grant.revision, previous.revision + 1)
+            await terrain(event, grant, previous)
+            event.channel.send.assert_not_awaited()
+
+        current = await store.map_snapshot(peer, await cog.service.dispatch(peer, "dm"))
+        check.assertEqual(current.view, previous.view)
+        await verify_copy(976)
+        check.assertEqual(await db.dm_outbox.count_documents({**scope.query(), "public_result": True}), 1)
+    print("PASS T37:", stage, "masked ray, private ally relocation and hidden attacker movement")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -3012,6 +3107,7 @@ async def verify(bot, stage):
     await spatial_checks(bot, store, stage)
     await spatial_dispatch_checks(bot, store, stage)
     await map_checks(bot, store, stage)
+    await map_sight_checks(bot, store, stage)
 
 
 def run(stage):

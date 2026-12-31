@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import constr, root_validator
 
 from ai_dm.database.models import Identifier, Record, Revision, Rules, Scope
-from ai_dm.spatial import Cell
+from ai_dm.spatial import Cell, crossed
 
 if TYPE_CHECKING:
     from ai_dm.combat import Encounter, View
@@ -124,7 +124,30 @@ def project(scene: "Encounter") -> PartyMap | None:
                 return None
             known.add(cell)
 
+    # Every linked PC is a required observer. Dropping a hidden observer would
+    # weaken the sight check. Using its location would leak private movement.
+    terrain = PartyMap(origin=chart.origin, rows=chart.rows, tokens=())
     seats = {seat.character_id: seat for seat in scene.turns.order}
+    listed = {marker.actor for marker in chart.markers if marker.label != "Goblin"}
+    if not seats.keys() <= listed or any(seat.visible is not True for seat in seats.values()):
+        return terrain
+    origins = tuple(scene.grid.locate(pc) for pc in seats)
+    if not known.issuperset(origins):
+        return terrain
+
+    def shared_sight(target: Cell) -> bool:
+        # Include both sides of a corner contact. Never probe a masked ray,
+        # even to decide whether to omit a marker.
+        return (
+            target in known
+            and all(known.issuperset(crossed(origin, target)) for origin in origins)
+            and all(board.line(origin, target).sight for origin in origins)
+        )
+
+    # An observer whose position cannot itself be published must not change
+    # another token's visibility. Keep the verified tiles in that case.
+    if not all(shared_sight(origin) for origin in origins):
+        return terrain
     npcs = {npc.instance_id for npc in scene.targets}
     tokens = []
     for marker in chart.markers:
@@ -135,11 +158,11 @@ def project(scene: "Encounter") -> PartyMap | None:
             # Require the same unambiguous, positively visible subject in every linked view.
             if not all(_known_goblin(v, actor) for v in (scene, *scene.others)):
                 continue
-        elif actor not in seats or seats[actor].visible is not True:
+            if not shared_sight(scene.grid.locate(actor)):
+                continue
+        elif actor not in seats:
             continue
-        cell = scene.grid.locate(actor)
-        if cell in known and all(board.line(scene.grid.locate(pc), cell).sight for pc in seats):
-            tokens.append(Token(cell=cell, label=marker.label))
+        tokens.append(Token(cell=scene.grid.locate(actor), label=marker.label))
     if len(tokens) > 8:
         return None
     return PartyMap(origin=chart.origin, rows=chart.rows, tokens=tuple(tokens))
