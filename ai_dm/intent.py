@@ -150,3 +150,34 @@ async def interpret(provider: Provider, grant: Grant, action: str) -> Interpreta
         log.warning("Intent unavailable version=%s attempts=%d", request.version, attempt + 1)
         break
     return fallback
+
+
+class CombatAction(Proposal):
+    """Affirmative local requests only. Never proposed by the provider."""
+
+    kind: Literal["fireball", "spark_lance"]
+    target: Literal["goblin"]
+
+    @property
+    def spell_id(self) -> str | None:
+        return self.kind if self.kind == "fireball" else None
+
+    @property
+    def attack_id(self) -> str | None:
+        return self.kind if self.kind == "spark_lance" else None
+
+
+def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
+    text = action.strip().lower()
+    if not re.match(r"(?:i )?(?:cast|attack)\b", text):
+        return None
+    for kind, phrase in (
+        ("fireball", r"cast fireball(?: (?:at|on) (?:the )?(goblin|it))?"),
+        ("spark_lance", r"attack (?:the )?(goblin|it) with (?:my |the )?spark lance"),
+    ):
+        match = re.fullmatch(rf"(?:i )?{phrase}[.!]?", text)
+        if match:
+            if match[1] != "goblin":
+                return Clarify(kind="clarify", missing="target")
+            return CombatAction(kind=kind, target=match[1])
+    return Unsupported(kind="unsupported")

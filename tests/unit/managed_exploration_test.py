@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, patch
 from pydantic import ValidationError
 
 from ai_dm.commands import DENIAL, UNSUPPORTED
-from ai_dm.exploration import ExplorationEntry, ExplorationService, Scene, prepare, resolve
+from ai_dm.gameplay import GameplayService
+from ai_dm.exploration import ExplorationEntry, Scene, prepare, resolve
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from tests.unit.managed_avrae_test import state
@@ -134,8 +135,8 @@ class CommandTests(IsolatedAsyncioTestCase):
     async def test_reject_untrusted_fields_ambiguous_actions_and_revocation(self):
         authority = SimpleNamespace(resolve=AsyncMock(return_value=GRANT))
         cog = registered_cog(self, authority)
-        store = SimpleNamespace(explore=AsyncMock(), authority=authority, transition=AsyncMock())
-        cog.service.exploration = ExplorationService(store)
+        store = SimpleNamespace(play=AsyncMock(), authority=authority, transition=AsyncMock())
+        cog.service.gameplay = GameplayService(store)
         complete = AsyncMock()
         cog.service.provider = SimpleNamespace(complete=complete)
 
@@ -168,10 +169,10 @@ class CommandTests(IsolatedAsyncioTestCase):
             "Can I search the bookshelf?",
         ):
             await request(action)
-        store.explore.assert_not_awaited()
+        store.play.assert_not_awaited()
         fixture = scene(rule(resolution=dict(kind="automatic")), clues=(CLUE,))
         entry = resolve(state(), prepare(state(), fixture, SEARCH, 11), fixture)
-        store.explore.return_value = (entry, "A private seal.")
+        store.play.return_value = (entry, "A private seal.")
         store.transition.return_value = SimpleNamespace(
             scope=entry.scope,
             phase=entry.phase,
@@ -181,5 +182,5 @@ class CommandTests(IsolatedAsyncioTestCase):
         )
         authority.resolve.side_effect = [GRANT, GRANT, GRANT, replace(GRANT, character_id="other")]
         await request("Search the bookshelf", DENIAL)
-        store.explore.assert_awaited_once_with(ACTOR, GRANT, SEARCH, 11)
+        store.play.assert_awaited_once_with(ACTOR, GRANT, SEARCH, 11)
         self.assertNotIn("seal", repr(complete.await_args_list))

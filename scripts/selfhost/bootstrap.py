@@ -103,14 +103,14 @@ async def bind_store(bot):
     from ai_dm.association import AssociationService
     from ai_dm.commands import CommandService
     from ai_dm.database.store import Store
-    from ai_dm.exploration import ExplorationService
+    from ai_dm.gameplay import GameplayService
 
     store = await asyncio.wait_for(Store.open(bot.mdb), timeout=30)
     bot.get_cog("ManagedCommands").service = CommandService(
         store.authority,
         AssociationService(store),
         inventory_count=store.inventory_count,
-        exploration=ExplorationService(store),
+        gameplay=GameplayService(store),
     )
     return store
 

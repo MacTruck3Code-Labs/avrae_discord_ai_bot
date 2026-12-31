@@ -9,7 +9,7 @@ from ai_dm.database.models import Identifier, Record, Rules, Scope
 Layer = Literal["house", "specific", "general", "supplement", "discretionary"]
 PRECEDENCE = ("house", "specific", "general", "supplement", "discretionary")
 Step = Literal["pre_action", "pre_cast", "roll", "hit", "damage", "movement", "post_action"]
-Target = Literal["bookshelf", "door"]
+Target = Literal["bookshelf", "door", "goblin"]
 
 
 class Source(Record):
@@ -52,12 +52,21 @@ class NoRoll(Record):
 
 
 class Cast(Record):
-    """One synthetic preparation and slot contract, no automation or damage."""
+    """Legacy previews have no executable effect pin."""
 
     kind: Literal["cast"]
     spell_id: Identifier
     level: conint(strict=True, ge=1, le=9)
     cost_at: Literal["pre_cast"]
+    effect_id: Identifier | None = None
+
+
+class Attack(Record):
+    kind: Literal["attack"]
+    attack_id: Identifier
+    effect_id: Identifier
+    counter: Identifier
+    cost_at: Literal["pre_action"]
 
 
 class Definition(Record):
@@ -73,7 +82,7 @@ class Definition(Record):
     instance_id: Identifier | None = None
     max_distance: conint(strict=True, ge=1, le=1000)
     timing: Literal["free", "action"]
-    resolution: Check | Save | NoRoll | Cast
+    resolution: Check | Save | NoRoll | Cast | Attack
     interrupts: tuple[Step, ...]
 
     @root_validator(skip_on_failure=True)
@@ -89,8 +98,8 @@ class Definition(Record):
                 raise ValueError("Missing recorded ruling")
             if isinstance(result, (Check, Save)) and result.dc.origin != "approved":
                 raise ValueError("Discretionary DC needs approval")
-        if isinstance(result, Cast) and values["timing"] != "action":
-            raise ValueError("Unsupported casting time")
+        if isinstance(result, (Cast, Attack)) and values["timing"] != "action":
+            raise ValueError("Unsupported action timing")
         return values
 
 
@@ -126,7 +135,9 @@ class Subject(Record):
     discretionary_allowed: StrictBool
 
 
-def select(manifest: Manifest, subject: Subject, spell_id: str | None) -> Definition | None:
+def select(
+    manifest: Manifest, subject: Subject, spell_id: str | None, attack_id: str | None = None
+) -> Definition | None:
     """Only applicable candidates compete. A tie at the winning layer never falls through."""
     candidates = [
         row
@@ -134,13 +145,16 @@ def select(manifest: Manifest, subject: Subject, spell_id: str | None) -> Defini
         if row.target == subject.target
         and row.instance_id in (None, subject.instance_id)
         and (row.resolution.spell_id if isinstance(row.resolution, Cast) else None) == spell_id
+        and (row.resolution.attack_id if isinstance(row.resolution, Attack) else None) == attack_id
     ]
     for layer in PRECEDENCE:
         matches = [row for row in candidates if row.layer == layer]
         if matches:
             if len(matches) != 1:
                 return None
-            if layer == "discretionary" and (spell_id is not None or not subject.discretionary_allowed):
+            if layer == "discretionary" and (
+                spell_id is not None or attack_id is not None or not subject.discretionary_allowed
+            ):
                 return None
             return matches[0]
     return None

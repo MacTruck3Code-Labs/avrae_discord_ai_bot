@@ -846,6 +846,217 @@ async def exploration_checks(bot, store, stage):
     print("PASS T10/G04 and scoped T28/T29:", stage, "earned discoveries, private checks/saves, rollback and replay")
 
 
+def combat_encounter(scope):
+    from ai_dm.combat import Encounter
+
+    common = dict(
+        rules=RULES,
+        version="v1",
+        source_id="book",
+        layer="general",
+        target="goblin",
+        timing="action",
+        interrupts=(),
+    )
+    spell = dict(kind="cast", spell_id="fireball", level=3, effect_id="fireball-v1", cost_at="pre_cast")
+    attack = dict(
+        kind="attack", attack_id="spark_lance", effect_id="spark-lance-v1", counter="Spark", cost_at="pre_action"
+    )
+    manifest = dict(
+        scope=scope,
+        rules=RULES,
+        sources=[dict(rules=RULES, source_id="book", origin="synthetic", locators=("burst", "bolt"))],
+        definitions=[
+            dict(common, definition_id="fire", locator="burst", max_distance=150, resolution=spell),
+            dict(common, definition_id="lance", locator="bolt", max_distance=60, resolution=attack),
+        ],
+    )
+    target = dict(
+        target="goblin", instance_id="aim", eligible=True, distance=60, visible=True, discretionary_allowed=False
+    )
+    npc = dict(hp=40, ac=14, dex_save=2, eligible=True, effects=())
+    return Encounter(
+        encounter_id="meadow",
+        clear_path=True,
+        area_complete=True,
+        known_attacks=("spark_lance",),
+        caster_effects=(),
+        facts=dict(
+            manifest=manifest,
+            owner_id=PLAYER.user_id,
+            character_id="same",
+            subjects=[target],
+            can_act=True,
+            turn="own",
+            action_available=True,
+            interrupts=(),
+            prepared=("fireball",),
+            components_available=True,
+        ),
+        targets=[
+            dict(npc, instance_id="aim", from_center=0, resist=()),
+            dict(npc, instance_id="hidden", from_center=20, resist=("fire",)),
+            dict(npc, instance_id="beyond", from_center=21, resist=()),
+        ],
+    )
+
+
+async def combat_checks(bot, store, stage):
+    from unittest.mock import patch
+
+    from ai_dm.commands import GEOMETRY, UNSUPPORTED_EFFECT
+    from ai_dm.intent import local_combat
+
+    cog = bot.get_cog("ManagedCommands")
+    cast = "I cast Fireball at the goblin."
+    attack = "I attack the goblin with my Spark Lance."
+    random = "d20.expression.random.randrange"
+    for channel, action, draws, expected, hp in (
+        (60, cast, [2] * 7 + [5, 6, 7], "Fireball cast. One level 3 slot spent. Fire damage roll: 27.", [13, 34, 40]),
+        (61, attack, [9, 6], "Spark Lance: hit. One charge spent.", [33, 40, 40]),
+        (62, attack, [0], "Spark Lance: miss. One charge spent.", [40, 40, 40]),
+        (63, cast, [1] * 8 + [10, 15], "Fireball cast. One level 3 slot spent. Fire damage roll: 16.", [32, 36, 40]),
+    ):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"field-{channel}")
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        peer = Actor(scope.guild_id, channel, PEER.user_id)
+        other = Actor(scope.guild_id, 61 if channel == 60 else 60, PLAYER.user_id)
+        key = {"facts.manifest.scope": scope.dict()}
+        db = bot.mdb
+        encounter = combat_encounter(scope)
+        if stage == "before":
+            pc = local_pc(2)
+            pc = pc.copy(
+                update={"staged": pc.staged.copy(update={"slots": {"1": 1, "3": 2}, "max_slots": {"1": 2, "3": 2}})}
+            )
+            friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+            campaign = Campaign(scope=scope, rules=RULES, operators=())
+            with check.assertRaises(Denied):
+                await store.provision(campaign, (friend,), encounter=encounter)
+            await store.provision(campaign, (pc, friend), encounter=encounter)
+            await command(cog, actor, DENIAL, action, 303)
+            await command(cog, actor, ASSOCIATED, "associate my character", 301)
+            await command(cog, peer, ASSOCIATED, "associate my character", 302)
+            grant = await cog.service.dispatch(actor, "dm")
+            with check.assertRaises(Denied):
+                await store.play(other, grant, local_combat(action), 303)
+            before = await snapshot(bot)
+            with patch(random, side_effect=AssertionError) as dice:
+                await command(cog, peer, UNSUPPORTED_EFFECT, action, 303)
+                await command(cog, actor, DENIAL, action, 301)
+                await command(cog, actor, UNSUPPORTED_EFFECT, action + " -i", 303)
+                await command(cog, actor, "Where do you want to aim?", "I cast Fireball at it.", 303)
+                dice.assert_not_called()
+            if channel == 60:
+                for field, value, reply in (
+                    ("facts.prepared", [], BLOCKED),
+                    ("facts.components_available", False, BLOCKED),
+                    ("facts.subjects.0.distance", 151, BLOCKED),
+                    ("facts.subjects.0.visible", False, BLOCKED),
+                    ("targets.2.from_center", None, GEOMETRY),
+                    ("targets.1.effects", ["unknown"], UNSUPPORTED_EFFECT),
+                    ("facts.manifest.definitions.0.resolution.effect_id", "unknown", UNSUPPORTED_EFFECT),
+                    (
+                        "facts.interrupts",
+                        None,
+                        "This action needs an interruption check I can't resolve. Nothing was spent.",
+                    ),
+                    (
+                        "facts.interrupts",
+                        ["pre_cast"],
+                        "This action needs an interruption check I can't resolve. Nothing was spent.",
+                    ),
+                    ("facts.manifest.rules.release_id", "stale", DENIAL),
+                ):
+                    await db.dm_combat_state.update_one(key, {"$set": {field: value}})
+                    with patch(random, side_effect=AssertionError) as dice:
+                        await command(cog, actor, reply, action, 303)
+                        dice.assert_not_called()
+                    await db.dm_combat_state.replace_one(key, encounter.dict())
+            check.assertEqual(await snapshot(bot), before)
+            # Fail the final journal write after costs and NPC HP have been staged.
+            with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError), patch(
+                random, side_effect=draws
+            ) as dice:
+                await command(cog, actor, DENIAL, action, 303)
+                check.assertEqual(dice.call_count, len(draws))
+            check.assertEqual(await snapshot(bot), before)
+            with patch(random, side_effect=draws) as dice:
+                if channel in (60, 61):
+                    # Race a duplicate ID, then two independent requests for the same last action.
+                    ids = (303, 303) if channel == 60 else (303, 305)
+                    pair = [synthetic_interaction(cog, actor, n, action=action) for n in ids]
+                    await asyncio.gather(*(bot.get_slash_command("avrae-dm").invoke(i) for i in pair))
+                    for i in pair:
+                        i.channel.send.assert_not_awaited()
+                        i.followup.send.assert_awaited_once()
+                        check.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+                    replies = [i.followup.send.await_args.args[0] for i in pair]
+                    check.assertEqual(replies.count(expected), 1)
+                    replies.remove(expected)
+                    check.assertIn(replies[0], (DENIAL,) if channel == 60 else (DENIAL, BLOCKED))
+                elif channel == 63:
+                    with patch.object(store, "transition", side_effect=TimeoutError):
+                        await command(cog, actor, DENIAL, action, 303)
+                else:
+                    await command(cog, actor, expected, action, 303, fail=channel == 62)
+                check.assertEqual(dice.call_count, len(draws))
+            with check.assertRaises(Denied):
+                await store.play(actor, grant, local_combat(action), 304)
+
+        records = await db.dm_action_journal.find({**scope.query(), "encounter_id": "meadow"}).to_list(None)
+        (record,) = records
+        interaction_id = record["interaction_id"]
+        check.assertIn(interaction_id, (303, 305) if channel == 61 else (303,))
+        phase = Phase(action_id=f"combat:{interaction_id}", phase_id="resolve")
+        with patch(random, side_effect=AssertionError) as dice:
+            if channel == 63 and stage == "after":
+                await command(cog, actor, DENIAL, attack, 303)
+                await command(cog, actor, expected, action, 303)
+            before = await snapshot(bot)
+            if channel != 63 or stage == "after":
+                await command(cog, actor, DENIAL, action, interaction_id)
+            await command(cog, actor, BLOCKED, action, 304)
+            dice.assert_not_called()
+        check.assertEqual(await snapshot(bot), before)
+        check.assertIsNone(await store.recorded(peer, scope, phase))
+        with check.assertRaises(Denied):
+            await store.recorded(other, scope, phase)
+        entry = await store.recorded(actor, scope, phase)
+        state = await store.read(actor, scope)
+        sheet = state.character.sheet
+        check.assertEqual((entry.revision, entry.committed_revision, state.revision), (2, 3, 3))
+        check.assertEqual((entry.actor_id, entry.character_id, entry.scope), (actor.user_id, "same", scope))
+        check.assertEqual(entry.definition, encounter.facts.manifest.definitions[int(action == attack)])
+        check.assertEqual(sheet.slots, {"1": 1, "3": 1 if action == cast else 2})
+        check.assertEqual(sheet.counters[0].value, 1 if action == cast else 0)
+        check.assertEqual((await store.read(peer, scope)).character.sheet.slots, {"1": 1, "3": 2})
+        check.assertEqual((await store.read(peer, scope)).character.sheet.counters[0].value, 1)
+        check.assertEqual(
+            [(c.resource_id, c.amount) for c in entry.costs],
+            [("action", 1), ("slot:3" if action == cast else "counter:Spark", 1)],
+        )
+        check.assertEqual([f for faces in entry.faces for f in faces], [v + 1 for v in draws])
+        if action == cast:
+            check.assertEqual(entry.dc_or_bonus, 10)
+            check.assertEqual([r.total for r in entry.rolls], [27, 9, 10] if channel == 60 else [16, 13, 18])
+            check.assertEqual([i.outcome for i in entry.impacts], ["failed" if channel == 60 else "saved", "saved"])
+        else:
+            check.assertEqual(entry.impacts[0].outcome, "hit" if channel == 61 else "miss")
+        row = await db.dm_combat_state.find_one(key)
+        check.assertFalse(row["facts"]["action_available"])
+        check.assertEqual([npc["hp"] for npc in row["targets"]], hp)
+        statuses = [d.status for d in await store.outstanding(actor, scope)]
+        check.assertEqual(
+            statuses, ["uncertain"] if channel == 62 else ["queued"] if channel == 63 and stage == "before" else []
+        )
+    print(
+        "PASS T09/T12 and scoped T14/G03/G10:",
+        stage,
+        "private Fireball and attack costs, rollback, isolation and replay",
+    )
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -864,6 +1075,7 @@ async def verify(bot, stage):
     await validation(bot, store, stage)
     await inventory_checks(bot, store, stage)
     await exploration_checks(bot, store, stage)
+    await combat_checks(bot, store, stage)
 
 
 def run(stage):

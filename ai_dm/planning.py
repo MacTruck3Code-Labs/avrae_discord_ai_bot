@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import StrictBool, conint, root_validator
 
 from ai_dm.database.models import DiscordId, Identifier, PlayerState, Record, Revision, Scope
-from ai_dm.intent import Explore
+from ai_dm.intent import CombatAction, Explore
 from ai_dm.permissions import Actor, Denied, Grant, authorize
 from ai_dm.rules import Cast, Check, Definition, Manifest, Save, Step, Subject, Target, select
 
@@ -52,6 +52,7 @@ class Frame(SceneFacts):
 
 
 class Block(Enum):
+    EFFECT = "unsupported_effect"
     DISCOVERED = "already_discovered"
     RULE = "missing_or_conflicting_rule"
     TARGET = "ambiguous_target"
@@ -87,7 +88,9 @@ class Plan:
     stages: tuple[Stage, ...]
 
 
-def validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, interaction_id: int) -> Plan | Block:
+def validate(
+    state: PlayerState, frame: Frame, request: Explore | CastRequest | CombatAction, interaction_id: int
+) -> Plan | Block:
     pc = state.character
     if (
         frame.manifest.scope != state.scope
@@ -107,8 +110,9 @@ def validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, i
     if len(subjects) != 1:
         return Block.TARGET
     subject = subjects[0]
-    spell_id = request.spell_id if isinstance(request, CastRequest) else None
-    rule = select(frame.manifest, subject, spell_id)
+    spell_id = request.spell_id if isinstance(request, (CastRequest, CombatAction)) else None
+    attack_id = request.attack_id if isinstance(request, CombatAction) else None
+    rule = select(frame.manifest, subject, spell_id, attack_id)
     if rule is None:
         return Block.RULE
     if rule.interrupts or frame.interrupts != ():
@@ -133,7 +137,7 @@ def validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, i
         ):
             return Block.PREREQUISITE
         stages.append(Stage(step=result.cost_at, slot_level=result.level))
-    else:
+    elif not isinstance(request, CombatAction):
         from ai_dm.integrations.avrae import Detached
 
         # Unsupported sheet data must also block automatic discoveries.
@@ -143,6 +147,11 @@ def validate(state: PlayerState, frame: Frame, request: Explore | CastRequest, i
                 stage.check_modifier(result.skill) if isinstance(result, Check) else stage.save_modifier(result.ability)
             )
             stages.append(Stage(step="roll"))
+    if isinstance(request, CombatAction):
+        stages.append(Stage(step="roll"))
+        if attack_id:
+            stages.append(Stage(step="hit"))
+        stages.append(Stage(step="damage"))
     stages.append(Stage(step="post_action"))
     return Plan(
         state.scope,

@@ -7,15 +7,26 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
-from ai_dm.exploration import ExplorationService, PrivateResult
+from ai_dm.gameplay import GameplayService, PrivateResult
 from ai_dm.integrations.provider import Provider
-from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret, local_exploration, local_inventory
+from ai_dm.intent import (
+    Clarify,
+    CombatAction,
+    EndTurn,
+    Explore,
+    Inventory,
+    interpret,
+    local_combat,
+    local_exploration,
+    local_inventory,
+)
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.planning import Block, Plan, Planner
 
 
 DENIAL = "This action is unavailable in your current campaign scope."
 DM_PENDING = "Campaign authorization verified. Gameplay is not available yet."
+UNSUPPORTED_EFFECT = "That attack, spell or effect isn't supported here. Nothing was spent."
 UNSUPPORTED = "I couldn't interpret that safely. No action was taken."
 PREVIEWS = {
     Inventory: "I understood an inventory query. Inventory lookup is not available yet.",
@@ -39,9 +50,9 @@ class CommandService:
         provider: Provider | None = None,
         planner: Planner | None = None,
         inventory_count: Callable[[Actor, Grant, str], Awaitable[int]] | None = None,
-        exploration: ExplorationService | None = None,
+        gameplay: GameplayService | None = None,
     ):
-        self.exploration = exploration
+        self.gameplay = gameplay
         self.inventory_count = inventory_count
         self.planner = planner
         self.provider = provider
@@ -60,9 +71,28 @@ class CommandService:
                 raise Denied()
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
+        # Resource-spending requests require a complete local match. No model receives encounter state.
+        combat = local_combat(action) if self.gameplay is not None and self.planner is None else None
+        if combat is not None:
+            if isinstance(combat, Clarify):
+                return "Where do you want to aim?"
+            if not isinstance(combat, CombatAction):
+                return UNSUPPORTED_EFFECT
+            decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
+            if isinstance(decision, PrivateResult):
+                return decision
+            if await authorize(self.authority, actor, "dm") != grant:
+                raise Denied()
+            return {
+                Block.TARGET: "Which target do you mean?",
+                Block.GEOMETRY: GEOMETRY,
+                Block.EFFECT: UNSUPPORTED_EFFECT,
+                Block.RULE: UNSUPPORTED_EFFECT,
+                Block.INTERRUPT: "This action needs an interruption check I can't resolve. Nothing was spent.",
+            }.get(decision, BLOCKED)
         if self.provider is None:
             intent = local_inventory(action)
-            if intent is None and self.exploration is not None:
+            if intent is None and self.gameplay is not None:
                 intent = local_exploration(action)
             if intent is None or (isinstance(intent, Inventory) and self.inventory_count is None):
                 return DM_PENDING
@@ -78,13 +108,13 @@ class CommandService:
             return f"{intent.item.capitalize()}: {quantity}"
         if isinstance(intent, Clarify):
             return QUESTIONS[intent.missing]
-        if isinstance(intent, Explore) and (self.planner is not None or self.exploration is not None):
+        if isinstance(intent, Explore) and (self.planner is not None or self.gameplay is not None):
             if self.planner is not None:
                 decision = await self.planner.preview(actor, grant, intent, interaction_id)
             else:
                 if local_exploration(action) != intent:
                     return UNSUPPORTED
-                decision = await self.exploration.execute(actor, grant, intent, interaction_id)
+                decision = await self.gameplay.execute(actor, grant, intent, interaction_id)
                 if isinstance(decision, PrivateResult):
                     return decision
             if await authorize(self.authority, actor, "dm") != grant:
@@ -189,7 +219,7 @@ class ManagedCommands(commands.Cog):
             message = DENIAL
         if isinstance(message, (Delivery, PrivateResult)):
             if isinstance(message, PrivateResult):
-                service, delivery, content = self.service.exploration, message.delivery, message.message
+                service, delivery, content = self.service.gameplay, message.delivery, message.message
             else:
                 service, delivery, content = self.service.associations, message, ASSOCIATED
             sent = await private_reply(interaction, content)
