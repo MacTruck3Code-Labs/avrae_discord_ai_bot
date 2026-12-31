@@ -33,6 +33,12 @@ class View(Record):
     clear_path: StrictBool | None = Field(...)
     area_complete: StrictBool | None = Field(...)
 
+    def match(self, aim: Subject) -> Subject | None:
+        candidates = [s for s in self.facts.subjects if s.target == aim.target]
+        if len(candidates) == 1 and candidates[0].instance_id == aim.instance_id:
+            return candidates[0]
+        return None
+
 
 class Encounter(View):
     encounter_id: Identifier
@@ -50,6 +56,14 @@ class Encounter(View):
                 others = tuple(original if item is view else item for item in self.others)
                 return self.copy(update={**{key: getattr(view, key) for key in View.__fields__}, "others": others})
         raise Denied()
+
+    def shared_target(self, aim: Subject) -> bool:
+        # The party sentence names the target. Knowing the same label or another goblin is insufficient.
+        for view in (self, *self.others):
+            subject = view.match(aim)
+            if subject is None or subject.visible is not True:
+                return False
+        return self.observable_actor()
 
     def observable_actor(self) -> bool:
         return self.public_result is True and (
@@ -197,7 +211,7 @@ class CombatEntry(Attempt):
 
     def observable(self, encounter: Encounter) -> Fact | None:
         # Only the disclosed aim subject can be identified. The area roster is DM-only.
-        if not self.public_result or not encounter.observable_actor() or self.subject.visible is not True:
+        if not self.public_result or not encounter.shared_target(self.subject) or self.subject.visible is not True:
             return None
         aim = next((impact for impact in self.impacts if impact.instance_id == self.subject.instance_id), None)
         if aim is None or self.subject.target != "goblin" or self.subject not in encounter.facts.subjects:
@@ -265,8 +279,14 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
     if isinstance(effect, Cast):
         if encounter.area_complete is not True or any(t.from_center is None for t in encounter.targets):
             return Block.GEOMETRY
-        if aim.distance <= 20:
-            return Block.EFFECT  # Would also require PC damage.
+        # Each linked PC must be known to be outside the blast around this exact instance.
+        # Do not assume a hidden or absent subject means a safe distance.
+        for view in (encounter, *encounter.others):
+            subject = view.match(aim)
+            if subject is None or subject.distance is None:
+                return Block.GEOMETRY
+            if subject.distance <= 20:
+                return Block.EFFECT  # Would also require PC damage.
         affected = tuple(t for t in encounter.targets if t.from_center <= 20)
     elif isinstance(effect, Attack):
         source = state.character.sheet.beyond
@@ -295,7 +315,7 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         grant=grant,
         round_num=encounter.turns.round_num if encounter.turns else None,
         encounter_id=encounter.encounter_id,
-        public_result=encounter.observable_actor(),
+        public_result=encounter.shared_target(aim),
         request=request,
         definition=rule,
         subject=aim,

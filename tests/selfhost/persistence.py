@@ -2211,6 +2211,99 @@ async def submission_checks(bot, store, stage):
     print("PASS T13:", stage, "admission before delayed defer, scoped rejection replay and identity checks")
 
 
+async def shared_view_checks(bot, store):
+    """T13/G05. Recheck shared facts before narration, claim and final dispatch."""
+    from unittest.mock import patch
+    from ai_dm.commands import GEOMETRY, UNSUPPORTED_EFFECT
+
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    random = "d20.expression.random.randrange"
+    cast = "Cast Fireball at the goblin"
+    attack = "Attack the goblin with Spark Lance"
+    for channel, case in enumerate(("hidden", "unknown", "other", "narration", "dispatch", "blast"), 121):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"views-{channel}")
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        peer = Actor(scope.guild_id, channel, PEER.user_id)
+        pc = local_pc(2)
+        pc = pc.copy(update={"staged": pc.staged.copy(update={"slots": {"3": 1}, "max_slots": {"3": 1}})})
+        friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+        fixture = initiative_encounter(scope)
+        await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc, friend), encounter=fixture)
+        await command(cog, actor, ASSOCIATED, "associate my character", 700)
+        await command(cog, peer, ASSOCIATED, "associate my character", 701)
+        key = {"facts.manifest.scope": scope.dict()}
+        aim = fixture.others[0].facts.subjects[0].dict()
+
+        async def subjects(*values):
+            await bot.mdb.dm_combat_state.update_one(key, {"$set": {"others.0.facts.subjects": list(values)}})
+
+        if case == "blast":
+            for number, (views, reply) in enumerate(
+                (
+                    ([], GEOMETRY),
+                    ([dict(aim, instance_id="another")], GEOMETRY),
+                    ([dict(aim, distance=None)], GEOMETRY),
+                    ([dict(aim, distance=10, visible=False)], UNSUPPORTED_EFFECT),
+                    ([dict(aim, distance=20)], UNSUPPORTED_EFFECT),
+                ),
+                710,
+            ):
+                await subjects(*views)
+                before = await snapshot(bot)
+                with patch(random, side_effect=AssertionError) as dice:
+                    await command(cog, actor, reply, cast, number)
+                    dice.assert_not_called()
+                check.assertEqual(before, await snapshot(bot))
+            await subjects(dict(aim, distance=21))
+            valid = synthetic_interaction(cog, actor, 715, action=cast)
+            with patch(random, side_effect=[1] * 8 + [10, 15]):
+                await invoke(valid)
+            valid.channel.send.assert_awaited_once()
+            valid.followup.send.assert_awaited_once_with(
+                "You rolled 16 fire damage and spent one level 3 spell slot. Action spent.", ephemeral=True
+            )
+            check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 0)
+            check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+            continue
+
+        if case in ("hidden", "unknown"):
+            await subjects(dict(aim, visible=False if case == "hidden" else None))
+        if case == "other":
+            await subjects(dict(aim, instance_id="another"))
+
+        async def narrate(request):
+            if case == "narration":
+                await subjects(dict(aim, visible=False))
+            return '{"style":"plain"}'
+
+        dispatch = store.public_dispatch
+
+        async def revoke(player, delivery):
+            await subjects(dict(aim, visible=None))
+            return await dispatch(player, delivery)
+
+        model = SimpleNamespace(complete=AsyncMock(side_effect=narrate))
+        cog.service.gameplay = GameplayService(store, narrator=model)
+        inter = synthetic_interaction(cog, actor, 702, action=attack)
+        with patch.object(store, "public_dispatch", side_effect=revoke) as guard, patch(random, side_effect=[0]):
+            await invoke(inter)
+        inter.channel.send.assert_not_awaited()
+        inter.followup.send.assert_awaited_once_with(
+            "Spark Lance: miss. Attack roll: 5. One charge spent. Action spent.", ephemeral=True
+        )
+        check.assertEqual(guard.await_count, int(case == "dispatch"))
+        shared = case in ("narration", "dispatch")
+        check.assertEqual(model.complete.await_count, int(shared))
+        entry = await store.recorded(actor, scope, Phase(action_id="combat:702", phase_id="resolve"))
+        check.assertEqual(entry.public_result, shared)
+        check.assertEqual(
+            await bot.mdb.dm_outbox.count_documents({**scope.query(), "public_result": True}), int(shared)
+        )
+        check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 0)
+    print("PASS T13/G05: shared target, late revocation and linked PC area preflight")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -2238,6 +2331,8 @@ async def verify(bot, stage):
     await refresh_checks(bot, store, stage)
     await initiative_checks(bot, store, stage)
     await submission_checks(bot, store, stage)
+    if stage == "before":
+        await shared_view_checks(bot, store)
 
 
 def run(stage):
