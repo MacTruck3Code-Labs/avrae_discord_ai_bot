@@ -19,7 +19,7 @@ After M2.6, the associated owner reviews a private exact diff and explicitly con
 
 ## M3 — Combat interruptions, reactions and NPC autonomy
 
-[M3.1 evidence](M3_INITIATIVE.md#evidence) covers T13/G05 economy, T19/G10 turn and passive expiry timing and T36 with a pending checkpoint across restart. Spatial and decision handling remain open.
+[M3.1 evidence](M3_INITIATIVE.md#evidence) covers T13/G05 economy, T19/G10 turn and passive expiry timing and T36 with a pending checkpoint across restart. [M3.2 evidence](M3_SPATIAL.md#evidence) covers bounded T13/G05 grid movement, G03 targeting and T15 opportunity detection. Ready timing and decision handling remain open.
 
 Extend T16/T17/T19 with T36 during pending and nested reactions, after restart and after resolution. Verify no replacement of pinned character facts, active effects or prior costs.
 Depends on M1/M2. Objective: correct turn and interrupt phases. Components: geometry/action budget, trigger registry, pending action/response, ready state, NPC policy. Tasks: edition-specific turn/action/bonus/move/reaction, cover/LoS/reach, area and unknown geometry; define staged execution (pre-cast, roll/hit, damage, movement, post); persist roll/cost at rule-defined point, do not rerun whole automation after interrupt; legal responder lookup, public waiting and private choices, decline, stale/duplicate/cross-player protection; nested trigger stack and configurable explicit skip/timeout; NPC bounded legal choices with own knowledge; concentration/death saves/end-turn effects. Acceptance: Shield/Counterspell and opportunity/ready triggers correct for pinned edition, no premature HP or turn advancement, NPC autonomous and PC waits, restart resumes exact checkpoint. Tests T13 geometry and economy, T14 phase-specific Shield/Counterspell, T15 opportunity and ready timing/expiry, T16 authorized private pause/resume, T17 duplicate/concurrent/restart/nested/timeout/skip, T18 NPC legal/knowledge/loop bounds, T19 concentration/death/effect tick. Risks: upstream automation non-resumable, simultaneous rules and movement uncertainty. Done: prove no double costs/rolls in fault injection and adapter regression; escalate unsupported phases, human gate.
@@ -42,11 +42,11 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | --- | --- | --- | --- |
 | G01 | /avrae-dm only, infer action, no Avrae syntax/bypass | M2 | [T03 registration and invocation](../tests/unit/managed_commands_test.py),T07,T31 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
-| G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
+| G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M3.2 areas and cover](M3_SPATIAL.md#evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.4 bookshelf](M2_EXPLORATION.md#evidence) |
-| G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13 + [M3.1 economy](M3_INITIATIVE.md#evidence) |
+| G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13,T15 + [M3.2 grid](M3_SPATIAL.md#evidence) + [M3.1 economy](M3_INITIATIVE.md#evidence) |
 | G06 | Legal human pause, public wait, private eligible choices | M3 | T16,T17 |
-| G07 | Shield/Counterspell phases, opportunity/ready timing and expiry | M3 | T14,T15 |
+| G07 | Shield/Counterspell phases, opportunity/ready timing and expiry | M3 | T14,T15 + [M3.2 detection only](M3_SPATIAL.md#evidence) |
 | G08 | NPC legal autonomous choices, never PC | M3 | T18,T30 |
 | G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 | G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 + [M3.1 turns](M3_INITIATIVE.md#evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
