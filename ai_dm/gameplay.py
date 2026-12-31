@@ -7,6 +7,7 @@ from ai_dm.database.models import Delivery, Phase, Scope
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move
 from ai_dm.narration import Narration, narrate
+from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, Grant, authorize
 from ai_dm.planning import Block
 
@@ -77,3 +78,13 @@ class GameplayService:
 
     async def finish(self, actor: Actor, delivery: Delivery, sent: bool) -> None:
         await self._store.transition(actor, delivery.scope, delivery.phase, "delivered" if sent else "uncertain")
+
+    async def map_snapshot(self, actor: Actor, grant: Grant, **context) -> Snapshot | None:
+        return await self._store.map_snapshot(actor, grant, **context)
+
+    async def claim_map(self, actor: Actor, grant: Grant, snapshot: Snapshot) -> Delivery:
+        return await self._store.claim_map(actor, grant, snapshot)
+
+    async def movement_map(self, actor: Actor, delivery: Delivery) -> tuple[Grant, Snapshot | None]:
+        grant = await authorize(self._store.authority, actor, "dm")
+        return grant, await self.map_snapshot(actor, grant, movement=delivery)

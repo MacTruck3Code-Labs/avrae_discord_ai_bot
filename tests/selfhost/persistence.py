@@ -2311,7 +2311,7 @@ async def shared_view_checks(bot, store):
 
 
 def desk_encounter(scope):
-    """Original T13 fixture for reuse by a future read-only renderer. North is decreasing y."""
+    """Original T13 fixture shared with the read-only renderer. North is decreasing y."""
     from ai_dm.combat import Encounter
 
     scene = initiative_encounter(scope).dict()
@@ -2720,6 +2720,361 @@ async def spatial_dispatch_checks(bot, store, stage):
     print("PASS T13/G05:", stage, "strict routes, lost grid, private recovery and final revision check")
 
 
+def mapped_desk(scope):
+    from ai_dm.combat import Encounter
+
+    # Explicit shared window, terrain and cast. The mechanical grid continues beyond the display window.
+    chart = dict(
+        version="party-v1",
+        origin=(0, 2),
+        rows=[".........."] * 4 + [".....D...."] + [".........."] * 6,
+        markers=[
+            dict(actor="same", label="Attacker"),
+            dict(actor="friend", label="Ally"),
+            dict(actor="aim", label="Goblin"),
+        ],
+    )
+    return Encounter(**{**desk_encounter(scope).dict(), "party_map": chart})
+
+
+def map_bytes(send):
+    from io import BytesIO
+    from PIL import Image
+
+    send.assert_awaited_once()
+    file = send.await_args.kwargs["file"]
+    check.assertIsInstance(file, disnake.File)
+    check.assertEqual(file.filename, "battle-map.png")
+    check.assertLess(len(file.description), 1024)
+    for secret in ("hidden", "beyond", "same", "meadow", "cost", "AC", "HP", "roll", "revision"):
+        check.assertNotIn(secret, file.description)
+    payload = file.fp.getvalue()
+    with Image.open(BytesIO(payload)) as png:
+        check.assertEqual((png.format, png.width, png.info), ("PNG", 1080, {}))
+        png.verify()
+    return file.filename, file.description, payload
+
+
+async def map_checks(bot, store, stage):
+    """T37 with the registered slash callback, internal terrain listener and real disnake attachments."""
+    from unittest.mock import patch
+    from ai_dm import map_delivery
+    from ai_dm.database.schema import transaction
+    from ai_dm.map_png import render
+    from ai_dm.party_map import project
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    (terrain,) = bot.extra_events["on_party_terrain_commit"]
+    model = SimpleNamespace(complete=AsyncMock())
+    cog.service.provider = model
+    service = cog.service.gameplay = GameplayService(store, narrator=model)
+    show, move = "Show the battle map", "I move 15 feet northeast."
+    cases = (
+        "front",
+        "flank",
+        "queued",
+        "stale",
+        "uncertain",
+        "terrain",
+        "failure",
+        "revoked",
+        "race",
+        "private",
+        "redact",
+    )
+    for channel, case in enumerate(cases, 200):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"map-{channel}")
+        actor, peer = (Actor(scope.guild_id, channel, player.user_id) for player in (PLAYER, PEER))
+        key = {"facts.manifest.scope": scope.dict()}
+        fixture = mapped_desk(scope)
+        if case == "private":
+            fixture = fixture.copy(update={"public_result": None})
+        if stage == "after" and case not in ("front", "flank", "queued", "stale", "uncertain"):
+            continue
+
+        async def submit(number, phrase=show, who=actor, fail=False, public_timeout=False):
+            inter = synthetic_interaction(cog, who, number, fail, action=phrase)
+            if public_timeout:
+                inter.channel.send.side_effect = TimeoutError
+            await invoke(inter)
+            inter.response.defer.assert_awaited_once_with(ephemeral=True)
+            return inter
+
+        async def read():
+            grant = await cog.service.dispatch(actor, "dm")
+            return await store.map_snapshot(actor, grant)
+
+        async def inspect(number):
+            before = await snapshot(bot)
+            with patch("d20.expression.random.randrange", side_effect=AssertionError) as draws:
+                inter = await submit(number)
+                draws.assert_not_called()
+            inter.channel.send.assert_not_awaited()
+            check.assertIsNone(
+                await db.dm_combat_submissions.find_one({"_id.scope": scope.dict(), "_id.interaction_id": number})
+            )
+            result = map_bytes(inter.followup.send)
+            check.assertEqual(inter.followup.send.await_args.args, (result[1],))
+            check.assertTrue(inter.followup.send.await_args.kwargs["ephemeral"])
+            check.assertEqual(before, await snapshot(bot))
+            return result
+
+        if stage == "before":
+            pc = local_pc(2)
+            friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+            await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc, friend), encounter=fixture)
+            await command(cog, actor, ASSOCIATED, "associate my character", 961)
+            opened = await submit(962, "associate my character", peer)
+            opened.followup.send.assert_awaited_once_with(ASSOCIATED, ephemeral=True)
+            if case == "private":
+                opened.channel.send.assert_not_awaited()
+                await command(cog, actor, map_delivery.UNAVAILABLE, show, 963)
+                private = await submit(964, move)
+                private.channel.send.assert_not_awaited()
+                private.followup.send.assert_awaited_once_with(
+                    "You moved 15 feet and spent 15 feet of movement.", ephemeral=True
+                )
+                continue
+            initial = map_bytes(opened.channel.send)
+            check.assertIn("Attacker (2, 6)", initial[1])
+            check.assertIn("Ally (1, 12)", initial[1])
+            check.assertIn("Goblin (6, 6)", initial[1])
+            check.assertIn("Overturned desk (5, 6)", initial[1])
+            check.assertEqual(initial[2], render(project(fixture)))
+            if case == "front":
+                before = await snapshot(bot)
+                await command(cog, actor, BLOCKED, "Move 15 feet east", 964)
+                check.assertEqual(initial, await inspect(963))
+                check.assertEqual(before, await snapshot(bot))
+                continue
+            if case in ("queued", "stale"):
+                with patch.object(service, "claim", side_effect=TimeoutError):
+                    await command(cog, actor, DENIAL, move, 964)
+                if case == "stale":
+                    await submit(965, "End my turn")
+                continue
+            if case == "terrain":
+                # Simulate a trusted world commit. No terrain-edit command or new mechanics.
+                previous = await read()
+                async with transaction(db) as session:
+                    await db.dm_combat_state.update_one(
+                        key,
+                        {
+                            "$set": {"grid.pieces.3.cell": [14, 6]},
+                            "$push": {"grid.terrain": {"cell": [17, 2], "kind": "wall"}},
+                        },
+                        session=session,
+                    )
+                    await db.dm_campaigns.update_one(scope.query(), {"$inc": {"revision": 1}}, session=session)
+                event = synthetic_interaction(cog, actor, 965)
+                old = await cog.service.dispatch(actor, "dm")
+                await terrain(event, old, previous)
+                event.channel.send.assert_not_awaited()
+                check.assertEqual(initial, await inspect(963))
+                current = await read()
+                check.assertEqual(previous.view, current.view)
+                async with transaction(db) as session:
+                    await db.dm_combat_state.update_one(
+                        key,
+                        {
+                            "$set": {"party_map.rows.0": "^........."},
+                            "$push": {"grid.terrain": {"cell": [0, 2], "kind": "rough"}},
+                        },
+                        session=session,
+                    )
+                    await db.dm_campaigns.update_one(scope.query(), {"$inc": {"revision": 1}}, session=session)
+                fresh = await cog.service.dispatch(actor, "dm")
+                await asyncio.gather(*(terrain(event, fresh, current) for _ in range(2)))
+                await terrain(event, old, previous)
+                check.assertIn("Rough ground (0, 2)", map_bytes(event.channel.send)[1])
+                continue
+            if case == "failure":
+                with patch("ai_dm.map_png.render", side_effect=RuntimeError("private")):
+                    inter = await submit(964, move, fail=True)
+                    check.assertIn("Attacker (5, 3)", inter.channel.send.await_args.args[0])
+                    check.assertNotIn("file", inter.channel.send.await_args.kwargs)
+                    check.assertEqual([d.status for d in await store.outstanding(actor, scope)], ["uncertain"])
+                check.assertIn("Attacker (5, 3)", (await inspect(966))[1])
+                continue
+            if case in ("revoked", "race", "redact"):
+                attach = map_delivery.attachment
+
+                async def change(view):
+                    options = await attach(view)
+                    if case == "race":
+                        await submit(967, "End my turn")
+                    elif case == "redact":
+                        await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.subjects.0.visible": None}})
+                    else:
+                        await db.dm_combat_state.update_one(key, {"$set": {"public_result": False}})
+                    return options
+
+                with patch.object(map_delivery, "attachment", side_effect=change) as guard:
+                    inter = await submit(964, move)
+                    guard.assert_awaited_once()
+                if case == "redact":
+                    inter.channel.send.assert_awaited_once()
+                    check.assertEqual(inter.channel.send.await_args.args, ("A party member moves.",))
+                    check.assertNotIn("file", inter.channel.send.await_args.kwargs)
+                    check.assertNotIn("Goblin", (await inspect(968))[1])
+                else:
+                    inter.channel.send.assert_not_awaited()
+                inter.followup.send.assert_awaited_once_with(
+                    "You moved 15 feet and spent 15 feet of movement.", ephemeral=True
+                )
+                if case == "revoked":
+                    await db.dm_combat_state.update_one(key, {"$set": {"public_result": True}})
+
+                    async def lose_owner(view):
+                        await db.dm_character_state.update_one(
+                            {**scope.query(), "owner_id": actor.user_id}, {"$set": {"owner_id": 9}}
+                        )
+                        return {}  # Late render failure must not leak the text fallback either.
+
+                    with patch.object(map_delivery, "attachment", side_effect=lose_owner) as guard:
+                        await command(cog, actor, map_delivery.UNAVAILABLE, show, 968)
+                        guard.assert_awaited_once()
+                continue
+
+        if stage == "after" and case in ("front", "flank"):
+            result = await inspect(963)
+            check.assertIn("Attacker (2, 6)" if case == "front" else "Attacker (5, 3)", result[1])
+            if case == "flank":
+                await command(cog, actor, DENIAL, move, 964)
+            with patch("d20.expression.random.randrange", side_effect=[10, 6]) as draws:
+                shot = await submit(969, "Attack the goblin with Spark Lance")
+            shot.channel.send.assert_awaited_once()
+            check.assertNotIn("file", shot.channel.send.await_args.kwargs)
+            receipt = await store.recorded(actor, scope, Phase(action_id="combat:969", phase_id="resolve"))
+            line = receipt.geometry.aim
+            check.assertEqual(
+                (line.feet, line.cover, draws.call_count), (20, "half", 1) if case == "front" else (15, "none", 2)
+            )
+            continue
+
+        if case == "flank":
+            pair = await asyncio.gather(submit(964, move), submit(964, move))
+            (inter,) = [i for i in pair if i.channel.send.await_count]
+        else:
+            inter = await submit(964, move, public_timeout=case == "uncertain")
+        if stage == "after" and case in ("uncertain", "stale"):
+            inter.channel.send.assert_not_awaited()
+            (outstanding,) = await store.outstanding(actor, scope)
+            check.assertEqual(outstanding.status, "uncertain" if case == "uncertain" else "queued")
+        else:
+            moved = map_bytes(inter.channel.send)
+            check.assertEqual(inter.channel.send.await_args.args, ("A party member moves.",))
+            check.assertIn("Attacker (5, 3)", moved[1])
+            check.assertEqual(moved, await inspect(963))
+            if case == "flank":
+                check.assertNotEqual(initial[2], moved[2])
+        row = await db.dm_combat_state.find_one(key)
+        check.assertEqual(row["grid"]["pieces"][0]["cell"], [5, 3])
+        if case != "stale":
+            check.assertEqual(row["turns"]["movement"], 5)
+        check.assertEqual(await db.dm_action_journal.count_documents({**scope.query(), "interaction_id": 964}), 1)
+    check.assertEqual(model.complete.await_count, 2 if stage == "after" else 0)
+    cog.service.provider = None
+    print("PASS T37:", stage, "party attachments, visibility, scoped recovery, revocation and desk geometry")
+
+
+def masked_desk(scope, case):
+    """Only the private inputs on a line of sight differ between paired revisions."""
+    from ai_dm.combat import Encounter
+
+    scene = mapped_desk(scope).dict()
+    if case == "barrier":
+        hidden = [(3, 6)]
+    elif case == "ally":
+        scene["turns"]["order"][1]["visible"] = False
+        hidden = [(4, 9), *((x, 12) for x in range(10))]
+    else:
+        scene["turns"]["order"][0]["visible"] = False
+        hidden = [(4, 6), (2, 6), (3, 5), (4, 4), (5, 3)]
+    scene["grid"]["terrain"] += (dict(cell=hidden[0], kind="rough" if case == "barrier" else "wall"),)
+    rows = [list(row) for row in scene["party_map"]["rows"]]
+    for x, y in hidden:
+        rows[y - 2][x] = " "
+    scene["party_map"]["rows"] = ["".join(row) for row in rows]
+    return Encounter(**scene)
+
+
+async def map_sight_checks(bot, store, stage):
+    """T37. Private sight inputs cannot signal a change via posts, numbering, text or file bytes."""
+    from ai_dm.database.schema import transaction
+    from ai_dm.map_png import render
+    from ai_dm.party_map import project
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    (terrain,) = bot.extra_events["on_party_terrain_commit"]
+    for channel, case in enumerate(("barrier", "ally", "attacker"), 220):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"sight-{channel}")
+        actor, peer = (Actor(scope.guild_id, channel, player.user_id) for player in (PLAYER, PEER))
+        fixture = masked_desk(scope, case)
+        expected = project(fixture)
+        check.assertEqual([t.label for t in expected.tokens], ["Attacker", "Ally"] if case == "barrier" else [])
+        check.assertIn("Overturned desk (5, 6)", expected.description())
+        baseline = "battle-map.png", expected.description(), render(expected)
+
+        async def verify_copy(number):
+            inter = synthetic_interaction(cog, peer, number, action="Show the battle map")
+            await invoke(inter)
+            inter.channel.send.assert_not_awaited()
+            check.assertEqual(map_bytes(inter.followup.send), baseline)
+            check.assertEqual(inter.followup.send.await_args.args, (baseline[1],))
+            check.assertTrue(inter.followup.send.await_args.kwargs["ephemeral"])
+
+        if stage == "before":
+            pc = local_pc(2)
+            friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+            await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc, friend), encounter=fixture)
+            await command(cog, actor, ASSOCIATED, "associate my character", 971)
+            opening = synthetic_interaction(cog, peer, 972, action="associate my character")
+            await invoke(opening)
+            check.assertEqual(map_bytes(opening.channel.send), baseline)
+            check.assertEqual(opening.channel.send.await_args.args, (baseline[1],))
+
+        await verify_copy(973)
+        previous = await store.map_snapshot(peer, await cog.service.dispatch(peer, "dm"))
+        check.assertEqual(previous.view, expected)
+        if case == "attacker":
+            # Replay after restart cannot repeat the spend or publish an update.
+            move = "I move 15 feet northeast."
+            message = "You moved 15 feet and spent 15 feet of movement." if stage == "before" else DENIAL
+            await command(cog, actor, message, move, 974)
+            entry = await store.recorded(actor, scope, Phase(action_id="combat:974", phase_id="resolve"))
+            check.assertEqual(entry.path, ((2, 6), (3, 5), (4, 4), (5, 3)))
+            check.assertFalse(entry.public_result)
+            check.assertEqual((await store.read(actor, scope)).revision, 3)
+        else:
+            # Flip one private fact and undo it after restart. Each direction must be silent.
+            if case == "barrier":
+                change = {"grid.terrain.1.kind": "wall" if stage == "before" else "rough"}
+            else:
+                change = {"grid.pieces.1.cell": [8, 12] if stage == "before" else [1, 12]}
+            async with transaction(db) as session:
+                updated = await db.dm_combat_state.update_one(
+                    {"facts.manifest.scope": scope.dict()}, {"$set": change}, session=session
+                )
+                check.assertEqual(updated.modified_count, 1)
+                await db.dm_campaigns.update_one(scope.query(), {"$inc": {"revision": 1}}, session=session)
+            event = synthetic_interaction(cog, peer, 975)
+            grant = await cog.service.dispatch(peer, "dm")
+            check.assertEqual(grant.revision, previous.revision + 1)
+            await terrain(event, grant, previous)
+            event.channel.send.assert_not_awaited()
+
+        current = await store.map_snapshot(peer, await cog.service.dispatch(peer, "dm"))
+        check.assertEqual(current.view, previous.view)
+        await verify_copy(976)
+        check.assertEqual(await db.dm_outbox.count_documents({**scope.query(), "public_result": True}), 1)
+    print("PASS T37:", stage, "masked ray, private ally relocation and hidden attacker movement")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -2751,6 +3106,8 @@ async def verify(bot, stage):
         await shared_view_checks(bot, store)
     await spatial_checks(bot, store, stage)
     await spatial_dispatch_checks(bot, store, stage)
+    await map_checks(bot, store, stage)
+    await map_sight_checks(bot, store, stage)
 
 
 def run(stage):

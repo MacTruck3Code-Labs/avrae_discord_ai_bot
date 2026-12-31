@@ -24,6 +24,7 @@ from ai_dm.database.models import (
 from ai_dm.database.schema import Conflict, migrate, transaction
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move
 from ai_dm.narration import Fact, PublicOutcome
+from ai_dm.party_map import Snapshot, project
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
@@ -886,3 +887,94 @@ class Store:
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
         return await self._public_fact(entry, session=None)
+
+    async def map_snapshot(
+        self,
+        actor: Actor,
+        grant: Grant,
+        *,
+        movement: Delivery | None = None,
+        opening: Delivery | None = None,
+        claim: Delivery | None = None,
+    ) -> Snapshot | None:
+        """One consistent read of the current owner, policy, board, initiative and any live claim."""
+        if await authorize(self.authority, actor, "dm") != grant:
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if campaign.revision != grant.revision or not pc.sheet or pc.character_id != grant.character_id:
+                raise Denied()
+            row = await self._db.dm_combat_state.find_one(
+                _scene_query(scope, actor.user_id, pc.character_id, True), {"_id": 0}, session=session
+            )
+            if not row or not row.get("party_map"):
+                return None
+            scene = _scene(row, True).for_player(actor.user_id, pc.character_id)
+            if scene.facts.manifest.scope != scope or scene.facts.manifest.rules != campaign.rules:
+                raise Denied()
+            view = project(scene)
+            if view is None:
+                return None
+            # An encounter opens when all its linked seats are associated, regardless of turn order.
+            for seat in scene.turns.order:
+                owner = Actor(actor.guild_id, actor.channel_id, int(seat.owner_id))
+                _, linked = await self._player(owner, scope, session)
+                if linked.character_id != seat.character_id or not linked.sheet:
+                    return None
+            if opening:
+                record = await self._db.dm_action_journal.find_one(
+                    {**scope.query(), **opening.phase.query()}, {"_id": 0}, session=session
+                )
+                entry = Entry.parse_obj(record)
+                if (
+                    opening.scope != scope
+                    or opening.actor_id != actor.user_id
+                    or opening.character_id != pc.character_id
+                    or entry.scope != scope
+                    or entry.actor_id != actor.user_id
+                    or entry.character_id != pc.character_id
+                    or entry.phase != opening.phase
+                    or entry.committed_revision != campaign.revision
+                    or entry.phase != Phase(action_id=f"associate:{entry.interaction_id}", phase_id="associate")
+                ):
+                    raise Denied()
+            if movement:
+                entry = await self._party_entry(campaign, pc, movement, session)
+                if not isinstance(entry, combat.TurnEntry) or entry.observable(scene) is not Fact.MOVE:
+                    raise Denied()
+                entry.validate_scene(scene)
+                # Compare the two committed endpoints. A loop or an off-chart move needs only its normal narration.
+                prior = scene.grid.moved(pc.character_id, entry.path[0])
+                if project(scene.copy(update={"grid": prior})) == view:
+                    return None
+            if movement or claim:
+                delivery = movement or claim
+                current = await self._db.dm_outbox.find_one(
+                    {**scope.query(), **delivery.phase.query()}, {"_id": 0}, session=session
+                )
+                if Delivery.parse_obj(current) != delivery or delivery.status != "sending":
+                    raise Denied()
+            return Snapshot(
+                scope=scope,
+                rules=campaign.rules,
+                revision=campaign.revision,
+                encounter_id=scene.encounter_id,
+                view=view,
+            )
+
+    async def claim_map(self, actor: Actor, grant: Grant, snapshot: Snapshot) -> Delivery:
+        """One standalone party send per encounter revision, using the existing unique outbox index."""
+        if await self.map_snapshot(actor, grant) != snapshot:
+            raise Denied()
+        claim = Delivery(
+            scope=snapshot.scope,
+            actor_id=actor.user_id,
+            character_id=grant.character_id,
+            phase=Phase(action_id=f"map:{snapshot.revision}", phase_id=snapshot.encounter_id),
+            public_result=True,
+            status="sending",
+        )
+        async with transaction(self._db) as session:
+            await self._db.dm_outbox.insert_one(claim.dict(), session=session)
+        return claim

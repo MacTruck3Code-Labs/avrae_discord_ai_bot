@@ -24,6 +24,15 @@ After M2.6, the associated owner reviews a private exact diff and explicitly con
 Extend T16/T17/T19 with T36 during pending and nested reactions, after restart and after resolution. Verify no replacement of pinned character facts, active effects or prior costs.
 Depends on M1/M2. Objective: correct turn and interrupt phases. Components: geometry/action budget, trigger registry, pending action/response, ready state, NPC policy. Tasks: edition-specific turn/action/bonus/move/reaction, cover/LoS/reach, area and unknown geometry; define staged execution (pre-cast, roll/hit, damage, movement, post); persist roll/cost at rule-defined point, do not rerun whole automation after interrupt; legal responder lookup, public waiting and private choices, decline, stale/duplicate/cross-player protection; nested trigger stack and configurable explicit skip/timeout; NPC bounded legal choices with own knowledge; concentration/death saves/end-turn effects. Acceptance: Shield/Counterspell and opportunity/ready triggers correct for pinned edition, no premature HP or turn advancement, NPC autonomous and PC waits, restart resumes exact checkpoint. Tests T13 geometry and economy, T14 phase-specific Shield/Counterspell, T15 opportunity and ready timing/expiry, T16 authorized private pause/resume, T17 duplicate/concurrent/restart/nested/timeout/skip, T18 NPC legal/knowledge/loop bounds, T19 concentration/death/effect tick. Risks: upstream automation non-resumable, simultaneous rules and movement uncertainty. Done: prove no double costs/rolls in fault injection and adapter regression; escalate unsupported phases, human gate.
 
+### T37 — M3.2a local party maps (#50)
+
+After #13 and before #14, verify the [overturned desk map](M3_MAPS.md#t37-evidence)
+at opening, after a legal flank and on a read-only request. Check that an
+illegal move leaves the board unchanged. Compare the bytes, text and
+legend across hidden-only changes. Exercise scope isolation, revocation,
+concurrent updates, restart, render failure and delivery recovery through
+the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases.
+
 ## M4 — Campaign setup and sourcebook ingestion
 
 Extend T21–T25 with T36 across version conflicts, activation and rollback. Recheck rights and retain historical references for spells, features and counters.
@@ -44,7 +53,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M3.2 areas and cover](M3_SPATIAL.md#evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.4 bookshelf](M2_EXPLORATION.md#evidence) |
-| G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13,T15 + [M3.2 grid](M3_SPATIAL.md#evidence) + [M3.1 economy](M3_INITIATIVE.md#evidence) |
+| G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13,T15,T37 + [M3.2 grid](M3_SPATIAL.md#evidence) + [M3.1 economy](M3_INITIATIVE.md#evidence) |
 | G06 | Legal human pause, public wait, private eligible choices | M3 | T16,T17 |
 | G07 | Shield/Counterspell phases, opportunity/ready timing and expiry | M3 | T14,T15 + [M3.2 detection only](M3_SPATIAL.md#evidence) |
 | G08 | NPC legal autonomous choices, never PC | M3 | T18,T30 |
@@ -61,7 +70,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A01 | Adventure import, review refs and start chapter | M5 | T26 |
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
-| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
+| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
 | O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
