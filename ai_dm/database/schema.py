@@ -42,6 +42,10 @@ def unique(*fields, **options):
 INDEXES = {
     "dm_campaigns": [unique("scope.guild_id", "scope.channel_id"), unique("scope.guild_id", "scope.campaign_id")],
     "dm_character_state": [unique(*SCOPE, "character_id"), unique(*SCOPE, "owner_id")],
+    "dm_inventory": [
+        unique(*SCOPE, "instance_id"),
+        IndexModel([(key, 1) for key in (*SCOPE, "owner_id", "character_id", "offered")]),
+    ],
     "dm_action_journal": [
         unique(*ACTION, partialFilterExpression={"previous_phase_id": None}),
         unique(*PHASE),

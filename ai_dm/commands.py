@@ -1,14 +1,15 @@
 """Discord transport and private setup menu. No game-state mutation."""
 
 import time
+from typing import Awaitable, Callable
 
 import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
 from ai_dm.integrations.provider import Provider
-from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret
-from ai_dm.permissions import Actor, Denied, DenyAll, authorize
+from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret, local_inventory
+from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.planning import Block, Plan, Planner
 
 
@@ -30,7 +31,15 @@ SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
 
 
 class CommandService:
-    def __init__(self, authority, associations=None, provider: Provider | None = None, planner: Planner | None = None):
+    def __init__(
+        self,
+        authority,
+        associations=None,
+        provider: Provider | None = None,
+        planner: Planner | None = None,
+        inventory_count: Callable[[Actor, Grant, str], Awaitable[int]] | None = None,
+    ):
+        self.inventory_count = inventory_count
         self.planner = planner
         self.provider = provider
         self.authority = authority
@@ -49,14 +58,23 @@ class CommandService:
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
         if self.provider is None:
-            return DM_PENDING
-        result = await interpret(self.provider, grant, action.strip())
-        if await authorize(self.authority, actor, "dm") != result.grant:
-            raise Denied()
-        if isinstance(result.intent, Clarify):
-            return QUESTIONS[result.intent.missing]
-        if isinstance(result.intent, Explore) and self.planner is not None:
-            decision = await self.planner.preview(actor, grant, result.intent, interaction_id)
+            intent = local_inventory(action)
+            if intent is None or self.inventory_count is None:
+                return DM_PENDING
+        else:
+            result = await interpret(self.provider, grant, action.strip())
+            if await authorize(self.authority, actor, "dm") != result.grant:
+                raise Denied()
+            intent = result.intent
+        if isinstance(intent, Inventory) and self.inventory_count is not None:
+            quantity = await self.inventory_count(actor, grant, intent.item)
+            if await authorize(self.authority, actor, "dm") != grant:
+                raise Denied()
+            return f"{intent.item.capitalize()}: {quantity}"
+        if isinstance(intent, Clarify):
+            return QUESTIONS[intent.missing]
+        if isinstance(intent, Explore) and self.planner is not None:
+            decision = await self.planner.preview(actor, grant, intent, interaction_id)
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
             if isinstance(decision, Plan):
@@ -66,7 +84,7 @@ class CommandService:
             if decision is Block.GEOMETRY:
                 return GEOMETRY
             return BLOCKED
-        return PREVIEWS.get(type(result.intent), UNSUPPORTED)
+        return PREVIEWS.get(type(intent), UNSUPPORTED)
 
     async def setup(self, actor, expected):
         grant = await authorize(self.authority, actor, "setup")

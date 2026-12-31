@@ -25,6 +25,20 @@ class Inventory(Proposal):
     item: Literal["arrows", "torches"]
 
 
+def local_inventory(action: str) -> Inventory | None:
+    """Exact private count requests for the headless profile without a provider."""
+    question = action.strip().casefold().removesuffix("?")
+    for item in ("arrows", "torches"):
+        if question in (
+            f"how many {item} do i have",
+            f"how many {item} do i have left",
+            f"i check how many {item} i have",
+            f"count my {item}",
+        ):
+            return Inventory(kind="inspect_inventory", item=item)
+    return None
+
+
 class Explore(Proposal):
     kind: Literal["explore"]
     target: Literal["bookshelf", "door"]
