@@ -1,11 +1,17 @@
 # M1.2 managed Discord command boundary
 
-[M1.4](M1_AVRAE.md) extends this contract with one-time private association of an owned, staged PC through dm.
+[M1.4](M1_AVRAE.md) extends this contract with one-time private association of an owned, staged PC through `/avrae-dm`.
 
-Issue #3 / T03, G01, S01. The managed self-host process registers only the
-`avrae-ai` application-command root with two subcommands, `dm action:` and
-`setup` (optional instruction and attachment). The root has no standalone
-action and no operator-only root permission. Guild context is required.
+## Current contract (M2.3a, #43)
+
+After M1, the owner replaced the shared command hierarchy on 2026-12-31.
+Evidence for #3 and checks through M2.3 used the former names
+`/avrae-ai dm` and `/avrae-ai setup` (historical only). Current
+instructions and reruns of T03, G01 and S01 use exactly two standalone
+guild slash commands without aliases or subcommands.
+
+- `/avrae-dm action:<natural-language text>` requires a string and allows authorized non-admin players.
+- `/avrae-setup` opens a private operator menu with optional instruction and attachment inputs.
 
 The authority contract resolves current grants using the Discord interaction's
 guild, channel and actor IDs, never command text, native active-character
@@ -19,7 +25,7 @@ instructions or attachments are not read, echoed or used before ingestion work.
 
 The default backend denies every request. [M1.3](M1_PERSISTENCE.md) binds the
 Mongo authority only after successful headless migration. A current persisted role or
-owned PC is required for the corresponding subcommand. Synthetic grants in tests are not production enrollment.
+owned PC is required for the corresponding command. Synthetic grants in tests are not production enrollment.
 No model, mechanics, persisted campaign, operator enrollment, or sourcebook
 ingestion is implemented in M1.2.
 
@@ -40,5 +46,6 @@ registration and synthetic interaction tests, covering expected player/operator
 grants, denied guild/channel/character ownership, missing binding, changed
 campaign, revoked or replayed setup callback, and private send failure. The
 existing upstream regression suite remains unchanged. The existing self-host CI
-smoke checks the real managed bot registration at headless boot; M1.3 tests persisted
-authority using synthetic interactions. Actual Discord gateway tests remain gated.
+smoke checks registration at headless boot. The persistence suite invokes both
+registered commands with synthetic interactions and checks a stale operator
+button after a campaign revision. Actual Discord gateway tests remain gated.

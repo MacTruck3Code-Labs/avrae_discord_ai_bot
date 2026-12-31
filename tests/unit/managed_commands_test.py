@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import disnake
 from disnake.ext import commands
 
-from ai_dm.commands import DENIAL, DM_PENDING, SETUP_PENDING, ManagedCommands, SetupView
+from ai_dm.commands import DENIAL, DM_PENDING, SETUP_PENDING, ManagedCommands, SetupView, verify_managed_registration
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
 
 
@@ -38,47 +38,66 @@ def fresh_component():
     return inter
 
 
+def registered_cog(test, authority=None):
+    bot = commands.Bot(command_prefix=commands.when_mentioned, intents=disnake.Intents.none(), help_command=None)
+    test.addAsyncCleanup(bot.close)
+    cog = ManagedCommands(bot, authority)
+    bot.add_cog(cog)
+    return cog
+
+
+async def invoke(cog, name, inter, **options):
+    inter.bot = cog.bot
+    inter.data = SimpleNamespace(type=disnake.ApplicationCommandType.chat_input)
+    inter.filled_options = options
+    await cog.bot.get_slash_command(name).invoke(inter)
+
+
 class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.authority = SimpleNamespace(resolve=AsyncMock(return_value=PLAYER))
-        self.cog = ManagedCommands(None, self.authority)
+        self.cog = registered_cog(self, self.authority)
 
     async def test_real_registration(self):
-        bot = commands.Bot(command_prefix="!", intents=disnake.Intents.none())
-        bot.add_cog(self.cog)
-        try:
-            root = bot.get_slash_command("avrae-ai")
-            self.assertEqual(set(root.children), {"dm", "setup"})
-            schema = root.body.to_dict()
+        bot = self.cog.bot
+        verify_managed_registration(bot)
+        self.assertEqual({cmd.name for cmd in bot.slash_commands}, {"avrae-dm", "avrae-setup"})
+        for cmd in bot.slash_commands:
+            self.assertFalse(cmd.children)
+            schema = cmd.body.to_dict()
             self.assertIsNone(schema["default_member_permissions"])
             self.assertFalse(schema["dm_permission"])
-            children = {option["name"]: option for option in schema["options"]}
-            self.assertEqual(children["dm"]["options"][0]["name"], "action")
-            self.assertTrue(children["dm"]["options"][0]["required"])
-            self.assertEqual({x["name"] for x in children["setup"]["options"]}, {"instruction", "attachment"})
-            self.assertEqual({x.name for x in bot.slash_commands}, {"avrae-ai"})
-        finally:
-            await bot.close()
+            options = [(opt["name"], opt["type"], opt.get("required", False)) for opt in schema["options"]]
+            if cmd.name == "avrae-dm":
+                self.assertEqual(options, [("action", disnake.OptionType.string.value, True)])
+            else:
+                self.assertEqual(
+                    options,
+                    [
+                        ("instruction", disnake.OptionType.string.value, False),
+                        ("attachment", disnake.OptionType.attachment.value, False),
+                    ],
+                )
 
     async def test_player_dm_and_setup_denial(self):
         inter = interaction()
-        await self.cog.dm.callback(self.cog, inter, "look at room")
+        await invoke(self.cog, "avrae-dm", inter, action="look at room")
         inter.response.defer.assert_awaited_once_with(ephemeral=True)
         inter.followup.send.assert_awaited_once_with(DM_PENDING, ephemeral=True)
         inter = interaction()
-        await self.cog.setup_campaign.callback(self.cog, inter)
+        await invoke(self.cog, "avrae-setup", inter)
         inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
     async def test_delegated_operator_grant(self):
         self.authority.resolve.return_value = replace(PLAYER, operator_role=OperatorRole.DELEGATED)
         inter = interaction()
-        await self.cog.setup_campaign.callback(self.cog, inter)
+        await invoke(self.cog, "avrae-setup", inter)
         self.assertIsInstance(inter.followup.send.call_args.kwargs["view"], SetupView)
 
     async def test_default_denies(self):
         inter = interaction()
-        cog = ManagedCommands(None)
-        await cog.dm.callback(cog, inter, "look")
+        cog = registered_cog(self)
+        await invoke(cog, "avrae-dm", inter, action="look")
         inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
     async def test_scope_and_ownership(self):
@@ -93,7 +112,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(actor=actor, grant=grant):
                 self.authority.resolve.return_value = grant
                 inter = interaction(actor)
-                await self.cog.dm.callback(self.cog, inter, "look")
+                await invoke(self.cog, "avrae-dm", inter, action="look")
                 inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
     async def test_invalid_identifiers_and_actor_types(self):
@@ -195,7 +214,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
     async def test_operator_private_menu_callback_and_replay(self):
         self.authority.resolve.return_value = OPERATOR
         inter = interaction()
-        await self.cog.setup_campaign.callback(self.cog, inter)
+        await invoke(self.cog, "avrae-setup", inter)
         args, kwargs = inter.followup.send.call_args
         self.assertEqual(args, (SETUP_PENDING,))
         self.assertTrue(kwargs["ephemeral"])
@@ -231,7 +250,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_callback_and_no_ingestion(self):
         self.authority.resolve.return_value = OPERATOR
         inter = interaction()
-        await self.cog.setup_campaign.callback(self.cog, inter, "private text", Mock())
+        await invoke(self.cog, "avrae-setup", inter, instruction="private text", attachment=Mock())
         inter.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
         view = SetupView(self.cog.service, OPERATOR)
         self.authority.resolve.return_value = PLAYER
@@ -243,6 +262,6 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
         self.authority.resolve.side_effect = RuntimeError("private detail")
         inter = interaction()
         inter.followup.send.side_effect = RuntimeError("expired interaction")
-        await self.cog.dm.callback(self.cog, inter, "private action")
+        await invoke(self.cog, "avrae-dm", inter, action="private action")
         inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
         inter.channel.send.assert_not_awaited()

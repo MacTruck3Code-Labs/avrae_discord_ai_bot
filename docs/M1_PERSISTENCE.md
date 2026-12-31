@@ -1,6 +1,6 @@
 # M1.3 managed persistence
 
-[M1.4](M1_AVRAE.md) extends this contract with one-time private association of an owned, staged PC through dm.
+[M1.4](M1_AVRAE.md) extends this contract with one-time private association of an owned, staged PC through `/avrae-dm`.
 
 [Issue #4](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/4) implements
 the Mongo boundary of [ADR 0002](decisions/0002-authority-and-persistence.md) and the persisted grant

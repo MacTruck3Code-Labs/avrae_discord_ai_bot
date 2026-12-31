@@ -4,14 +4,14 @@
 [ADR 0001](decisions/0001-runtime-and-avrae.md) and [ADR 0002](decisions/0002-authority-and-persistence.md)
 in the headless profile. No live login, operator enrollment, external sheet access or gameplay is enabled.
 
-## Associate once through dm
+## Associate once through `/avrae-dm`
 
 1. Trusted, insert-only [provisioning](../ai_dm/database/store.py) assigns a PC ID and owner to a
    guild/channel/campaign under an explicit rules pin. The optional `Character.staged` field holds a
    local [LocalSheet](../ai_dm/database/models.py). See [local_pc](../tests/selfhost/persistence.py)
    for the synthetic input. Normal startup creates none. Existing M1.3 records without this field retain
    their grants and HP, and cannot be associated until a trusted snapshot exists.
-2. The player uses `/avrae-ai dm action:associate my character` or `import my character`.
+2. The player uses `/avrae-dm action:associate my character` or `import my character`.
    These are exact phrases after case folding and trimming. No IDs, URL, file, modifiers or raw Avrae
    arguments are accepted. Other actions keep the existing unavailable response. An operator grant
    alone cannot claim a PC. The handler defers privately and the [service](../ai_dm/association.py)

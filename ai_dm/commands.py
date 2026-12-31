@@ -136,7 +136,7 @@ class SetupView(disnake.ui.View):
             await private_reply(interaction, DENIAL)
             return False
 
-    @disnake.ui.button(label="Check setup status", custom_id="avrae-ai:setup:status")
+    @disnake.ui.button(label="Check setup status", custom_id="avrae-setup:status")
     async def status(self, button: disnake.ui.Button, interaction: disnake.MessageInteraction):
         try:
             actor = Actor.from_interaction(interaction)
@@ -162,12 +162,7 @@ class ManagedCommands(commands.Cog):
         self.bot = bot
         self.service = CommandService(authority if authority is not None else DenyAll())
 
-    @commands.slash_command(name="avrae-ai", description="Managed campaign commands", dm_permission=False)
-    async def avrae_ai(self, interaction: disnake.ApplicationCommandInteraction):
-        # Discord invokes this parent for direct subcommands; no separate root action.
-        pass
-
-    @avrae_ai.sub_command(name="dm", description="Describe your character's action")
+    @commands.slash_command(name="avrae-dm", description="Describe your character's action", dm_permission=False)
     async def dm(self, interaction: disnake.ApplicationCommandInteraction, action: str):
         try:
             await interaction.response.defer(ephemeral=True)
@@ -186,7 +181,7 @@ class ManagedCommands(commands.Cog):
             return
         await private_reply(interaction, message)
 
-    @avrae_ai.sub_command(name="setup", description="Open the private campaign setup menu")
+    @commands.slash_command(name="avrae-setup", description="Open the private campaign setup menu", dm_permission=False)
     async def setup_campaign(
         self,
         interaction: disnake.ApplicationCommandInteraction,
@@ -215,7 +210,7 @@ def verify_managed_registration(bot):
     """Fail headless startup if a legacy command or extra cog is registered."""
     if set(bot.cogs) != {"ManagedCommands"} or bot.commands or bot.user_commands or bot.message_commands:
         raise RuntimeError("Unexpected managed-mode command surface")
-    if {cmd.name for cmd in bot.slash_commands} != {"avrae-ai"}:
+    if {cmd.name for cmd in bot.slash_commands} != {"avrae-dm", "avrae-setup"}:
         raise RuntimeError("Unexpected managed-mode slash command surface")
-    if set(bot.get_slash_command("avrae-ai").children) != {"dm", "setup"}:
+    if any(cmd.children for cmd in bot.slash_commands):
         raise RuntimeError("Unexpected managed-mode subcommands")

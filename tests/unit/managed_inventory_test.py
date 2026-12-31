@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
-from ai_dm.commands import DENIAL, DM_PENDING, UNSUPPORTED, ManagedCommands
+from ai_dm.commands import DENIAL, DM_PENDING, UNSUPPORTED
 from ai_dm.database.models import Coins
 from ai_dm.inventory import Item, Request, Spend, Toggle, adjust, update_item, validate_pack
 from ai_dm.permissions import Denied
-from tests.unit.managed_commands_test import ACTOR, PLAYER, interaction
+from tests.unit.managed_commands_test import ACTOR, PLAYER, interaction, invoke, registered_cog
 
 PIN = dict(edition="2014", release_id="one")
 BINDING = dict(scope=dict(guild_id=1, channel_id=2, campaign_id="a"), character_id="pc", owner_id=3, rules=PIN)
@@ -90,16 +90,16 @@ class InventoryTests(TestCase):
 
 
 class PrivateCountTests(IsolatedAsyncioTestCase):
-    def setUp(self):
+    async def asyncSetUp(self):
         self.authority = SimpleNamespace(resolve=AsyncMock(return_value=PLAYER))
-        self.cog = ManagedCommands(None, self.authority)
+        self.cog = registered_cog(self, self.authority)
         self.count = AsyncMock(return_value=17)
         self.cog.service.inventory_count = self.count
 
     async def dm(self, action, expected):
         inter = interaction()
         with patch("d20.roll") as roll, patch("ai_dm.integrations.avrae.Detached.check") as check:
-            await self.cog.dm.callback(self.cog, inter, action)
+            await invoke(self.cog, "avrae-dm", inter, action=action)
         roll.assert_not_called()
         check.assert_not_called()
         inter.response.defer.assert_awaited_once_with(ephemeral=True)

@@ -2,7 +2,7 @@
 
 [M2.3](M2_INVENTORY.md) now resolves private inventory counts in the bound headless service. The original preview behavior below still applies without a count service.
 
-An authorized player can try `/avrae-ai dm action:Search the bookshelf` in the
+An authorized player can try `/avrae-dm action:Search the bookshelf` in the
 [synthetic harness](../tests/selfhost/persistence.py). Inject a mock provider and
 `Planner(store, frames)` into [CommandService](../ai_dm/commands.py). A private
 acknowledgement means the rules were checked. It grants no outcome. Missing or
@@ -67,7 +67,7 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 
 | Coverage | Evidence and boundary |
 | --- | --- |
-| T07, G01 | [Managed callback tests](../tests/unit/managed_rules_test.py) exercise the real dm callback with mocked interactions, injected fields, stale grants, clarification and private replies. No live Discord or model. |
+| T07, G01 | [Managed callback tests](../tests/unit/managed_rules_test.py) exercise the real /avrae-dm callback with mocked interactions, injected fields, stale grants, clarification and private replies. No live Discord or model. |
 | T09, G03 partial | [Synthetic cast preflight](../tests/unit/managed_rules_test.py) checks timing, slots, preparation, prerequisites and interrupt refusal. No fireball, area, saves, damage or cost execution. |
 | T10, G04 partial | [Check plans](../tests/unit/managed_rules_test.py) verify precedence, strict DC evidence, trusted bonus, ambiguity, range and no-roll paths. No exploration, discovery or secret disclosure. |
 | S06 partial | [Manifest tests](../tests/unit/managed_rules_test.py) reject edition, release, source and version conflicts. [Replica-set callback tests](../tests/selfhost/persistence.py) compare the same owner, PC and definition ID across two channels with distinct pins and DCs before and after restart. No M4 activation, rollback or T24 claim. |

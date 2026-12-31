@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
-from ai_dm.commands import BLOCKED, DENIAL, GEOMETRY, QUESTIONS, UNSUPPORTED, VALIDATED, ManagedCommands
+from ai_dm.commands import BLOCKED, DENIAL, GEOMETRY, QUESTIONS, UNSUPPORTED, VALIDATED
 from ai_dm.database.models import Rules
 from ai_dm.intent import Explore
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, CastRequest, Frame, Plan, Planner, Stage
 from ai_dm.rules import Definition, Manifest, Source, Subject
 from tests.unit.managed_avrae_test import sheet, state
-from tests.unit.managed_commands_test import ACTOR, PLAYER, interaction
+from tests.unit.managed_commands_test import ACTOR, PLAYER, interaction, invoke, registered_cog
 
 PIN = Rules(edition="2014", release_id="fixture")
 OTHER = Rules(edition="2024", release_id="fixture")
@@ -232,7 +232,7 @@ class Preflight(IsolatedAsyncioTestCase):
             await self.preview(frame(rule()))
 
     async def test_t07_private_managed_callback_and_stale_delivery(self):
-        cog = ManagedCommands(None, self.authority)
+        cog = registered_cog(self, self.authority)
         complete = AsyncMock(return_value=SEARCH.json())
         cog.service.provider = SimpleNamespace(complete=complete)
 
@@ -240,7 +240,7 @@ class Preflight(IsolatedAsyncioTestCase):
             cog.service.planner = Planner(self.store, (fixture,))
             inter = interaction()
             inter.id = 41
-            await cog.dm.callback(cog, inter, "I search the bookshelf")
+            await invoke(cog, "avrae-dm", inter, action="I search the bookshelf")
             inter.response.defer.assert_awaited_once_with(ephemeral=True)
             inter.followup.send.assert_awaited_once_with(expected, ephemeral=True)
             inter.channel.send.assert_not_awaited()
