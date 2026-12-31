@@ -1,5 +1,6 @@
 # M2.1 · Private action interpretation (#6)
 
+[M2.4](M2_EXPLORATION.md) resolves scoped exploration in the bound headless service.
 [M2.3](M2_INVENTORY.md) now resolves private inventory counts in the bound headless service. The original preview behavior below still applies without a count service.
 
 Only the [managed /avrae-dm callback](../ai_dm/commands.py) can request interpretation.

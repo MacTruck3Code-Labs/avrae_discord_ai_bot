@@ -31,6 +31,22 @@ class Check(Record):
     dc: Difficulty
 
 
+class Save(Record):
+    kind: Literal["save"]
+    ability: Literal["str", "dex", "con", "int", "wis", "cha"]
+    dc: Difficulty
+
+
+class Passive(Record):
+    """One trusted synthetic effect, scoped to a particular check or save."""
+
+    effect_id: Identifier
+    applies_to: Literal["investigation", "perception", "str", "dex", "con", "int", "wis", "cha"]
+    bonus: conint(strict=True, ge=0, le=10)
+    advantage: StrictBool
+    disadvantage: StrictBool
+
+
 class NoRoll(Record):
     kind: Literal["automatic", "impossible"]
 
@@ -57,7 +73,7 @@ class Definition(Record):
     instance_id: Identifier | None = None
     max_distance: conint(strict=True, ge=1, le=1000)
     timing: Literal["free", "action"]
-    resolution: Check | NoRoll | Cast
+    resolution: Check | Save | NoRoll | Cast
     interrupts: tuple[Step, ...]
 
     @root_validator(skip_on_failure=True)
@@ -71,7 +87,7 @@ class Definition(Record):
         if layer == "discretionary":
             if values["ruling_id"] is None or values["instance_id"] is None:
                 raise ValueError("Missing recorded ruling")
-            if isinstance(result, Check) and result.dc.origin != "approved":
+            if isinstance(result, (Check, Save)) and result.dc.origin != "approved":
                 raise ValueError("Discretionary DC needs approval")
         if isinstance(result, Cast) and values["timing"] != "action":
             raise ValueError("Unsupported casting time")

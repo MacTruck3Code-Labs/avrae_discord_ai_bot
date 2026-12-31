@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from uuid import UUID
 
+import d20
 import disnake
 
 # Follow dbot's import order to initialize upstream circular dependencies without creating a bot.
@@ -18,6 +19,7 @@ from cogs5e.utils import checkutils
 from utils.argparser import ParsedArguments
 from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
 
+from ai_dm.rules import Check, Passive, Save
 from ai_dm.database.models import Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
 
 
@@ -124,6 +126,40 @@ class Detached:
         if self._combat is not None or skill not in SKILL_NAMES:
             raise Unsupported()
         return self._char.skills[skill].value
+
+    def save_modifier(self, ability: str) -> int:
+        if self._combat is not None or ability not in STAT_ABBREVIATIONS:
+            raise Unsupported()
+        return self._char.saves.get(ability).value
+
+    def exploration(self, test: Check | Save, effects: tuple[Passive, ...]) -> tuple[Roll, tuple[int, ...]]:
+        """Use Avrae's passive handling on a throwaway combatant, never native initiative."""
+        test = type(test).parse_obj(test.dict())
+        saving = isinstance(test, Save)
+        key = test.ability if saving else test.skill
+        if self._combat is not None:
+            raise Unsupported()
+        if effects:
+            self.join(0)
+        for effect in effects:
+            effect = Passive.parse_obj(effect.dict())
+            if effect.applies_to != key:
+                raise Unsupported()
+            prefix = "save" if saving else "check"
+            passive = InitPassiveEffect(**{
+                f"{prefix}_bonus": str(effect.bonus),
+                f"{prefix}_adv": {key} if effect.advantage else set(),
+                f"{prefix}_dis": {key} if effect.disadvantage else set(),
+            })
+            self._caster.add_effect(
+                InitiativeEffect.new(self._combat, self._caster, effect.effect_id, duration=1, passive_effects=passive)
+            )
+        run = checkutils.run_save if saving else checkutils.run_check
+        (result,) = run(key, self._caster, ParsedArguments.empty_args(), disnake.Embed()).rolls
+        dice = d20.utils.leftmost(result.expr)
+        if dice.size != 20:
+            raise Unsupported()
+        return Roll(roll_id=key, total=result.total), tuple(die.number for die in dice.values)
 
     def check(self, skill: str) -> Roll:
         if skill not in SKILL_NAMES:
