@@ -9,6 +9,7 @@ from ai_dm.integrations.provider import Provider, Request, document
 
 
 class Fact(Enum):
+    MOVE = "A party member moves."
     END = "A party member ends their turn."
     SIGNAL = "A party member gives the signal."
     BRACE = "A party member braces in response to the signal."

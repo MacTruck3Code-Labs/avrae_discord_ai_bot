@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Extra, parse_obj_as
+from pydantic import BaseModel, Extra, conint, parse_obj_as, validator
 
 from ai_dm import prompts
 from ai_dm.integrations.provider import Provider, Request, TransientError, document
@@ -194,3 +194,34 @@ def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
                 return Clarify(kind="clarify", missing="target")
             return CombatAction(kind=kind, target=match[1])
     return Unsupported(kind="unsupported")
+
+
+class Leg(Proposal):
+    direction: Literal["north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]
+    feet: conint(strict=True, ge=5, le=1000, multiple_of=5)
+
+
+class Move(Proposal):
+    kind: Literal["move"]
+    path: tuple[Leg, ...]
+
+    @validator("path")
+    def bounded(cls, path):
+        if not 1 <= len(path) <= 12:
+            raise ValueError("Invalid path")
+        return path
+
+
+def local_move(action: str) -> Move | Unsupported | None:
+    phrase = action.strip().lower().removeprefix("i ")
+    if not re.match(r"(move|walk)\b", phrase):
+        return None
+    if len(phrase) > 512:
+        return Unsupported(kind="unsupported")
+    legs = []
+    for segment in re.split(r",? then ", phrase.split(" ", 1)[-1].removesuffix(".")):
+        match = re.fullmatch(r"([1-9][0-9]{0,3}) (?:feet|ft) ((?:north|south)(?:east|west)?|east|west)", segment)
+        if not match or int(match[1]) % 5 or int(match[1]) > 1000 or len(legs) >= 12:
+            return Unsupported(kind="unsupported")
+        legs.append(Leg(direction=match[2], feet=int(match[1])))
+    return Move(kind="move", path=legs)
