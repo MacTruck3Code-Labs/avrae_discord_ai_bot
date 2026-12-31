@@ -1,85 +1,98 @@
 # M2.6 · Outcome narration and delivery (#11)
 
-Players use the registered `/avrae-dm action:<natural-language text>` command.
-`/avrae-setup` remains private and operator-only. The headless profile provisions
-no campaigns and enables no model. The following examples require synthetic
-fixtures and mocked Discord.
+For play by post, new synthetic encounters and scenes **share observable
+actions and their visible consequences by default** in the originating
+campaign channel. The actor gets a separate ephemeral mechanical result.
+Everyone with channel access can read the party message. Players continue
+to use only `/avrae-dm action:<natural-language text>`. Operator-only
+`/avrae-setup`, denials, clarifications, association and inventory stay private.
 
-| Example | What the player sees |
-| --- | --- |
-| `How many arrows do I have?` | An ephemeral owned count, even in a public encounter. No roll, journal, outbox or game write. |
-| `Search the bookshelf` | A deterministic ephemeral [exploration result](M2_EXPLORATION.md) with only earned owner clues. |
-| `I cast Fireball at the goblin.` | By default the [private result](M2_COMBAT.md) includes the slot cost and shared damage roll. An explicitly public encounter announces only the cast. |
-| `I attack the goblin with my Spark Lance.` | By default the player sees the outcome and charge cost privately. Public encounters announce only hit, critical hit or miss. |
+These are actual [registered callback examples](../tests/selfhost/persistence.py)
+with mocked Discord, controlled dice and no manual opt-in.
 
-## Disclosure and delivery
+| Action | Party channel | Acting player only |
+| --- | --- | --- |
+| I cast Fireball at the goblin. | A party member casts Fireball. The blast catches the targeted goblin. | You rolled 27 fire damage and spent one level 3 spell slot. |
+| I attack the goblin with my Spark Lance. | A party member fires a Spark Lance and strikes the goblin. | Spark Lance: hit. Attack roll: 14. Lightning damage roll: 7. One charge spent. |
+| I carefully search the bookshelf. | As a party member examines the bookshelf, the shelf briefly glows. | Investigation 14. Success. A blue seal. |
+| How many arrows do I have? | No message | The current owned count, with no dice or writes. |
 
-Trusted bootstrap can set `Encounter.public_result=True` for the two supported
-[combat profiles](../ai_dm/combat.py). It authorizes the listed facts for everyone
-who can read that channel. Keep the default off unless that audience is intended.
-Player text, intent output and narration cannot choose the route. Missing flags
-on existing encounters, combat entries and outbox rows default to private. This
-is an additive v1 change with no new indexes, credentials or environment variables.
+## What counts as observable
 
-1. [Store.play](../ai_dm/database/store.py) commits the pinned journal, dice,
-   costs, state and queued outbox in one transaction. The journal and outbox
-   both pin the disclosure decision. A matching replay uses stored results.
-2. After commit, [GameplayService](../ai_dm/gameplay.py) accepts a private
-   summary or a closed public fact. Only a fresh public fact can reach the
-   separately injected narrator. Its [versioned request](../ai_dm/prompts.py)
-   contains one fixed fact string. No player text, IDs, sheet, target roster,
-   saves, HP, clues, resources, DM context or game tools are supplied.
-3. [Narration](../ai_dm/narration.py) allows a single two-second attempt with
-   a 16-token request budget and a 128-byte JSON response limit. Only the
-   exact narrative style object selects the other server-written sentence for
-   that same fact. Plain style, missing provider, malformed or extra fields,
-   timeout and failure all select the mechanical sentence. No model prose
-   reaches Discord or the journal. Sensitive summaries bypass narration.
-4. The service claims the outbox once and rechecks authority. A public claim
-   also rechecks the current encounter, disclosure flag and definition.
-5. [Discord transport](../ai_dm/commands.py) defers privately. Before a public
-   send it checks the interaction and channel, then calls the
-   [dispatch guard](../ai_dm/database/store.py). The guard reloads the current
-   campaign and owned PC, exact `sending` claim and pinned journal entry.
-   It reads the encounter last, outside that snapshot, so policy changes during
-   reauthorization are visible. Only a matching public fact may reach the
-   guild channel. There is no intervening asynchronous work before `channel.send`.
-   Mentions are disabled. Private replies use only ephemeral delivery.
+- [Combat](../ai_dm/combat.py) requires the trusted, disclosed aim subject
+  with `visible=True` and its own matching committed impact. The example
+  confirms one targeted goblin. The blast also affects a hidden NPC. Neither
+  the roster nor its size is public. HP, AC, saves, resistance, costs, exact
+  rolls and critical-hit mechanics stay out of party messages. No assertion
+  about who is standing or a character's public name is available.
+- [Exploration](../ai_dm/exploration.py) requires a visible subject and an
+  authored `VisibleEffect` for that instance, winning definition and success
+  or failure branch. The synthetic effects are a shelf briefly glowing or a
+  light flashing on a door. They are transient events recorded with the
+  resolution. An owner clue alone supplies no visible event. A missing,
+  withdrawn or mismatched effect cannot be narrated. Owner discoveries
+  stay ephemeral and DM-only or unearned clues are never sent.
+- Trusted provisioning writes `public_result=True` by default. Set it to
+  `False` for private scenes or encounters, including actor-only views.
+  Use `None` for unknown disclosure. Both suppress party delivery. Missing
+  policy on stored legacy fixtures is treated as private. No command text
+  or model output changes this policy.
 
-MongoDB and Discord cannot make this an atomic operation. Changes after the
-last reads can race dispatch. Once the Discord send starts, revoking permission
-cannot reliably cancel it or recall a message. An ambiguous delivery needs
-independent evidence before reconciliation.
+## Commit and dispatch
+
+1. [Store.play](../ai_dm/database/store.py) commits state, rolls, costs,
+   discoveries, the pinned journal and outbox together. The existing scoped
+   phase index separates the private `resolve` row and the optional public
+   `party` row for the same action. Only `resolve` is a mechanics phase.
+   The second delivery never advances the campaign revision.
+2. Only after commit, [GameplayService](../ai_dm/gameplay.py) can pass a
+   fixed observable fact to the optional narrator. The [v2 prompt](../ai_dm/prompts.py)
+   requests one style, with a two-second timeout, 16-token budget and
+   128-byte response limit. [Server templates](../ai_dm/narration.py)
+   supply all wording. A missing provider, timeout, malformed or extra
+   fields, or replay selects the plain factual sentence. No player input,
+   identifiers, private result, scene text, model prose or game tools cross
+   this boundary. The headless profile provisions no campaigns or provider.
+3. [Discord transport](../ai_dm/commands.py) defers privately. The two
+   destinations claim, send and acknowledge independently. A private send
+   failure cannot change or expand the separately authorized party message.
+   A public failure never substitutes a receipt for the player's mechanics.
+4. At public claim and again immediately before channel dispatch, recheck
+   the owning actor, scope, exact claim, committed result and definition.
+   Read the audience and visible facts last, outside the previous snapshot.
+   No unrelated asynchronous work intervenes before `channel.send`. Mentions
+   are disabled. Revocation or uncertainty at that last check blocks the post.
+
+MongoDB and Discord cannot make dispatch atomic. Changes after the last
+reads can race the send. Once initiated, it cannot reliably be cancelled
+or recalled.
 
 ## Recovery
 
-Inspect `recorded(actor, scope, phase)` and `outstanding(actor, scope)` using
-the original actor, campaign and phase. Follow [M1 reconciliation](M1_PERSISTENCE.md#commit-deduplication-and-recovery).
+Inspect `recorded(actor, scope, Phase(action_id=..., phase_id="resolve"))`
+and `outstanding(actor, scope)` for the original action. Follow
+[M1 reconciliation](M1_PERSISTENCE.md#commit-deduplication-and-recovery).
 
-- Only a queued result is eligible for delivery. Replaying the original
-  authorized interaction with the same intent can claim it once. The replay
-  skips narration and uses the committed mechanical result, including when
-  it wins a race against the original narrator. A changed public policy
-  blocks delivery. Keep the row for reconciliation.
-- Revocation or a failed final check blocks the public send. The ephemeral
-  receipt reports only unconfirmed delivery and contains no outcome.
-  The service records `uncertain` if it can still update the claim.
-- A successful send becomes `delivered`. A failed send becomes `uncertain`.
-  A lost acknowledgement can leave `sending`. Never automatically resend
-  any of these states or issue a new action ID to recover an old outcome.
-  A private receipt failure does not reopen the public delivery.
-- No interaction token or generated message is persisted. The harness
-  reinvokes the callback with a synthetic interaction after process restart.
-  Automatic recovery of expired Discord interactions, operator reconciliation
-  tools and exactly-once external delivery remain unverified.
+- Replaying the same authorized interaction and intent can claim **only
+  queued destinations**. It never creates a missing party row, repeats
+  narration, rolls or spends again. A competing callback can claim one or
+  both queued results while the first narrator is waiting.
+- A confirmed send becomes `delivered`. A failed send or failed final guard
+  becomes `uncertain` when acknowledgement is possible. An interrupted
+  acknowledgement can leave `sending`. Never automatically resend these
+  states. Inspect each destination independently. Use independent evidence
+  to reconcile ambiguity. Never recover by issuing a new action ID.
+- This is additive v1 storage with no new indexes. Existing private rows
+  remain private, even if the current policy permits sharing. A previous
+  draft's public-only `resolve` row requires manual reconciliation. It cannot
+  be repurposed as private or automatically promoted to a new party row.
 
 ## Evidence
 
-Use Python 3.10 with project and test dependencies and the
-[disposable native prerequisites](M1_PERSISTENCE.md#reproduction-and-evidence).
-The native smoke starts a fresh authenticated loopback MongoDB replica set and
-Redis, checks anonymous denial and restarts the headless bot. The
-[PR smoke](../.github/workflows/m1-selfhost.yml) uses the same assertions in Compose.
+Use Python 3.10 and the [authenticated disposable prerequisites](M1_PERSISTENCE.md#reproduction-and-evidence).
+The native smoke starts a fresh loopback replica set and Redis, rejects
+anonymous access and restarts the headless bot. The [Compose check](../.github/workflows/m1-selfhost.yml)
+runs the same assertions.
 
 ```sh
 python -m unittest discover -s tests/unit -t . -p 'managed*_test.py'
@@ -89,18 +102,11 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 
 | ID | Reproducible check |
 | --- | --- |
-| T11 | [NarrationTests](../tests/unit/managed_narration_test.py) exercises the four fixed facts, bounded timeout, invalid JSON, injection, disclosure defaults and forged routes. [narration_checks](../tests/selfhost/persistence.py) observes committed rolls, costs and queued delivery from separate reads during inference. |
-| G01, G02 and scoped T31 | [Registration](../tests/unit/managed_commands_test.py) and [narration_checks](../tests/selfhost/persistence.py) exercise the registered callback, association, private arrow counts, public and private combat, and restart. Eleven channels reuse the guild, owner, PC and interaction IDs with different counts. Dice traps and full snapshots guard reads, including failed private sends. [exploration_checks](../tests/selfhost/persistence.py) covers private discoveries with the narrator installed. |
-| Scoped T33 and O02 | [narration_checks](../tests/selfhost/persistence.py) injects a model error and false success, failed public and private sends, interrupted claim, lost acknowledgement, disclosure revocation and a concurrent duplicate. Before and after restart it verifies journal, outbox, resources and replay without new dice or model calls. |
+| T11 | [NarrationTests](../tests/unit/managed_narration_test.py) covers fixed facts, injection, timeout, unknown policy and wrong routes. [ExplorationTests](../tests/unit/managed_exploration_test.py) rejects unbound cues and retroactive publication. |
+| G01, G02 and scoped T31 | [Registration](../tests/unit/managed_commands_test.py) and [narration_checks](../tests/selfhost/persistence.py) exercise the registered callback across 19 channels reusing the same guild, owner, PC and interaction IDs. Full snapshots and dice traps guard private counts. The model observes only a safe sentence after both queued rows and mechanics are committed. |
+| Scoped T33 and O02 | The same harness interrupts each claim separately, fails each send independently, loses an acknowledgement, races a duplicate, and replays legacy private data and partial deliveries across restart. The `after_claim` tests revoke combat and exploration disclosure during the final authority lookup. Only private mechanics arrive. Restoring sharing cannot reopen the uncertain party row. |
 
-The `after_claim` case changes `public_result` to false during the authority
-lookup after claiming a Spark Lance miss. On the previous implementation
-(`41f69de`), the registered callback attempted one public send. The regression
-requires zero public sends, a status-only receipt and `uncertain` even after
-opt-in is restored and the interaction is replayed across restart.
-`dispatch_timeout` checks the same behavior when validation is unavailable.
-
-ADRs 0001–0004 remain unchanged. This is a synthetic M2 slice with constrained
-phrasing. It excludes live Discord and provider access, unrestricted generation,
-M3 reactions and NPCs, imports, a full adventure, full T31/T33/O02, backup
-restore, deployment and production readiness.
+ADRs 0001–0004 remain unchanged. Tests use synthetic fixtures and mocked
+interactions. Live Discord, external providers, expired-token recovery,
+exactly-once external delivery, M3 reactions, imports, full adventure and
+full T31/T33/O02, backup restore and deployment are outside this evidence.

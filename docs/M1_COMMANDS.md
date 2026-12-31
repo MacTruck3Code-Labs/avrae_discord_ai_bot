@@ -36,6 +36,8 @@ mode remains separate (no managed authority or campaign access); do not use
 it with an eventual managed-state database. Headless bootstrap asserts the
 actual registered surface before serving readiness. Private responses use
 ephemeral Discord response/followup only; a failed send is not retried publicly.
+[M2.6](M2_NARRATION.md) independently posts observable actions and consequences
+to the originating campaign channel by default while keeping mechanics ephemeral.
 No live Discord login is performed or authorized: the image still starts the
 headless M1.1 readiness entrypoint. Managed gameplay remains gated.
 

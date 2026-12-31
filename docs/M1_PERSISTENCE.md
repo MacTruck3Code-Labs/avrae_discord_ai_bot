@@ -29,7 +29,7 @@ status, Redis, an active global PC or an unverified user ID.
 | dm_campaigns | One channel binding per campaign within a guild, one campaign per guild/channel. Explicit host and delegated operators, required 2014 or 2024 edition and immutable release ID, campaign revision and pending phase pointer. |
 | dm_character_state | One character per owner per scope, unique scoped PC ID, owner and current HP. Only this minimal synthetic PC state is implemented. |
 | dm_action_journal | Append-only checkpoint history including actor, PC, pin, before/after revisions, interaction, action, phase, predecessor, resulting HP, recorded rolls and costs. Historical values never supply another mutable balance. |
-| dm_outbox | One private delivery reference per scoped action/phase, recipient and status only. No text, token, attachment or provider response. |
+| dm_outbox | One reference per scoped action/phase. [M2.6](M2_NARRATION.md) tracks private mechanics and optional party delivery separately. No text, token, attachment or provider response. |
 
 Managed command dispatch, service and setup callbacks resolve current bindings using a
 consistent snapshot. These paths receive only the read authority. Absent, malformed,
@@ -61,7 +61,7 @@ write native character/combat collections or auto-sync a sheet for managed play.
    fresh authorization and revision validation. An existing waiting phase remains paused
    until an authorized continuation. Nested reactions and timeout policy belong to M3.
 4. Inspect `outstanding` for that actor and scope. Only a successful `queued` to `sending`
-   claim allows a future sender to attempt private delivery outside the transaction.
+   claim allows a sender to attempt that destination outside the transaction.
    Record confirmed success as `delivered`. Treat interrupted `sending` and ambiguous
    `uncertain` records as requiring reconciliation against independent delivery evidence.
    Neither state can be claimed again. No automatic resend, public fallback or exactly-once

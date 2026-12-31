@@ -6,14 +6,14 @@ can submit either of these actions through the registered player command.
 * `/avrae-dm action:I cast Fireball at the goblin.`
 * `/avrae-dm action:I attack the goblin with my Spark Lance.`
 
-Private replies are the default. [M2.6](M2_NARRATION.md) adds explicit
-public routing for a limited subset of these facts. The private replies report the shared fire damage roll and slot spent, or the
-attack result and charge spent. The player sees no target list, HP, AC, save
+[M2.6](M2_NARRATION.md) shares the action and its verified impact on the
+visible aim target by default. The actor separately receives the fire damage
+roll and slot cost, or the attack result, rolls and charge cost privately. The player sees no target list, HP, AC, save
 values, resistances or hidden IDs. [Local interpretation](../ai_dm/intent.py)
 requires a complete affirmative phrase. An unresolved aim gets a question.
 Unsupported spells, attacks and effects get an explicit refusal. Commands,
 flags, extra actions and provider data cannot supply execution parameters.
-Combat bypasses the provider even when one is injected. The M2.2 injected
+Combat interpretation bypasses the provider. Post-commit narration is optional. The M2.2 injected
 planner remains preview-only. Operator access stays on `/avrae-setup`.
 
 ## Fixture contract
@@ -49,7 +49,7 @@ allowlisted effect. No global spell lookup or commercial data is used.
 ## Commit and recovery
 
 [Store.play](../ai_dm/database/store.py) shares the existing exploration
-transaction and [private delivery service](../ai_dm/gameplay.py). The campaign
+transaction and [delivery service](../ai_dm/gameplay.py). The campaign
 revision update, scoped interaction reservation, provisional journal with
 winning definition, DC or bonus, costs and targets, and private outbox insert
 precede the first roll. The [adapter](../ai_dm/integrations/avrae.py) stages
@@ -57,13 +57,14 @@ slot or counter use on a detached Character and runs fixed Avrae Automation
 graphs on temporary StatBlocks with empty arguments. Only typed results
 leave the adapter. The same transaction writes the serialized sheet, action
 budget, affected HP and final journal with faces, totals and individual outcomes.
-Any failure aborts the transaction. A legal save or miss still commits its costs.
+A verified observable result adds an independent party outbox row in that transaction.
+A failed write aborts the transaction. A legal save or miss still commits its costs.
 
 After restart or an ambiguous commit, inspect `recorded(actor, scope,
 Phase(action_id="combat:<interaction>", phase_id="resolve"))` and
 `outstanding(actor, scope)`. Replaying the same authorized interaction and
 intent may claim a queued result once. The service rechecks the pin and
-ownership before private delivery. Never resubmit with a fresh ID to recover
+ownership before delivery to each audience. Never resubmit with a fresh ID to recover
 an uncertain outcome. Follow [M1 reconciliation](M1_PERSISTENCE.md#commit-deduplication-and-recovery)
 for sending or uncertain rows. There is no automatic resend or public fallback.
 
