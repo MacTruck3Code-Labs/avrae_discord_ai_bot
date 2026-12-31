@@ -1,4 +1,4 @@
-"""Disclosure boundary for explicitly public, committed combat facts."""
+"""Only committed, observable consequences cross the party disclosure boundary."""
 
 import asyncio
 from dataclasses import dataclass
@@ -9,10 +9,11 @@ from ai_dm.integrations.provider import Provider, Request, document
 
 
 class Fact(Enum):
-    FIREBALL = "Fireball cast."
-    HIT = "Spark Lance: hit."
-    CRITICAL = "Spark Lance: critical hit."
-    MISS = "Spark Lance: miss."
+    FIREBALL = "A party member casts Fireball. The blast catches the targeted goblin."
+    HIT = "A party member fires a Spark Lance. It hits the goblin."
+    MISS = "A party member fires a Spark Lance. It misses the goblin."
+    SHELF = "A party member examines the bookshelf. The shelf briefly glows."
+    DOOR = "A party member examines the door. A light flashes on the door."
 
 
 @dataclass(frozen=True)
@@ -23,10 +24,11 @@ class PublicOutcome:
 
 # No completion text, IDs, player input or encounter fields are interpolated.
 NARRATIVE = {
-    Fact.FIREBALL: "A Fireball erupts at the point of aim.",
-    Fact.HIT: "The Spark Lance strikes its target.",
-    Fact.CRITICAL: "The Spark Lance lands a critical hit.",
-    Fact.MISS: "The Spark Lance misses its mark.",
+    Fact.FIREBALL: "A party member casts Fireball, catching the targeted goblin in the blast.",
+    Fact.HIT: "A party member fires a Spark Lance and strikes the goblin.",
+    Fact.MISS: "A party member fires a Spark Lance, but the shot misses the goblin.",
+    Fact.SHELF: "As a party member examines the bookshelf, the shelf briefly glows.",
+    Fact.DOOR: "A light flashes on the door as a party member examines it.",
 }
 ATTEMPT_SECONDS = 2.0
 

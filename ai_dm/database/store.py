@@ -21,10 +21,29 @@ from ai_dm.database.models import (
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
 from ai_dm.intent import CombatAction, Explore
-from ai_dm.narration import PublicOutcome
+from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, authorize
+
+
+def _scene(row: dict | None, fighting: bool) -> combat.Encounter | exploration.Scene:
+    # Provisioning writes the new default explicitly. An absent stored policy is legacy/unknown.
+    if row is None:
+        raise Denied()
+    row = {"public_result": False, **row}
+    return combat.Encounter.parse_obj(row) if fighting else exploration.Scene.parse_obj(row)
+
+
+def _summaries(
+    entry: combat.CombatEntry | exploration.ExplorationEntry,
+    scene: combat.Encounter | exploration.Scene,
+    *,
+    replayed: bool,
+) -> tuple[combat.CombatEntry | exploration.ExplorationEntry, str, PublicOutcome | None]:
+    private = entry.summary(scene)
+    fact = entry.observable(scene)
+    return entry, private, PublicOutcome(fact, replayed) if fact is not None else None
 
 
 def _route(actor: Actor) -> dict:
@@ -223,11 +242,12 @@ class Store:
     ) -> tuple[exploration.ExplorationEntry, str] | Block:
         if type(request) is not Explore:
             raise Denied()
-        return await self.play(actor, expected, request, interaction_id)
+        result = await self.play(actor, expected, request, interaction_id)
+        return result if isinstance(result, Block) else result[:2]
 
     async def play(
         self, actor: Actor, expected: Grant, request: Explore | CombatAction, interaction_id: int
-    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str | PublicOutcome] | Block:
+    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str, PublicOutcome | None] | Block:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
@@ -257,7 +277,7 @@ class Store:
             row = await collection.find_one(query, {"_id": 0}, session=session)
             if row is None:
                 return Block.RULE
-            scene = combat.Encounter.parse_obj(row) if fighting else exploration.Scene.parse_obj(row)
+            scene = _scene(row, fighting)
             if (
                 scene.facts.manifest.scope != scope
                 or scene.facts.manifest.rules != campaign.rules
@@ -293,7 +313,7 @@ class Store:
                     or entry.phase != Phase(action_id=f"{prefix}:{interaction_id}", phase_id="resolve")
                 ):
                     raise Denied()
-                return entry, entry.summary(scene, replayed=True) if fighting else entry.summary(scene)
+                return _summaries(entry, scene, replayed=True)
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
@@ -320,7 +340,18 @@ class Store:
             )
             if written.matched_count != 1:
                 raise Conflict()
-        return entry, entry.summary(scene)
+            if entry.observable(scene) is not None:
+                # The private resolve row was reserved before rolling. A distinct audience has its own CAS.
+                party = Delivery(
+                    scope=entry.scope,
+                    actor_id=entry.actor_id,
+                    character_id=entry.character_id,
+                    phase=Phase(action_id=entry.phase.action_id, phase_id="party"),
+                    status="queued",
+                    public_result=True,
+                )
+                await self._db.dm_outbox.insert_one(party.dict(), session=session)
+        return _summaries(entry, scene, replayed=False)
 
     async def _resolve_combat(
         self, state: PlayerState, attempt: combat.Attempt, encounter: combat.Encounter, query: dict, session
@@ -425,7 +456,6 @@ class Store:
             character_id=entry.character_id,
             phase=entry.phase,
             status="queued",
-            public_result=isinstance(entry, combat.Attempt) and entry.public_result,
         )
         changed = await self._db.dm_campaigns.update_one(
             {**entry.scope.query(), "revision": entry.revision, "rules": entry.rules.dict()},
@@ -481,7 +511,7 @@ class Store:
         phase: Phase,
         target: Literal["sending", "delivered", "uncertain"],
         *,
-        public_entry: combat.CombatEntry | None = None,
+        public_fact: Fact | None = None,
     ) -> Delivery:
         """Claim once before I/O. Never automatically requeue an ambiguous send."""
         if target not in ("sending", "delivered", "uncertain"):
@@ -504,42 +534,70 @@ class Store:
             if row is None:
                 raise Conflict()
             delivery = Delivery.parse_obj(row)
-            if target == "sending" and delivery.public_result != (public_entry is not None):
+            if target == "sending" and delivery.public_result != (public_fact is not None):
                 raise Denied()
-            if target == "sending" and public_entry is not None:
-                await self._public_outcome(campaign, pc, delivery, public_entry, session)
+            if target == "sending" and public_fact is not None:
+                entry = await self._party_entry(campaign, pc, delivery, session)
+                if await self._public_fact(entry, session) is not public_fact:
+                    raise Denied()
             return delivery
 
-    async def _public_outcome(
-        self, campaign: CampaignState, pc: Character, delivery: Delivery, entry: combat.CombatEntry, session
-    ) -> PublicOutcome:
+    async def _party_entry(
+        self, campaign: CampaignState, pc: Character, delivery: Delivery, session
+    ) -> combat.CombatEntry | exploration.ExplorationEntry:
         if (
             delivery.scope != campaign.scope
             or delivery.actor_id != pc.owner_id
             or delivery.character_id != pc.character_id
             or delivery.status != "sending"
+            or delivery.phase.phase_id != "party"
             or not delivery.public_result
             or not pc.sheet
-            or entry.scope != campaign.scope
-            or entry.phase != delivery.phase
-            or entry.phase != Phase(action_id=f"combat:{entry.interaction_id}", phase_id="resolve")
+        ):
+            raise Denied()
+        phase = Phase(action_id=delivery.phase.action_id, phase_id="resolve")
+        key = {
+            **campaign.scope.query(),
+            **phase.query(),
+            "actor_id": pc.owner_id,
+            "character_id": pc.character_id,
+        }
+        record = await self._db.dm_action_journal.find_one(key, {"_id": 0}, session=session)
+        fighting = phase.action_id.startswith("combat:")
+        entry = combat.CombatEntry.parse_obj(record) if fighting else exploration.ExplorationEntry.parse_obj(record)
+        prefix = "combat" if fighting else "explore"
+        if (
+            entry.scope != campaign.scope
+            or entry.phase != phase
+            or phase.action_id != f"{prefix}:{entry.interaction_id}"
             or entry.actor_id != pc.owner_id
             or entry.character_id != pc.character_id
             or entry.rules != campaign.rules
             or entry.committed_revision > campaign.revision
         ):
             raise Denied()
-        current = await self._db.dm_combat_state.find_one(
-            {f"facts.manifest.{key}": value for key, value in campaign.scope.query().items()},
+        return entry
+
+    async def _public_fact(self, entry: combat.CombatEntry | exploration.ExplorationEntry, session) -> Fact:
+        fighting = isinstance(entry, combat.CombatEntry)
+        collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
+        current = await collection.find_one(
+            {
+                **{f"facts.manifest.{key}": value for key, value in entry.scope.query().items()},
+                "facts.owner_id": entry.actor_id,
+                "facts.character_id": entry.character_id,
+            },
             {"_id": 0},
             session=session,
         )
-        summary = entry.summary(combat.Encounter.parse_obj(current))
-        if not isinstance(summary, PublicOutcome):
+        scene = _scene(current, fighting)
+        entry.validate_scene(scene)
+        fact = entry.observable(scene)
+        if fact is None:
             raise Denied()
-        return summary
+        return fact
 
-    async def public_dispatch(self, actor: Actor, delivery: Delivery) -> PublicOutcome:
+    async def public_dispatch(self, actor: Actor, delivery: Delivery) -> Fact:
         """Recheck the owned PC, exact live claim and committed result before public I/O."""
         async with transaction(self._db) as session:
             campaign, pc = await self._player(actor, delivery.scope, session)
@@ -552,7 +610,6 @@ class Store:
             row = await self._db.dm_outbox.find_one(key, {"_id": 0}, session=session)
             if Delivery.parse_obj(row) != delivery:
                 raise Denied()
-            record = await self._db.dm_action_journal.find_one(key, {"_id": 0}, session=session)
-            entry = combat.CombatEntry.parse_obj(record)
+            entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
-        return await self._public_outcome(campaign, pc, delivery, entry, session=None)
+        return await self._public_fact(entry, session=None)

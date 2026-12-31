@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool, conint, root_validator
 
 from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
 from ai_dm.intent import CombatAction
-from ai_dm.narration import Fact, PublicOutcome
+from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.rules import Attack, Cast, Definition, Subject, select
@@ -27,7 +27,7 @@ class Target(Record):
 
 class Encounter(Record):
     encounter_id: Identifier
-    public_result: StrictBool = False
+    public_result: StrictBool | None = True
     facts: SceneFacts
     known_attacks: tuple[Identifier, ...]
     caster_effects: tuple[Identifier, ...]
@@ -119,7 +119,7 @@ class CombatEntry(Attempt):
                 raise ValueError("Inconsistent damage or result")
         return values
 
-    def summary(self, encounter: Encounter, *, replayed: bool = False) -> str | PublicOutcome:
+    def validate_scene(self, encounter: Encounter) -> None:
         facts = encounter.facts
         if (
             self.scope != facts.manifest.scope
@@ -127,21 +127,30 @@ class CombatEntry(Attempt):
             or self.actor_id != facts.owner_id
             or self.character_id != facts.character_id
             or self.encounter_id != encounter.encounter_id
-            or self.public_result != encounter.public_result
             or self.subject not in facts.subjects
             or self.subject.target != self.request.target
             or self.definition != select(facts.manifest, self.subject, self.request.spell_id, self.request.attack_id)
         ):
             raise Denied()
-        if self.public_result:
-            if self.request.spell_id:
-                return PublicOutcome(Fact.FIREBALL, replayed)
-            fact = {"hit": Fact.HIT, "critical": Fact.CRITICAL, "miss": Fact.MISS}[self.impacts[0].outcome]
-            return PublicOutcome(fact, replayed)
+
+    def summary(self, encounter: Encounter) -> str:
+        self.validate_scene(encounter)
         if self.request.spell_id:
-            return f"Fireball cast. One level 3 slot spent. Fire damage roll: {self.rolls[0].total}."
+            return f"You rolled {self.rolls[0].total} fire damage and spent one level 3 spell slot."
         outcome = self.impacts[0].outcome
-        return f"Spark Lance: {outcome}. One charge spent."
+        damage = f" Lightning damage roll: {self.rolls[1].total}." if len(self.rolls) == 2 else ""
+        return f"Spark Lance: {outcome}. Attack roll: {self.rolls[0].total}.{damage} One charge spent."
+
+    def observable(self, encounter: Encounter) -> Fact | None:
+        # Only the disclosed aim subject can be identified. The area roster is DM-only.
+        if not self.public_result or encounter.public_result is not True or self.subject.visible is not True:
+            return None
+        aim = next((impact for impact in self.impacts if impact.instance_id == self.subject.instance_id), None)
+        if aim is None or self.subject.target != "goblin" or self.subject not in encounter.facts.subjects:
+            return None
+        if self.request.spell_id:
+            return Fact.FIREBALL
+        return Fact.MISS if aim.outcome == "miss" else Fact.HIT
 
 
 def supported(rule: Definition, request: CombatAction) -> bool:
@@ -217,7 +226,7 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         rolls=(),
         costs=costs(rule),
         encounter_id=encounter.encounter_id,
-        public_result=encounter.public_result,
+        public_result=encounter.public_result is True,
         request=request,
         definition=rule,
         subject=aim,

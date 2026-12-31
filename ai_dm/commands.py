@@ -7,7 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
-from ai_dm.gameplay import GameplayResult, GameplayService
+from ai_dm.gameplay import GameplayResult, GameplayService, Replies
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import (
     Clarify,
@@ -80,7 +80,7 @@ class CommandService:
             if not isinstance(combat, CombatAction):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
-            if isinstance(decision, GameplayResult):
+            if isinstance(decision, Replies):
                 return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
@@ -116,7 +116,7 @@ class CommandService:
                 if local_exploration(action) != intent:
                     return UNSUPPORTED
                 decision = await self.gameplay.execute(actor, grant, intent, interaction_id)
-                if isinstance(decision, GameplayResult):
+                if isinstance(decision, Replies):
                     return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
@@ -163,8 +163,8 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
             not isinstance(result.message, Narration)
             or not result.delivery.public_result
             or result.delivery.status != "sending"
-            or result.delivery.phase.action_id != f"combat:{interaction.id}"
-            or result.delivery.phase.phase_id != "resolve"
+            or result.delivery.phase.action_id not in (f"combat:{interaction.id}", f"explore:{interaction.id}")
+            or result.delivery.phase.phase_id != "party"
             or channel.id != scope.channel_id
             or channel.guild.id != scope.guild_id
             or actor != Actor(scope.guild_id, scope.channel_id, result.delivery.actor_id)
@@ -243,25 +243,36 @@ class ManagedCommands(commands.Cog):
             message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
         except Exception:
             message = DENIAL
-        if isinstance(message, (Delivery, GameplayResult)):
-            if isinstance(message, GameplayResult):
-                service, delivery, content = self.service.gameplay, message.delivery, message.message
-            else:
-                service, delivery, content = self.service.associations, message, ASSOCIATED
-            public = isinstance(message, GameplayResult) and delivery.public_result
-            if public:
-                sent = await public_reply(interaction, message, service)
-            else:
-                sent = await private_reply(interaction, content)
+        if isinstance(message, Replies):
+            service = self.service.gameplay
+            claimed = False
+            for public in (False, True):
+                if public and message.party is None:
+                    continue
+                try:
+                    result = await service.claim(actor, grant, message, public=public)
+                except Exception:
+                    # A spent or interrupted claim cannot suppress the other destination.
+                    continue
+                claimed = True
+                if public:
+                    sent = await public_reply(interaction, result, service)
+                else:
+                    sent = await private_reply(interaction, result.message)
+                try:
+                    await service.finish(actor, result.delivery, sent)
+                except Exception:
+                    # Leave this destination in sending for reconciliation. Never retry the send.
+                    pass
+            if not claimed:
+                await private_reply(interaction, DENIAL)
+            return
+        if isinstance(message, Delivery):
+            sent = await private_reply(interaction, ASSOCIATED)
             try:
-                await service.finish(actor, delivery, sent)
+                await self.service.associations.finish(actor, message, sent)
             except Exception:
-                # Interrupted acknowledgements remain in "sending" for reconciliation.
                 pass
-            if public:
-                # Resolve the ephemeral defer separately. This receipt never repeats the outcome.
-                receipt = "Result posted." if sent else "Action recorded. Delivery unconfirmed. Do not repeat it."
-                await private_reply(interaction, receipt)
             return
         await private_reply(interaction, message)
 
