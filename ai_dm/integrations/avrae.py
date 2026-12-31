@@ -14,12 +14,15 @@ from cogs5e.initiative.effects import InitPassiveEffect
 from cogs5e.models.automation import Automation
 from cogs5e.models.character import Character
 from cogs5e.models.sheet.base import BaseStats, Saves, Skills
+from cogs5e.models.sheet.resistance import Resistances
+from cogs5e.models.sheet.statblock import StatBlock
 from cogs5e.models.sheet.coinpurse import CoinsArgs
 from cogs5e.utils import checkutils
 from utils.argparser import ParsedArguments
 from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
 
-from ai_dm.rules import Check, Passive, Save
+from ai_dm.combat import Attempt, CombatEntry, Impact
+from ai_dm.rules import Attack, Cast, Check, Passive, Save
 from ai_dm.database.models import Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
 
 
@@ -258,3 +261,82 @@ class Detached:
         for effect in player["effects"]:
             stage._caster.add_effect(InitiativeEffect.from_dict(deepcopy(effect), stage._combat, stage._caster))
         return stage
+
+    def combat_modifier(self, effect: Cast | Attack) -> int:
+        stats = self._char.stats
+        if isinstance(effect, Cast):
+            return 8 + stats.prof_bonus + stats.get_mod("int")
+        return stats.prof_bonus + stats.get_mod("dex")
+
+    async def automate(self, attempt: Attempt) -> CombatEntry:
+        """Closed effect graphs only. No command flags, callbacks, private combatants or global lookup."""
+        effect = attempt.definition.resolution
+        if self._combat or self.combat_modifier(effect) != attempt.dc_or_bonus or not attempt.affected:
+            raise Unsupported()
+        targets = []
+        for npc in attempt.affected:
+            block = StatBlock(
+                name=npc.instance_id,
+                ac=npc.ac,
+                max_hp=npc.hp,
+                hp=npc.hp,
+                resistances=Resistances.from_dict({"resist": npc.resist}),
+            )
+            block.saves.update({"dexteritySave": npc.dex_save})
+            targets.append(block)
+
+        casting = isinstance(effect, Cast)
+        if casting and effect.effect_id == "fireball-v1" and effect.level == 3:
+            self.use_slot(effect.level)
+            graph = [{"type": "roll", "name": "blast", "dice": "8d6"}]
+            action = {
+                "type": "save",
+                "stat": "dex",
+                "dc": str(attempt.dc_or_bonus),
+                "fail": [{"type": "damage", "damage": "{blast} [fire]"}],
+                "success": [{"type": "damage", "damage": "({blast}//2) [fire]"}],
+            }
+        elif isinstance(effect, Attack) and effect.effect_id == "spark-lance-v1":
+            self.use_counter(effect.counter)
+            graph = []
+            action = {
+                "type": "attack",
+                "attackBonus": str(attempt.dc_or_bonus),
+                "hit": [{"type": "damage", "damage": "1d8 [lightning]"}],
+                "miss": [],
+            }
+        else:
+            raise Unsupported()
+        graph.append({"type": "target", "target": "all", "effects": [action]})
+        result = await Automation.from_data(graph).run(
+            None, disnake.Embed(), self._char, targets, ParsedArguments.empty_args()
+        )
+        rolls, faces, impacts = [], [], []
+
+        def record(key, rolled, sides):
+            dice = d20.utils.leftmost(rolled.expr)
+            if dice.size != sides:
+                raise Unsupported()
+            values = tuple(die.number for die in dice.values)
+            faces.append(values)
+            # Avrae applies resistance in-place. Journal raw damage dice separately from HP changes.
+            rolls.append(Roll(roll_id=key, total=rolled.total if sides == 20 else sum(values)))
+
+        if casting:
+            record("fire", result.children[0].roll, 6)
+        for i, (block, iteration) in enumerate(zip(targets, result.children[-1].results, strict=True)):
+            (test,) = iteration.results
+            if casting:
+                record(f"save:{i}", test.save_roll, 20)
+                outcome = "saved" if test.did_save else "failed"
+            else:
+                record("attack", test.to_hit_roll, 20)
+                outcome = "critical" if test.did_crit else "hit" if test.did_hit else "miss"
+            damage = 0
+            if outcome != "miss":
+                (hit,) = test.children
+                damage = hit.damage
+                if not casting:
+                    record("lightning", hit.damage_roll, 8)
+            impacts.append(Impact(instance_id=block.name, outcome=outcome, damage=damage, hp=block.hp))
+        return CombatEntry(**attempt.dict(exclude={"rolls"}), rolls=rolls, faces=faces, impacts=impacts)
