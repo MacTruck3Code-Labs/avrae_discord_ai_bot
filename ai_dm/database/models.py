@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, StrictBool, conint, constr, validator
+from pydantic import BaseModel, StrictBool, conint, constr, root_validator, validator
 
 from ai_dm.permissions import OperatorRole
 
@@ -52,12 +52,123 @@ class Campaign(Record):
         return next((OperatorRole(op.role) for op in self.operators if op.user_id == user_id), None)
 
 
+SheetName = constr(strict=True, regex=r"^[A-Za-z][A-Za-z '-]{0,63}\Z")
+Score = conint(strict=True, ge=1, le=30)
+SlotCount = conint(strict=True, ge=0, le=99)
+SlotLevel = constr(strict=True, regex=r"^[1-9]\Z")
+
+
+class Stats(Record):
+    prof_bonus: conint(strict=True, ge=2, le=6)
+    strength: Score
+    dexterity: Score
+    constitution: Score
+    intelligence: Score
+    wisdom: Score
+    charisma: Score
+
+
+class Coins(Record):
+    pp: Quantity
+    gp: Quantity
+    ep: Quantity
+    sp: Quantity
+    cp: Quantity
+
+
+class Counter(Record):
+    name: Identifier
+    maximum: Quantity
+    value: Quantity
+
+    @validator("value")
+    def within_limit(cls, value, values):
+        if value > values.get("maximum", -1):
+            raise ValueError("Counter exceeds maximum")
+        return value
+
+
+class LocalSheet(Record):
+    """Allowlisted Avrae data only. HP and identity stay on the enclosing PC."""
+
+    name: SheetName
+    stats: Stats
+    proficiencies: tuple[Identifier, ...] = ()
+    ac: conint(strict=True, ge=0, le=100)
+    max_hp: conint(strict=True, ge=1, lt=2**31)
+    temp_hp: Quantity
+    coinpurse: Coins
+    max_slots: dict[SlotLevel, SlotCount]
+    slots: dict[SlotLevel, SlotCount]
+    counters: tuple[Counter, ...]
+    successes: conint(strict=True, ge=0, le=3) = 0
+    fails: conint(strict=True, ge=0, le=3) = 0
+
+    @validator("proficiencies")
+    def unique_proficiencies(cls, names):
+        if len(names) > 32 or len(set(names)) != len(names):
+            raise ValueError("Invalid proficiency list")
+        return tuple(sorted(names))
+
+    @validator("stats", "coinpurse", pre=True)
+    def object_only(cls, value, field):
+        if not isinstance(value, (dict, field.type_)):
+            raise ValueError("Expected object")
+        return value
+
+    @validator("max_slots", "slots", pre=True)
+    def slot_map(cls, value):
+        if not isinstance(value, dict) or len(value) > 9:
+            raise ValueError("Expected slot map")
+        return value
+
+    @validator("slots")
+    def available_slots(cls, slots, values):
+        limits = values.get("max_slots", {})
+        if slots.keys() != limits.keys() or any(count > limits[level] for level, count in slots.items()):
+            raise ValueError("Invalid slot balance")
+        return slots
+
+    @validator("counters", pre=True)
+    def counter_list(cls, value):
+        if (
+            not isinstance(value, (list, tuple))
+            or len(value) > 32
+            or any(not isinstance(item, (dict, Counter)) for item in value)
+        ):
+            raise ValueError("Invalid counter list")
+        return value
+
+    @validator("counters")
+    def unique_names(cls, counters):
+        if len({cc.name.casefold() for cc in counters}) != len(counters):
+            raise ValueError("Ambiguous counters")
+        return counters
+
+
 class Character(Record):
-    """Minimal PC state for the storage boundary. No native lookup or sheet sync."""
+    """One owned PC. Association moves a prepared snapshot without copying its balances."""
 
     character_id: Identifier
     owner_id: DiscordId
     hp: Quantity
+    staged: LocalSheet | None = None
+    sheet: LocalSheet | None = None
+
+    @validator("staged", "sheet", pre=True)
+    def sheet_object(cls, value):
+        if value is not None and not isinstance(value, (dict, LocalSheet)):
+            raise ValueError("Expected sheet object")
+        return value
+
+    @root_validator(skip_on_failure=True)
+    def single_sheet(cls, values):
+        if values["staged"] and values["sheet"]:
+            raise ValueError("Cannot stage a refresh")
+        sheet = values["staged"] or values["sheet"]
+        if sheet and values["hp"] > sheet.max_hp:
+            raise ValueError("HP exceeds maximum")
+        return values
 
 
 class Phase(Record):

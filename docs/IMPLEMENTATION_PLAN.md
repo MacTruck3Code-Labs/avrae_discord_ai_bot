@@ -1,5 +1,5 @@
 # Implementation plan — V1
-This plan records the M0 proposal. See [M1.3 persistence evidence](M1_PERSISTENCE.md) and [replica-set checks](../tests/selfhost/persistence.py) for T04/T06 and partial G09/O01/O02/O03 coverage. Baseline and evidence in REPOSITORY_ASSESSMENT.md; ADRs 0001–0004 are proposed until human approval. Milestones dependency-ordered; use branch/PR per milestone and human gate. No deploy, paid services or merge by agent. Operator-directed naming revision: /avrae-ai is the single AI slash-command root; dm (player) and setup (operator) are its only direct subcommands, superseding previous command names without aliases.
+This plan records the M0 proposal. [M1.4 evidence](M1_AVRAE.md#reproduction-and-evidence) covers T02/T05 with partial G01/G10/O01 checks. See [M1.3 persistence evidence](M1_PERSISTENCE.md) and [replica-set checks](../tests/selfhost/persistence.py) for T04/T06 and partial G09/O01/O02/O03 coverage. Baseline and evidence in REPOSITORY_ASSESSMENT.md; ADRs 0001–0004 are proposed until human approval. Milestones dependency-ordered; use branch/PR per milestone and human gate. No deploy, paid services or merge by agent. Operator-directed naming revision: /avrae-ai is the single AI slash-command root; dm (player) and setup (operator) are its only direct subcommands, superseding previous command names without aliases.
 
 ## M0 — Assessment and architecture documentation
 Objective: reconcile handoff 1.1 with target/upstream evidence. Dependencies: source and reference materials. Components: AGENTS, README, assessment, ADRs and this plan. Tasks: inspect baseline/tree, model signatures, runtime/deps, data licensing, tests/CI; record ownership and gaps; map every acceptance ID. Acceptance: docs distinguish facts/proposals, main unchanged, human review requested; test mapping complete. Required checks: compare branch diff, confirm all 25 IDs and relative links, preserve existing source/workflows/license; no runtime test claims. Risks: static analysis only, private gamedata and provider availability unverified. Done: documentation reviewed and approved; no M1 work until gate.
@@ -27,7 +27,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 
 | ID | Required outcome | Milestone | Automated test(s) |
 | --- | --- | --- | --- |
-| G01 | /avrae-ai dm only, infer action, no Avrae syntax/bypass | M2 | T03,T07,T31 |
+| G01 | /avrae-ai dm only, infer action, no Avrae syntax/bypass | M2 | T03,T07,T31 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
 | G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 |
 | G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 |
@@ -36,7 +36,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | G07 | Shield/Counterspell phases, opportunity/ready timing and expiry | M3 | T14,T15 |
 | G08 | NPC legal autonomous choices, never PC | M3 | T18,T30 |
 | G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
-| G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 |
+| G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
 | S01 | Unauthorized setup/import/approval/read incl forged/model | M4 | T03,T07,T23,T29 |
 | S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 |
 | S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 |
@@ -49,7 +49,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 |
 | A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30 |
-| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
+| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 

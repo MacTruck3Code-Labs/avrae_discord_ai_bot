@@ -5,25 +5,34 @@ import time
 import disnake
 from disnake.ext import commands
 
+from ai_dm.database.models import Delivery
 from ai_dm.permissions import Actor, Denied, DenyAll, authorize
 
 
 DENIAL = "This action is unavailable in your current campaign scope."
 DM_PENDING = "Campaign authorization verified. Gameplay is not available yet."
+ASSOCIATED = "Your local character is now associated with this campaign."
+ALREADY_ASSOCIATED = "Your character is already associated. No changes were made."
 SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
 
 
 class CommandService:
-    def __init__(self, authority):
+    def __init__(self, authority, associations=None):
         self.authority = authority
+        self.associations = associations
 
     async def dispatch(self, actor, operation):
         return await authorize(self.authority, actor, operation)
 
-    async def dm(self, actor, expected, action):
+    async def dm(self, actor, expected, action, interaction_id=None):
         grant = await authorize(self.authority, actor, "dm")
         if grant != expected or not isinstance(action, str) or not action.strip():
             raise Denied()
+        if action.strip().casefold() in ("associate my character", "import my character"):
+            if self.associations is None:
+                raise Denied()
+            delivery = await self.associations.associate(actor, grant, interaction_id)
+            return delivery if delivery is not None else ALREADY_ASSOCIATED
         return DM_PENDING
 
     async def setup(self, actor, expected):
@@ -42,7 +51,8 @@ async def private_reply(interaction, content, **kwargs):
             await interaction.response.send_message(content, ephemeral=True, **kwargs)
     except Exception:
         # No private data, content echo, exception text, or public retry.
-        return
+        return False
+    return True
 
 
 async def defer_component(interaction):
@@ -112,9 +122,17 @@ class ManagedCommands(commands.Cog):
             await interaction.response.defer(ephemeral=True)
             actor = Actor.from_interaction(interaction)
             grant = await self.service.dispatch(actor, "dm")
-            message = await self.service.dm(actor, grant, action)
+            message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
         except Exception:
             message = DENIAL
+        if isinstance(message, Delivery):
+            sent = await private_reply(interaction, ASSOCIATED)
+            try:
+                await self.service.associations.finish(actor, message, sent)
+            except Exception:
+                # Interrupted acknowledgements remain in "sending" for reconciliation.
+                pass
+            return
         await private_reply(interaction, message)
 
     @avrae_ai.sub_command(name="setup", description="Open the private campaign setup menu")

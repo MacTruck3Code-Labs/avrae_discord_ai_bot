@@ -1,5 +1,7 @@
 # M1.2 managed Discord command boundary
 
+[M1.4](M1_AVRAE.md) extends this contract with one-time private association of an owned, staged PC through dm.
+
 Issue #3 / T03, G01, S01. The managed self-host process registers only the
 `avrae-ai` application-command root with two subcommands, `dm action:` and
 `setup` (optional instruction and attachment). The root has no standalone

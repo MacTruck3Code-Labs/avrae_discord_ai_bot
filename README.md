@@ -1,17 +1,18 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M1.4 [local character association and detached Avrae mechanics](docs/M1_AVRAE.md) covers one-time import through the headless dm callback.
 - M1.3 [managed Mongo persistence](docs/M1_PERSISTENCE.md) includes scoped grants, transactional checkpoints and delivery recovery.
 - M1.2 [managed command boundary](docs/M1_COMMANDS.md): authorization contracts and private command registration; no production campaign authority or Discord login.
 - M1.1 headless self-host validation: [isolated Docker guide](docs/M1_SELFHOST.md). No live Discord deployment.
 
-**M1.3 provides headless campaign persistence.** Operator enrollment, live Discord and AI gameplay remain gated. This is not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
+**M1.4 adds one-time local character association in headless mode.** Operator enrollment, live Discord and AI gameplay remain gated. This is not a functioning AI Dungeon Master. The goal is a self-hosted Discord DM with natural-language gameplay, autonomous NPCs and operator-managed adventures and sourcebooks. Upstream Avrae provides dice, character sheets, combat tracking and automation. See [original upstream README at the baseline](https://github.com/avrae/avrae/blob/ed67f41739733b07e75e592bf87f44bce19b6b2f/README.md), [upstream Docker notes](README-docker.md), [assessment](docs/REPOSITORY_ASSESSMENT.md), [agent instructions](AGENTS.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 | Capability | Status |
 | --- | --- |
-| Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Existing Avrae code; runtime not tested here |
+| Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Selected detached primitives tested with synthetic data |
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
 | /avrae-ai dm and /avrae-ai setup | Headless registration and permission contract; deny without current persisted authority |
-| Campaign persistence | Scoped synthetic PC state, checkpoint journal and outbox |
+| Campaign persistence | Scoped PC snapshots, checkpoint journal and outbox |
 | NPC autonomy, reaction orchestration and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
@@ -64,7 +65,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. Engine, integrations, content, ingestion, campaign and prompts remain planned.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. Engine, content, ingestion, campaign and prompts remain planned.
 
 ## Installation and configuration
 

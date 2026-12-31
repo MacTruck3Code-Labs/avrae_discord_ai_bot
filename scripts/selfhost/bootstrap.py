@@ -100,10 +100,12 @@ async def seed_fixture(bot, compendium):
 
 
 async def bind_store(bot):
+    from ai_dm.association import AssociationService
+    from ai_dm.commands import CommandService
     from ai_dm.database.store import Store
 
     store = await asyncio.wait_for(Store.open(bot.mdb), timeout=30)
-    bot.get_cog("ManagedCommands").service.authority = store.authority
+    bot.get_cog("ManagedCommands").service = CommandService(store.authority, AssociationService(store))
     return store
 
 
