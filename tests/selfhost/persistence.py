@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock
 from ai_dm.commands import (
     ALREADY_ASSOCIATED,
     ASSOCIATED,
+    BLOCKED,
     DENIAL,
     DM_PENDING,
     PREVIEWS,
     UNSUPPORTED,
+    VALIDATED,
     verify_managed_registration,
 )
 from ai_dm.intent import Inventory
@@ -131,6 +133,8 @@ async def before_restart(bot, store):
         await cog.service.setup(DELEGATE, old_operator)
     check.assertIsNone(await store.recorded(PEER, A, START))
     check.assertIsNone((await store.read(PEER, A)).pending)
+    with check.assertRaises(Denied):
+        await store.read_for_plan(PEER, A, 123)  # Cannot plan past another player's private pending phase.
     check.assertEqual(await store.outstanding(PEER, A), [])
     with check.assertRaises(Conflict):
         await store.transition(PEER, A, START, "sending")
@@ -240,7 +244,8 @@ async def association(bot, store, stage):
         scope = Scope(guild_id=actor.guild_id, channel_id=channel, campaign_id=f"local-{channel}")
         pc = local_pc(gold)
         if stage == "before":
-            campaign = Campaign(scope=scope, rules=RULES, operators=[{"user_id": HOST.user_id, "role": "host"}])
+            pin = RULES if channel == 30 else Rules(edition="2024", release_id="synthetic-v2")
+            campaign = Campaign(scope=scope, rules=pin, operators=[{"user_id": HOST.user_id, "role": "host"}])
             await store.provision(campaign, (pc,))
             await command(cog, Actor(actor.guild_id, channel, HOST.user_id), DENIAL, action)
             await command(cog, actor, DM_PENDING, action + " -i")
@@ -293,16 +298,15 @@ async def association(bot, store, stage):
     print("PASS T02/G01/O01:", stage, "private dm association, isolated PCs, no refresh or native writes")
 
 
+async def snapshot(bot):
+    return {name: await bot.mdb[name].find().sort("_id").to_list(None) for name in (*INDEXES, "characters", "combats")}
+
+
 async def interpretation(bot, stage):
     """Exercise the registered callback against real grants and populated records."""
     cog = bot.get_cog("ManagedCommands")
 
-    async def snapshot():
-        return {
-            name: await bot.mdb[name].find().sort("_id").to_list(None) for name in (*INDEXES, "characters", "combats")
-        }
-
-    before = await snapshot()
+    before = await snapshot(bot)
     action = "How many arrows do I have?"
     valid = '{"kind":"inspect_inventory","item":"arrows"}'
     provider = SimpleNamespace(complete=AsyncMock(return_value=valid))
@@ -324,10 +328,86 @@ async def interpretation(bot, stage):
         ):
             provider.complete.side_effect = [failure, failure]
             await command(cog, OTHER, UNSUPPORTED, action)
-            check.assertEqual(await snapshot(), before)
+            check.assertEqual(await snapshot(bot), before)
     finally:
         cog.service.provider = None
     print("PASS T07/T11:", stage, "scoped dm, provider failures and private replay left all records unchanged")
+
+
+async def validation(bot, store, stage):
+    from ai_dm.intent import Explore
+    from ai_dm.planning import Frame, Planner
+    from ai_dm.rules import Definition, Manifest, Source, Subject
+
+    cog = bot.get_cog("ManagedCommands")
+    frames = []
+    actors = []
+    for channel, dc in ((30, 11), (31, 16)):
+        actor = Actor(PLAYER.guild_id, channel, PLAYER.user_id)
+        actors.append(actor)
+        scope = Scope(guild_id=actor.guild_id, channel_id=channel, campaign_id=f"local-{channel}")
+        state = await store.read(actor, scope)
+        pin = RULES if channel == 30 else Rules(edition="2024", release_id="synthetic-v2")
+        check.assertEqual(state.rules, pin)
+        source = Source(rules=pin, source_id="fixture", origin="synthetic", locators=("row-1",))
+        definition = Definition(
+            rules=pin,
+            definition_id="search",
+            version=pin.release_id,
+            source_id="fixture",
+            locator="row-1",
+            layer="general",
+            target="bookshelf",
+            timing="action",
+            max_distance=5,
+            interrupts=(),
+            resolution=dict(kind="check", skill="perception", dc=dict(value=dc, origin="authored", record_id="scene")),
+        )
+        manifest = Manifest(scope=scope, rules=pin, sources=(source,), definitions=(definition,))
+        frames.append(
+            Frame(
+                manifest=manifest,
+                revision=state.revision,
+                character_id="same",
+                owner_id=actor.user_id,
+                subjects=(
+                    Subject(
+                        target="bookshelf",
+                        instance_id="shelf",
+                        eligible=True,
+                        visible=True,
+                        distance=3,
+                        discretionary_allowed=False,
+                    ),
+                ),
+                can_act=True,
+                turn="outside_combat",
+                action_available=True,
+                interrupts=(),
+            )
+        )
+
+    before = await snapshot(bot)
+    intent = Explore(kind="explore", target="bookshelf")
+    action = "Search the bookshelf"
+    provider = SimpleNamespace(complete=AsyncMock(return_value=intent.json()))
+    cog.service.provider = provider
+    try:
+        cog.service.planner = Planner(store, (frames[0],))
+        await command(cog, actors[1], BLOCKED, action, interaction_id=91)
+        cog.service.planner = Planner(store, tuple(frames))
+        for actor, dc in zip(actors, (11, 16)):
+            grant = await cog.service.dispatch(actor, "dm")
+            plan = await cog.service.planner.preview(actor, grant, intent, 91)
+            check.assertEqual((plan.scope.channel_id, plan.definition.resolution.dc.value), (actor.channel_id, dc))
+            await command(cog, actor, VALIDATED, action, interaction_id=91)
+            await command(cog, actor, DENIAL, action)  # Already journaled association interaction.
+        check.assertEqual(len({call.args[0] for call in provider.complete.await_args_list}), 1)
+        check.assertEqual(await snapshot(bot), before)
+    finally:
+        cog.service.planner = None
+        cog.service.provider = None
+    print("PASS T07/T10/S06:", stage, "same PC in two channels, distinct pins and DCs, read-only dm callback")
 
 
 async def verify(bot, stage):
@@ -345,6 +425,7 @@ async def verify(bot, stage):
     await verify_stage(bot, store)
     await association(bot, store, stage)
     await interpretation(bot, stage)
+    await validation(bot, store, stage)
 
 
 def run(stage):

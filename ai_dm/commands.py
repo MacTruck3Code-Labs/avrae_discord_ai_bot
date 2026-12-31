@@ -9,6 +9,7 @@ from ai_dm.database.models import Delivery
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret
 from ai_dm.permissions import Actor, Denied, DenyAll, authorize
+from ai_dm.planning import Block, Plan, Planner
 
 
 DENIAL = "This action is unavailable in your current campaign scope."
@@ -19,6 +20,9 @@ PREVIEWS = {
     Explore: "I understood an exploration request. No check was made.",
     EndTurn: "I understood an end-turn request. The turn has not changed.",
 }
+VALIDATED = "I checked the rules. No dice were rolled or state changed."
+BLOCKED = "I can't validate that action safely. No action was taken."
+GEOMETRY = "Where are you relative to the target?"
 QUESTIONS = {"item": "Which item do you mean?", "target": "What do you want to examine?"}
 ASSOCIATED = "Your local character is now associated with this campaign."
 ALREADY_ASSOCIATED = "Your character is already associated. No changes were made."
@@ -26,7 +30,8 @@ SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
 
 
 class CommandService:
-    def __init__(self, authority, associations=None, provider: Provider | None = None):
+    def __init__(self, authority, associations=None, provider: Provider | None = None, planner: Planner | None = None):
+        self.planner = planner
         self.provider = provider
         self.authority = authority
         self.associations = associations
@@ -50,6 +55,17 @@ class CommandService:
             raise Denied()
         if isinstance(result.intent, Clarify):
             return QUESTIONS[result.intent.missing]
+        if isinstance(result.intent, Explore) and self.planner is not None:
+            decision = await self.planner.preview(actor, grant, result.intent, interaction_id)
+            if await authorize(self.authority, actor, "dm") != grant:
+                raise Denied()
+            if isinstance(decision, Plan):
+                return VALIDATED
+            if decision is Block.TARGET:
+                return QUESTIONS["target"]
+            if decision is Block.GEOMETRY:
+                return GEOMETRY
+            return BLOCKED
         return PREVIEWS.get(type(result.intent), UNSUPPORTED)
 
     async def setup(self, actor, expected):
