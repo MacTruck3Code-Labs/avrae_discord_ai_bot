@@ -105,7 +105,9 @@ async def bind_store(bot):
     from ai_dm.database.store import Store
 
     store = await asyncio.wait_for(Store.open(bot.mdb), timeout=30)
-    bot.get_cog("ManagedCommands").service = CommandService(store.authority, AssociationService(store))
+    bot.get_cog("ManagedCommands").service = CommandService(
+        store.authority, AssociationService(store), inventory_count=store.inventory_count
+    )
     return store
 
 

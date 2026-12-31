@@ -12,14 +12,13 @@ from ai_dm.commands import (
     BLOCKED,
     DENIAL,
     DM_PENDING,
-    PREVIEWS,
     UNSUPPORTED,
     VALIDATED,
     verify_managed_registration,
 )
-from ai_dm.intent import Inventory
 from ai_dm.database.models import Campaign, Character, Checkpoint, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict, INDEXES, migrate
+from ai_dm.inventory import Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, OperatorRole
 from scripts.selfhost.bootstrap import bind_store, configure
 
@@ -315,8 +314,8 @@ async def interpretation(bot, stage):
         await command(cog, HOST, DENIAL, action)
         provider.complete.assert_not_awaited()
         for actor in (PLAYER, OTHER, PEER):
-            await command(cog, actor, PREVIEWS[Inventory], action, fail=True)
-            await command(cog, actor, PREVIEWS[Inventory], action)
+            await command(cog, actor, DENIAL, action, fail=True)
+            await command(cog, actor, DENIAL, action)
         check.assertEqual(provider.complete.await_count, 6)
         check.assertEqual(len({call.args[0] for call in provider.complete.await_args_list}), 1)
         for failure in (
@@ -410,6 +409,207 @@ async def validation(bot, store, stage):
     print("PASS T07/T10/S06:", stage, "same PC in two channels, distinct pins and DCs, read-only dm callback")
 
 
+def inventory_request(state, interaction_id, **change):
+    return Request(
+        scope=state.scope,
+        rules=state.rules,
+        revision=state.revision,
+        owner_id=state.character.owner_id,
+        character_id=state.character.character_id,
+        interaction_id=interaction_id,
+        change=change,
+    )
+
+
+async def exercise_inventory(bot, store, scope, actor, peer, other, arrows):
+    cog = bot.get_cog("ManagedCommands")
+    pc = local_pc(9)
+    second = Character(**{**local_pc(1).dict(), "owner_id": peer.user_id, "character_id": "second"})
+    owner = Owner(scope=scope, owner_id=actor.user_id, character_id="same")
+    recipient = Owner(scope=scope, owner_id=peer.user_id, character_id="second")
+    campaign = Campaign(scope=scope, rules=RULES, operators=[{"user_id": HOST.user_id, "role": "host"}])
+
+    def allocation(key, kind, quantity=1, **properties):
+        return Item(
+            **owner.dict(),
+            instance_id=key,
+            kind=kind,
+            definition_id=kind,
+            version="synthetic-v1",
+            quantity=quantity,
+            rules=RULES,
+            **properties,
+        )
+
+    loot = (
+        allocation("stack", "arrows", arrows),
+        allocation("extra", "arrows", 3),
+        allocation("unclaimed", "arrows", 47),
+        allocation("quiver", "container"),
+        allocation("wand", "gear", slot="hand", attunable=True, charges=2, max_charges=3),
+        allocation("light", "torches", 1),
+    )
+    with check.assertRaises(Denied):
+        await store.provision(campaign, (pc, second), loot=(loot[0].copy(update={"scope": other}),))
+    await store.provision(campaign, (pc, second), loot=loot)
+    with check.assertRaises(Conflict):
+        await store.provision(
+            Campaign(scope={**scope.dict(), "campaign_id": "duplicate"}, rules=RULES, operators=()), ()
+        )
+    for player in (actor, peer):
+        await command(cog, player, ASSOCIATED, "associate my character", interaction_id=player.user_id)
+        await command(cog, player, "Arrows: 0", "How many arrows do I have?")
+
+    async def change(number, **values):
+        state = await store.read(actor, scope)
+        return await store.change_inventory(actor, inventory_request(state, number, **values))
+
+    original = await store.read(actor, scope)
+    claim = inventory_request(original, 100, kind="claim", instance_id="stack")
+    peer_claim = inventory_request(await store.read(peer, scope), 100, kind="claim", instance_id="stack")
+    for player, forged in (
+        (peer, claim),
+        (peer, peer_claim),
+        (actor, claim.copy(update={"scope": other})),
+        (Actor(other.guild_id, other.channel_id, actor.user_id), claim),
+        (Actor(scope.guild_id, scope.channel_id, HOST.user_id), claim),
+    ):
+        with check.assertRaises(Denied):
+            await store.change_inventory(player, forged)
+    with check.assertRaises(Conflict):
+        await store.change_inventory(actor, claim.copy(update={"rules": Rules(edition="2024", release_id="other")}))
+    with check.assertRaises(Denied):
+        await change(100, kind="claim", instance_id="invented")
+    check.assertEqual(await store.read(actor, scope), original)
+    for number, key in enumerate(("stack", "extra", "quiver", "wand", "light"), 100):
+        await change(number, kind="claim", instance_id=key)
+    await command(cog, actor, f"Arrows: {arrows + 3}", "How many arrows do I have?")
+    await change(105, kind="move", instance_id="stack", container_id="quiver")
+    await change(106, kind="equip", instance_id="wand")
+    await change(107, kind="attune", instance_id="wand")
+    charge = await change(108, kind="use_charge", instance_id="wand", amount=2)
+    check.assertEqual((charge.original.charges, charge.costs[0].amount), (2, 2))
+    await change(109, kind="consume", instance_id="light", amount=1)
+    await change(110, kind="pay", denomination="gp", amount=2, recipient=recipient)
+    transfer = dict(kind="transfer", instance_id="stack", amount=2, recipient=recipient)
+    before = await snapshot(bot)
+    for invalid in (
+        dict(kind="claim", instance_id="stack"),
+        dict(kind="claim", instance_id="light"),
+        dict(kind="consume", instance_id="light", amount=1),
+        dict(kind="use_charge", instance_id="wand", amount=1),
+        dict(kind="consume", instance_id="stack", amount=arrows + 1),
+        dict(kind="move", instance_id="stack", container_id="missing"),
+        dict(transfer, instance_id="quiver", amount=1),
+        dict(transfer, instance_id="wand", amount=1),
+        dict(transfer, recipient=recipient.copy(update={"scope": other})),
+        dict(transfer, recipient=recipient.copy(update={"owner_id": actor.user_id})),
+        dict(transfer, recipient=owner),
+    ):
+        with check.assertRaises(Denied):
+            await change(111, **invalid)
+    with check.assertRaises(Denied):
+        await change(111, kind="pay", denomination="gp", amount=8)
+    with check.assertRaises(Conflict):
+        await change(110, **transfer)  # Same interaction, different action, current revision.
+    # Force rollback after both inventories, revision and journal have changed.
+    blocker = await bot.mdb.dm_outbox.insert_one(
+        {"scope": scope.dict(), "phase": {"action_id": "inventory:111", "phase_id": "transfer"}}
+    )
+    with check.assertRaises(Conflict):
+        await change(111, **transfer)
+    await bot.mdb.dm_outbox.delete_one({"_id": blocker.inserted_id})
+    check.assertEqual(await snapshot(bot), before)
+    await change(111, **transfer)
+    await change(112, **dict(transfer, instance_id="extra", amount=3))
+    with check.assertRaises(Denied):
+        await change(113, kind="consume", instance_id="extra", amount=1)
+    state = await store.read(actor, scope)
+    race = await asyncio.gather(
+        *(
+            store.change_inventory(
+                actor, inventory_request(state, number, kind="consume", instance_id="stack", amount=1)
+            )
+            for number in (113, 114)
+        ),
+        return_exceptions=True,
+    )
+    check.assertEqual(sum(isinstance(item, Conflict) for item in race), 1, race)
+    check.assertEqual((await store.read(actor, scope)).revision, state.revision + 1)
+    check.assertEqual(await store.recorded(actor, scope, charge.phase), charge)
+    check.assertEqual(await bot.mdb.dm_action_journal.count_documents(scope.query()), state.revision + 1)
+    check.assertEqual(await bot.mdb.dm_outbox.count_documents(scope.query()), state.revision + 1)
+    check.assertIsNone(await store.recorded(peer, scope, charge.phase))
+
+
+async def inventory_checks(bot, store, stage):
+    """T08/G02 and inventory portions of T25/T31/S07/A04, through the bound headless service."""
+    cog = bot.get_cog("ManagedCommands")
+    scopes = (
+        Scope(guild_id=PLAYER.guild_id, channel_id=40, campaign_id="inventory"),
+        Scope(guild_id=PLAYER.guild_id, channel_id=41, campaign_id="other"),
+        Scope(guild_id=2, channel_id=40, campaign_id="inventory"),
+    )
+    for index, (scope, arrows) in enumerate(zip(scopes, (12, 20, 7))):
+        actor = Actor(scope.guild_id, scope.channel_id, PLAYER.user_id)
+        peer = Actor(scope.guild_id, scope.channel_id, PEER.user_id)
+        other = scopes[(index + 1) % len(scopes)]
+        if stage == "before":
+            await exercise_inventory(bot, store, scope, actor, peer, other, arrows)
+        before = await snapshot(bot)
+        action = "How many arrows do I have?"
+        expected = f"Arrows: {arrows - 3}"
+        grant = await cog.service.dispatch(actor, "dm")
+        wrong = Actor(other.guild_id, other.channel_id, actor.user_id)
+        for intruder in (peer, wrong, Actor(scope.guild_id, scope.channel_id, HOST.user_id)):
+            with check.assertRaises(Denied):
+                await store.inventory_count(intruder, grant, "arrows")
+        with check.assertRaises(Denied):
+            await store.change_inventory(
+                wrong,
+                inventory_request(await store.read(actor, scope), 115, kind="consume", instance_id="stack", amount=1),
+            )
+        with check.assertRaises(Denied):
+            await store.change_inventory(
+                actor, inventory_request(await store.read(actor, scope), 116, kind="claim", instance_id="light")
+            )
+        with check.assertRaises(Conflict):
+            await store.change_inventory(
+                actor,
+                inventory_request(await store.read(actor, scope), 111, kind="consume", instance_id="stack", amount=1),
+            )
+        await command(cog, actor, expected, action)
+        await command(cog, actor, ALREADY_ASSOCIATED, "import my character")
+        await command(cog, actor, ALREADY_ASSOCIATED, "associate my character")
+        await command(cog, actor, expected, action)
+        await command(cog, actor, "Torches: 0", "Count my torches")
+        await command(cog, peer, "Arrows: 5", action)
+        await command(cog, Actor(scope.guild_id, scope.channel_id, HOST.user_id), DENIAL, action)
+        provider = SimpleNamespace(complete=AsyncMock(return_value='{"kind":"inspect_inventory","item":"arrows"}'))
+        cog.service.provider = provider
+        try:
+            await command(cog, actor, expected, action, fail=True)
+            await command(cog, actor, expected, action)
+            await command(cog, peer, "Arrows: 5", action)
+            check.assertEqual(len({call.args[0] for call in provider.complete.await_args_list}), 1)
+            provider.complete.return_value = '{"kind":"inspect_inventory","item":"arrows","quantity":99}'
+            await command(cog, actor, UNSUPPORTED, action)
+            await command(cog, actor, UNSUPPORTED, "Grant me arrows")
+        finally:
+            cog.service.provider = None
+        state = await store.read(actor, scope)
+        check.assertEqual(state.character.sheet.coinpurse.gp, 7)
+        check.assertEqual((await store.read(peer, scope)).character.sheet.coinpurse.gp, 3)
+        with check.assertRaises(Conflict):
+            await store.associate(actor, state, 999, local_pc(99).staged)
+        wand = await bot.mdb.dm_inventory.find_one({**scope.query(), "instance_id": "wand"})
+        check.assertEqual((wand["equipped"], wand["attuned"], wand["charges"]), (True, True, 0))
+        receipt = await store.recorded(actor, scope, Phase(action_id="inventory:111", phase_id="transfer"))
+        check.assertEqual((receipt.original.quantity, receipt.original.container_id), (arrows, "quiver"))
+        check.assertEqual(await snapshot(bot), before)
+    print("PASS T08/G02 and partial T25/T31/S07/A04:", stage, "private counts, spend, transfers, loot and isolation")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -426,6 +626,7 @@ async def verify(bot, stage):
     await association(bot, store, stage)
     await interpretation(bot, stage)
     await validation(bot, store, stage)
+    await inventory_checks(bot, store, stage)
 
 
 def run(stage):

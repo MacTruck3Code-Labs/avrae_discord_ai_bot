@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.3 [character inventory](docs/M2_INVENTORY.md) answers private arrow and torch counts and tests transactional item changes in the headless harness.
 - M2.2 [deterministic rules previews](docs/M2_RULES.md) check synthetic actions without rolling or writing state.
 - M2.1 [typed action interpretation](docs/M2_INTENT.md) supports private previews with an injected mock provider. No endpoint is enabled.
 - M1.4 [local character association and detached Avrae mechanics](docs/M1_AVRAE.md) covers one-time import through the headless dm callback.
@@ -67,7 +68,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules and read-only planning. Content ingestion and world simulation remain planned.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules, read-only planning and campaign inventory. Content ingestion and world simulation remain planned.
 
 ## Installation and configuration
 

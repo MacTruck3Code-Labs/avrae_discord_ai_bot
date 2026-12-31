@@ -1,5 +1,7 @@
 # M2.2 · Deterministic action previews (#7)
 
+[M2.3](M2_INVENTORY.md) now resolves private inventory counts in the bound headless service. The original preview behavior below still applies without a count service.
+
 An authorized player can try `/avrae-ai dm action:Search the bookshelf` in the
 [synthetic harness](../tests/selfhost/persistence.py). Inject a mock provider and
 `Planner(store, frames)` into [CommandService](../ai_dm/commands.py). A private

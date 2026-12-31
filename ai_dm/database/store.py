@@ -5,6 +5,7 @@ from typing import Literal
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
+from ai_dm.database import inventory
 from ai_dm.database.models import (
     Campaign,
     CampaignState,
@@ -18,7 +19,8 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.permissions import Actor, Denied, Grant
+from ai_dm.inventory import InventoryEntry, Item, Owner, Request
+from ai_dm.permissions import Actor, Denied, Grant, authorize
 
 
 def _route(actor: Actor) -> dict:
@@ -78,7 +80,9 @@ class Store:
         await migrate(db)
         return cls(db)
 
-    async def provision(self, campaign: Campaign, characters: tuple[Character, ...]) -> None:
+    async def provision(
+        self, campaign: Campaign, characters: tuple[Character, ...], *, loot: tuple[Item, ...] = ()
+    ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
         initial = CampaignState(**campaign.dict(), revision=0)
         records = []
@@ -91,6 +95,20 @@ class Store:
             await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
             for record in records:
                 await self._db.dm_character_state.insert_one(record, session=session)
+
+            for allocation in loot:
+                item = Item.parse_obj(allocation.dict())
+                if (
+                    item.scope != initial.scope
+                    or item.rules != initial.rules
+                    or not item.offered
+                    or item.instance_id.startswith("split:")
+                    or not any(
+                        pc.character_id == item.character_id and pc.owner_id == item.owner_id for pc in characters
+                    )
+                ):
+                    raise Denied()
+                await self._db.dm_inventory.insert_one(item.dict(), session=session)
 
     async def _player(self, actor: Actor, scope: Scope, session) -> tuple[CampaignState, Character]:
         campaign, pc = await _binding(self._db, actor, session)
@@ -131,6 +149,32 @@ class Store:
                 scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
 
+    async def inventory_count(self, actor: Actor, expected: Grant, item: Literal["arrows", "torches"]) -> int:
+        grant = await authorize(self.authority, actor, "dm")
+        if grant != expected or item not in ("arrows", "torches"):
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if not pc.sheet or pc.character_id != grant.character_id or campaign.revision != grant.revision:
+                raise Denied()
+            owner = Owner(scope=scope, character_id=pc.character_id, owner_id=actor.user_id)
+            pack = await inventory.owned(self._db, owner, campaign, session)
+            return sum(instance.quantity for instance in pack.values() if instance.kind == item)
+
+    async def change_inventory(self, actor: Actor, request: Request) -> InventoryEntry:
+        """Internal validated decisions only. Never accept a replacement inventory or a proposed balance."""
+        request = Request.parse_obj(request.dict())
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, request.scope, session)
+            if not pc.sheet or request.character_id != pc.character_id or request.owner_id != pc.owner_id:
+                raise Denied()
+            if campaign.pending or campaign.rules != request.rules or campaign.revision != request.revision:
+                raise Conflict()
+            entry = await inventory.apply(self._db, request, campaign, pc, session)
+            await self._record(entry, session)
+        return entry
+
     async def commit(self, actor: Actor, prepared: Checkpoint) -> Entry:
         return await self._commit(actor, prepared)
 
@@ -154,13 +198,6 @@ class Store:
         result = Checkpoint.parse_obj(prepared.dict())
         _route(actor)
         entry = Entry(**result.dict(), actor_id=actor.user_id, committed_revision=result.revision + 1)
-        delivery = Delivery(
-            scope=result.scope,
-            actor_id=actor.user_id,
-            character_id=result.character_id,
-            phase=result.phase,
-            status="queued",
-        )
         async with transaction(self._db) as session:
             campaign, pc = await self._player(actor, result.scope, session)
             if result.character_id != pc.character_id:
@@ -194,13 +231,6 @@ class Store:
                     session=session,
                 ):
                     raise Conflict()
-            changed = await self._db.dm_campaigns.update_one(
-                {**result.scope.query(), "revision": result.revision, "rules": result.rules.dict()},
-                {"$inc": {"revision": 1}, "$set": {"pending": result.phase.dict() if result.waiting else None}},
-                session=session,
-            )
-            if changed.matched_count != 1:
-                raise Conflict()
             updated = await self._db.dm_character_state.update_one(
                 {**result.scope.query(), "owner_id": actor.user_id, "character_id": pc.character_id},
                 changes,
@@ -208,9 +238,27 @@ class Store:
             )
             if updated.matched_count != 1:
                 raise Conflict()
-            await self._db.dm_action_journal.insert_one(entry.dict(), session=session)
-            await self._db.dm_outbox.insert_one(delivery.dict(), session=session)
+            await self._record(entry, session)
         return entry
+
+    async def _record(self, entry: Entry, session) -> None:
+        """All campaign changes share one revision, journal and outbox transaction."""
+        delivery = Delivery(
+            scope=entry.scope,
+            actor_id=entry.actor_id,
+            character_id=entry.character_id,
+            phase=entry.phase,
+            status="queued",
+        )
+        changed = await self._db.dm_campaigns.update_one(
+            {**entry.scope.query(), "revision": entry.revision, "rules": entry.rules.dict()},
+            {"$inc": {"revision": 1}, "$set": {"pending": entry.phase.dict() if entry.waiting else None}},
+            session=session,
+        )
+        if changed.matched_count != 1:
+            raise Conflict()
+        await self._db.dm_action_journal.insert_one(entry.dict(), session=session)
+        await self._db.dm_outbox.insert_one(delivery.dict(), session=session)
 
     async def recorded(self, actor: Actor, scope: Scope, phase: Phase) -> Entry | None:
         """Use after restart or uncertain commit. No recalculation or implicit delivery."""
@@ -226,6 +274,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "change" in doc:
+                return InventoryEntry.parse_obj(doc)
             return Entry.parse_obj(doc) if doc else None
 
     async def outstanding(self, actor: Actor, scope: Scope) -> list[Delivery]:
