@@ -1,5 +1,6 @@
 # M2.2 · Deterministic action previews (#7)
 
+[M2.5](M2_COMBAT.md) executes pinned attacks and spells in dedicated synthetic encounters.
 [M2.4](M2_EXPLORATION.md) resolves scoped exploration in the bound headless service.
 [M2.3](M2_INVENTORY.md) now resolves private inventory counts in the bound headless service. The original preview behavior below still applies without a count service.
 
