@@ -636,6 +636,216 @@ async def inventory_checks(bot, store, stage):
     print("PASS T08/G02 and partial T25/T31/S07/A04:", stage, "private counts, spend, transfers, loot and isolation")
 
 
+def exploration_scene(scope, dc, text, automatic=False):
+    """One original scene with shared identifiers, deliberately different private facts."""
+    from ai_dm.exploration import Scene
+
+    pin = RULES.dict()
+    common = dict(
+        rules=pin, version="v1", source_id="synthetic", locator="study", timing="action", max_distance=5, interrupts=()
+    )
+    check_rule = dict(kind="check", skill="investigation", dc=dict(value=dc, origin="authored", record_id="desk"))
+    save = dict(kind="save", ability="dex", dc=dict(value=10, origin="approved", record_id="approval"))
+    definitions = (
+        dict(
+            common,
+            definition_id="search",
+            layer="specific",
+            target="bookshelf",
+            instance_id="shelf",
+            resolution=dict(kind="automatic") if automatic else check_rule,
+        ),
+        dict(
+            common,
+            definition_id="trap",
+            layer="discretionary",
+            target="door",
+            instance_id="door",
+            ruling_id="ruling",
+            resolution=dict(kind="impossible") if automatic else save,
+        ),
+    )
+    source = dict(rules=pin, source_id="synthetic", origin="synthetic", locators=("study",))
+    subject = dict(distance=2, visible=True, discretionary_allowed=True, eligible=True)
+    clue = dict(visibility="owner", instance_id="shelf", definition_id="search")
+    return Scene(
+        scene_id="study",
+        facts=dict(
+            manifest=dict(scope=scope, rules=pin, sources=(source,), definitions=definitions),
+            owner_id=PLAYER.user_id,
+            character_id="same",
+            can_act=True,
+            turn="outside_combat",
+            action_available=True,
+            interrupts=(),
+            subjects=(
+                dict(subject, target="bookshelf", instance_id="shelf"),
+                dict(subject, target="door", instance_id="door"),
+            ),
+        ),
+        effects=(
+            dict(effect_id="focus", applies_to="investigation", bonus=2, advantage=True, disadvantage=False),
+            dict(effect_id="mist", applies_to="dex", bonus=1, advantage=False, disadvantage=True),
+        ),
+        clues=(
+            dict(clue, clue_id="mark", text=text),
+            dict(clue, clue_id="future", text="The warden returns.", visibility="dm"),
+            dict(clue_id="lock", visibility="owner", instance_id="door", definition_id="trap", text="A wire glints."),
+        ),
+        discovered=(),
+    )
+
+
+async def exploration_checks(bot, store, stage):
+    from unittest.mock import patch
+
+    from ai_dm.intent import Explore
+
+    cog = bot.get_cog("ManagedCommands")
+    search = "I carefully search the bookshelf."
+    phase = Phase(action_id="explore:201", phase_id="resolve")
+    save_phase = Phase(action_id="explore:202", phase_id="resolve")
+    for channel, dc, text in ((50, 14, "A blue seal."), (51, 15, "A red seal."), (52, 14, "A green seal.")):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"study-{channel}")
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        peer = Actor(scope.guild_id, channel, PEER.user_id)
+        other = Actor(scope.guild_id, 51 if channel == 50 else 50, PLAYER.user_id)
+        key = {"facts.manifest.scope": scope.dict()}
+        automatic = channel == 52
+        if stage == "before":
+            pc = local_pc(4)
+            pc = pc.copy(
+                update={"staged": pc.staged.copy(update={"proficiencies": ("dexteritySave", "investigation")})}
+            )
+            friend = local_pc(1).copy(update={"owner_id": peer.user_id, "character_id": "friend"})
+            scene = exploration_scene(scope, dc, text, automatic)
+            campaign = Campaign(scope=scope, rules=RULES, operators=())
+            with check.assertRaises(Denied):
+                await store.provision(campaign, (pc, friend), scenes=(scene.copy(update={"discovered": ("mark",)}),))
+            await store.provision(campaign, (pc, friend), scenes=(scene,))
+            await command(cog, actor, DENIAL, search, 201)
+            await command(cog, actor, ASSOCIATED, "associate my character", 199)
+            await command(cog, peer, ASSOCIATED, "associate my character", 200)
+            grant = await cog.service.dispatch(actor, "dm")
+            query = Explore(kind="explore", target="bookshelf")
+            with check.assertRaises(Denied):
+                await store.explore(other, grant, query, 201)
+            before = await snapshot(bot)
+            with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                await command(
+                    cog, peer, "I need the scene and applicable rule confirmed before resolving that.", search, 201
+                )
+                await command(cog, actor, "What do you want to examine?", "Search the bookshelf or door", 201)
+                await command(cog, actor, DENIAL, search, 199)
+                dice.assert_not_called()
+            check.assertEqual(await snapshot(bot), before)
+            # Corrupt geometry, interrupt and binding inputs must never reach dice.
+            for field, value, answer in (
+                ("facts.subjects.0.distance", None, "Where are you relative to the target?"),
+                ("facts.interrupts", ["roll"], BLOCKED),
+                ("effects.0.bonus", "2d20", DENIAL),
+                ("facts.can_act", False, BLOCKED),
+            ):
+                await bot.mdb.dm_scenes.update_one(key, {"$set": {field: value}})
+                with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                    await command(cog, actor, answer, search, 201)
+                    dice.assert_not_called()
+                await bot.mdb.dm_scenes.replace_one(key, scene.dict())
+            check.assertEqual(await snapshot(bot), before)
+            await bot.mdb.dm_character_state.update_one(
+                {**scope.query(), "owner_id": actor.user_id}, {"$set": {"sheet.proficiencies": ["unknown"]}}
+            )
+            with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                await command(cog, actor, DENIAL, search, 201)
+                dice.assert_not_called()
+            await bot.mdb.dm_character_state.update_one(
+                {**scope.query(), "owner_id": actor.user_id}, {"$set": {"sheet.proficiencies": pc.staged.proficiencies}}
+            )
+            check.assertEqual(await snapshot(bot), before)
+
+            if automatic:
+                # The injected interpretation path uses exactly the same actor, facts and resolution.
+                provider = SimpleNamespace(complete=AsyncMock(return_value=query.json()))
+                cog.service.provider = provider
+                with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                    await command(cog, actor, f"No check needed. {text}", search, 201)
+                    cog.service.provider = None
+                    check.assertNotIn(text, repr(provider.complete.await_args_list))
+                    await command(cog, actor, "That is impossible here.", "Inspect the door", 202)
+                    dice.assert_not_called()
+            else:
+                # Force a failure after drawing and staging discoveries. Even the provisional row must roll back.
+                with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError), patch(
+                    "d20.expression.random.randrange", side_effect=[2, 9]
+                ) as dice:
+                    await command(cog, actor, DENIAL, search, 201)
+                    check.assertEqual(dice.call_count, 2)
+                check.assertEqual(await snapshot(bot), before)
+                with patch("d20.expression.random.randrange", side_effect=[2, 9]) as dice:
+                    pair = [synthetic_interaction(cog, actor, 201, action=search) for _ in range(2)]
+                    await asyncio.gather(*(bot.get_slash_command("avrae-dm").invoke(i) for i in pair))
+                    check.assertEqual(dice.call_count, 2)
+                    for i in pair:
+                        i.channel.send.assert_not_awaited()
+                        i.followup.send.assert_awaited_once()
+                        check.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+                    expected = f"Investigation 14. Success. {text}" if channel == 50 else "Investigation 14. Failure."
+                    check.assertCountEqual([i.followup.send.await_args.args[0] for i in pair], [expected, DENIAL])
+                with check.assertRaises(Denied):
+                    await store.explore(actor, grant, query, 203)
+                with patch("d20.expression.random.randrange", side_effect=[16, 4]) as dice:
+                    if channel == 50:
+                        await command(
+                            cog, actor, "DEX save 10. Success. A wire glints.", "Inspect the door", 202, fail=True
+                        )
+                    else:
+                        # Simulate interruption between commit and the delivery claim.
+                        with patch.object(store, "transition", side_effect=TimeoutError):
+                            await command(cog, actor, DENIAL, "Inspect the door", 202)
+                    check.assertEqual(dice.call_count, 2)
+
+        if stage == "after" and channel == 51:
+            with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                await command(cog, actor, DENIAL, search, 202)
+                await command(cog, actor, "DEX save 10. Success. A wire glints.", "Inspect the door", 202)
+                dice.assert_not_called()
+        before = await snapshot(bot)
+        with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+            await command(cog, actor, DENIAL, search, 201)
+            if channel != 51:
+                await command(cog, actor, "You already discovered this.", search, 203)
+            if channel != 51 or stage == "after":
+                await command(cog, actor, DENIAL, "Inspect the door", 202)
+            dice.assert_not_called()
+        check.assertEqual(await snapshot(bot), before)
+        check.assertEqual((await store.read(actor, scope)).revision, 4)
+        check.assertIsNone(await store.recorded(peer, scope, phase))
+        with check.assertRaises(Denied):
+            await store.recorded(other, scope, phase)
+        entry = await store.recorded(actor, scope, phase)
+        save = await store.recorded(actor, scope, save_phase)
+        check.assertEqual(entry.discoveries, () if channel == 51 else ("mark",))
+        check.assertEqual(save.discoveries, () if automatic else ("lock",))
+        row = await bot.mdb.dm_scenes.find_one(key)
+        check.assertEqual(row["discovered"], list(entry.discoveries + save.discoveries))
+        if not automatic:
+            check.assertEqual(
+                (entry.definition.resolution.dc.value, entry.modifier, entry.faces, entry.rolls[0].total),
+                (dc, 2, (3, 10), 14),
+            )
+            check.assertEqual(
+                (save.definition.resolution.dc.origin, save.modifier, save.faces, save.rolls[0].total),
+                ("approved", 4, (17, 5), 10),
+            )
+        else:
+            check.assertEqual(entry.rolls + save.rolls + entry.faces + save.faces, ())
+        statuses = [d.status for d in await store.outstanding(actor, scope)]
+        check.assertEqual(
+            statuses, ["uncertain"] if channel == 50 else ["queued"] if channel == 51 and stage == "before" else []
+        )
+    print("PASS T10/G04 and scoped T28/T29:", stage, "earned discoveries, private checks/saves, rollback and replay")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -653,6 +863,7 @@ async def verify(bot, stage):
     await interpretation(bot, stage)
     await validation(bot, store, stage)
     await inventory_checks(bot, store, stage)
+    await exploration_checks(bot, store, stage)
 
 
 def run(stage):

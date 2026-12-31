@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.4 [headless exploration](docs/M2_EXPLORATION.md) resolves synthetic bookshelf checks, saving throws and private discoveries.
 - M2.3a [standalone managed commands](docs/M1_COMMANDS.md) replace the M1 command hierarchy in headless mode.
 - M2.3 [character inventory](docs/M2_INVENTORY.md) answers private arrow and torch counts and tests transactional item changes in the headless harness.
 - M2.2 [deterministic rules previews](docs/M2_RULES.md) check synthetic actions without rolling or writing state.
@@ -118,7 +119,7 @@ Authorized players need no administrator privileges. Setup checks current operat
 
 Players use `/avrae-dm action:<natural-language text>` for all gameplay. In headless tests, `/avrae-dm action:associate my character` associates a staged character. `/avrae-dm action:How many arrows do I have?` returns a private count without rolling. Player-initiated refresh (#42) will use the same command.
 
-Planned gameplay includes validating slots, preparation, range, area, action budget and interrupts before resolving “I cast fireball at the goblin.” Searching a bookshelf will use scene data and roll only when required. Reactions will pause play with a public waiting notice and private choices through `/avrae-dm` or authorized components. NPCs will act independently.
+Planned gameplay includes validating slots, preparation, range, area, action budget and interrupts before resolving “I cast fireball at the goblin.” In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. Reactions will pause play with a public waiting notice and private choices through `/avrae-dm` or authorized components. NPCs will act independently.
 
 Operators can exercise the private status menu through `/avrae-setup` in headless tests. Future setup work includes campaign creation, edition selection, authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
 
