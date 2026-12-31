@@ -159,7 +159,8 @@ def native(mongod, redis_server):
                 stage = ("before", "after")[index]
                 test = config + f"from tests.selfhost.persistence import run; run({stage!r})"
                 probe = start([sys.executable, "-c", test], stage, env)
-                if probe.wait(timeout=60) != 0:
+                # Each probe runs the full managed suite, including the T36 import and contention cases.
+                if probe.wait(timeout=180) != 0:
                     raise RuntimeError("Managed persistence checks failed")
                 for line in (temp / (stage + ".log")).read_text().splitlines():
                     if line.startswith("PASS "):

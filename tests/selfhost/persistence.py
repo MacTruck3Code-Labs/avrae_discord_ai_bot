@@ -1341,6 +1341,378 @@ async def narration_checks(bot, store, stage):
     print("PASS T11/G01/G02 and scoped T31/T33/O02:", stage, "independent private and observable party recovery")
 
 
+def beyond_pc():
+    from ai_dm.database.models import Beyond, LocalSheet
+
+    pc = local_pc(7)
+    source = Beyond(
+        upstream="beyond-123",
+        version=1,
+        rules=RULES,
+        classes={"Wizard": 4},
+        dc=10,
+        sab=2,
+        spell_mod=0,
+        spells=(),
+        attacks=(),
+        actions=(),
+        features=("Warding",),
+        counter_ids={"Spark": "1-2"},
+        playable=(),
+    )
+    sheet = LocalSheet(
+        **{**pc.staged.dict(), "beyond": source, "temp_hp": 3, "max_slots": {"1": 4, "2": 3}, "slots": {"1": 1, "2": 0}}
+    )
+    return pc.copy(update={"staged": sheet})
+
+
+async def beyond_export():
+    """Run the actual v19 importer, substituting synthetic data at its network boundary."""
+    from unittest.mock import patch
+    from ai_dm.integrations.avrae import ParsedArguments
+    from cogs5e.sheets.beyond import BeyondSheetParser, SKILL_MAP, compendium
+    from utils.constants import SKILL_MAP as abilities
+
+    mods = dict(str=1, dex=3, con=0, int=2, wis=-1, cha=-1)
+    scores = dict(str=12, dex=16, con=11, int=14, wis=8, cha=9)
+    parser = BeyondSheetParser("123")
+    parser.character_data = dict(
+        name="Cinder",
+        description="Private test description",
+        image="",
+        proficiencyBonus=3,
+        stats={
+            k: dict(
+                score=scores[k],
+                modifier=v,
+                modifierProficiency=1,
+                save=v,
+                saveProficiency=False,
+                saveAdv=[],
+                saveDis=[],
+            )
+            for k, v in mods.items()
+        },
+        classes=[dict(name="Wizard", level=5)],
+        skills={
+            i: dict(
+                prof=3 if k == "investigation" else 1,
+                adv=[],
+                dis=[],
+                bonus=0,
+                modifier=mods[abilities[k][:3]] + 3 * (k == "investigation"),
+            )
+            for i, k in SKILL_MAP.items()
+        },
+        initiative=dict(modifier=3, adv=False),
+        attacks=[
+            dict(
+                name="Spark Lance",
+                id="21",
+                typeId="31",
+                desc="Private detail",
+                saveDc=None,
+                saveStat=None,
+                toHit=6,
+                damage="1d8",
+            )
+        ],
+        actions=[
+            dict(
+                name="Focus",
+                id="22",
+                typeId="32",
+                isCustomized=False,
+                isMartialArts=False,
+                componentTypeId="33",
+                componentId="23",
+                activationType=1,
+                snippet="Private detail",
+            )
+        ],
+        features=[],
+        resistances={},
+        ac=14,
+        hp=dict(max=23, current=23, temp=15),
+        consumables=[
+            dict(
+                name="Spark", id=1, typeId=2, reset=2, max=3, value=3, desc=None, sourceFeatureType=1, sourceFeatureId=1
+            )
+        ],
+        spellbook=dict(
+            slots=[dict(level=i, available=n, remaining=n) for i, n in enumerate((4, 3, 2), 1)],
+            spells=[dict(id=90001, name="Fireball", sab=5, dc=13, mod=2, prepared=True)],
+            pactSlots=[],
+        ),
+        race=None,
+        background=None,
+        currencies=dict(pp=0, gp=999, ep=0, sp=0, cp=0),
+    )
+    spell = SimpleNamespace(name="Fireball", level=3, source="synthetic")
+    with patch.object(parser, "_get_character", new=AsyncMock()), patch.object(
+        compendium, "lookup_entity", side_effect=lambda kind, key: spell if key == 90001 else None
+    ), patch.object(compendium, "lookup_actions_for_entity", return_value=[]):
+        char = await parser.load_character(
+            SimpleNamespace(author=SimpleNamespace(id=PLAYER.user_id)), ParsedArguments.empty_args()
+        )
+    char.options.version = RULES.edition
+    return char.to_dict()
+
+
+def beyond_input(scope, data, **updates):
+    from hashlib import sha256
+    import json
+    from io import BytesIO
+
+    raw = json.dumps(data).encode()
+    approval = dict(
+        scope=scope.dict(),
+        owner_id=PLAYER.user_id,
+        character_id="same",
+        rules=RULES.dict(),
+        upstream="beyond-123",
+        previous_version=1,
+        version=2,
+        sha256=sha256(raw).hexdigest(),
+        rights_ref="owner-approved",
+        progression_rule="synthetic-level-five",
+        hp_gain=5,
+        slot_gains={"3": 2},
+        counter_gains={"Spark": 1},
+        features=["Warding", "Focus"],
+        playable=["fireball", "spark_lance"],
+    )
+    return BytesIO(json.dumps({**approval, **updates}).encode() + b"\n" + raw)
+
+
+async def refresh_checks(bot, store, restart):
+    """T36. Real registered slash callback, ephemeral components and the CLI byte stream."""
+    from unittest.mock import patch
+    from ai_dm.integrations.avrae import Detached
+    from ai_dm.stage_refresh import stage
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    player = Actor(PLAYER.guild_id, 95, PLAYER.user_id)
+    other = Actor(PLAYER.guild_id, 96, PLAYER.user_id)
+    peer = Actor(PLAYER.guild_id, 95, PEER.user_id)
+    scope = Scope(guild_id=player.guild_id, channel_id=95, campaign_id="refresh")
+    second = Scope(guild_id=player.guild_id, channel_id=96, campaign_id="sibling")
+    owner = Owner(scope=scope, character_id="same", owner_id=player.user_id)
+    request = "Refresh my character"
+    phase = Phase(action_id="refresh:520", phase_id="confirm")
+    combat_key = {"facts.manifest.scope": scope.dict()}
+
+    async def preview(number, actor=player):
+        interaction = synthetic_interaction(cog, actor, number, action=request)
+        await bot.get_slash_command("avrae-dm").invoke(interaction)
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        interaction.channel.send.assert_not_awaited()
+        call = interaction.followup.send.call_args
+        check.assertTrue(call.kwargs["ephemeral"])
+        check.assertIn("view", call.kwargs, call.args)
+        return call.args[0], call.kwargs["view"]
+
+    async def click(view, number, actor=player, index=0, forge=False, fail=False):
+        button = view.children[index]
+        interaction = synthetic_interaction(cog, actor, number, fail)
+        interaction.data.custom_id = "forged" if forge else button.custom_id
+        interaction.response.is_done = lambda: interaction.response.defer.await_count > 0
+        interaction.response.send_message = AsyncMock()
+        await view._scheduled_task(button, interaction)
+        interaction.channel.send.assert_not_awaited()
+        if interaction.response.defer.await_count:
+            interaction.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
+            sent = interaction.followup.send
+        else:
+            sent = interaction.response.send_message
+        sent.assert_awaited_once()
+        check.assertTrue(sent.call_args.kwargs["ephemeral"])
+        return sent.call_args.args[0]
+
+    async def spend(number, kind, key, amount=1):
+        state = await store.read(player, scope)
+        args = dict(kind=kind, instance_id=key)
+        if kind != "claim":
+            args["amount"] = amount
+        await store.change_inventory(player, inventory_request(state, number, **args))
+
+    cast = "I cast Fireball at the goblin."
+    if restart == "before":
+        pc = beyond_pc()
+        host = dict(user_id=HOST.user_id, role="host")
+        campaign = Campaign(scope=scope, rules=RULES, operators=(host,), level_cap=5)
+        encounter = combat_encounter(scope)
+        encounter = encounter.copy(
+            update={"known_attacks": (), "facts": encounter.facts.copy(update={"prepared": ()}), "public_result": False}
+        )
+        loot = tuple(
+            Item(
+                **owner.dict(),
+                instance_id=k,
+                definition_id=k,
+                version="v1",
+                rules=RULES,
+                kind=kind,
+                quantity=q,
+                max_charges=n,
+                charges=n,
+            )
+            for k, kind, q, n in (("stack", "arrows", 10, 0), ("wand", "gear", 1, 4), ("tonic", "consumable", 1, 0))
+        )
+        distant = encounter.targets[-1].copy(update={"effects": ("ward",)})
+        encounter = encounter.copy(update={"targets": (*encounter.targets[:-1], distant)})
+        await store.provision(campaign, (pc,), loot=loot, encounter=encounter)
+        await store.provision(campaign.copy(update={"scope": second}), (pc,))
+        for actor in (player, other):
+            await command(cog, actor, ASSOCIATED, "associate my character", 501)
+        await command(cog, player, BLOCKED, cast, 502)
+        for i, key in enumerate(("stack", "wand", "tonic"), 503):
+            await spend(i, "claim", key)
+        await spend(506, "consume", "tonic")
+        await spend(507, "use_charge", "wand", 2)
+        export = await beyond_export()
+        original = await store.read(player, scope)
+        with check.assertRaises(Denied):
+            await stage(store, player.user_id, beyond_input(scope, export))
+        with check.assertRaises(ValueError):
+            await stage(store, HOST.user_id, beyond_input(scope, dict(export, upstream="beyond-124")))
+        # Invoke the host CLI entry point with the configured disposable replica set and a real byte stream.
+        from ai_dm.stage_refresh import main as stage_main
+
+        with patch.object(sys, "argv", ["ai_dm.stage_refresh", str(HOST.user_id)]), patch.object(
+            sys, "stdin", SimpleNamespace(buffer=beyond_input(scope, export))
+        ):
+            await stage_main()
+        check.assertEqual(original, await store.read(player, scope))
+        before = await snapshot(bot)
+        await command(cog, peer, DENIAL, request, 508)
+        await command(
+            cog, other, "No reviewed update is staged. Ask your host for an authorized Avrae export.", request, 508
+        )
+        text, view = await preview(509)
+        for who in (peer, other):
+            check.assertEqual(await click(view, 510, who), DENIAL)
+        check.assertEqual(await click(view, 510, forge=True), DENIAL)
+        check.assertIn("cancelled", await click(view, 511, index=1))
+        check.assertEqual(await click(view, 512), DENIAL)
+        check.assertEqual(before, await snapshot(bot))
+        _, view = await preview(513)
+        # Force an inventory write to win after confirmation reads the snapshot but before its CAS.
+        record = store._record
+
+        async def race(entry, session):
+            if entry.phase.phase_id == "confirm":
+                await spend(514, "consume", "stack", 3)
+            await record(entry, session)
+
+        with patch.object(store, "_record", side_effect=race):
+            check.assertEqual(await click(view, 515), DENIAL)
+        check.assertEqual(await store.inventory_count(player, await cog.service.dispatch(player, "dm"), "arrows"), 7)
+        _, view = await preview(516)
+        await db.dm_combat_state.update_one(combat_key, {"$set": {"facts.interrupts": None}})
+        check.assertEqual(await click(view, 517), DENIAL)
+        await db.dm_combat_state.update_one(combat_key, {"$set": {"facts.interrupts": []}})
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"pending": START.dict()}})
+        await command(cog, player, DENIAL, request, 518)
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"pending": None}})
+        current = await store.read(player, scope)
+        _, view = await preview(519)
+        blocker = await db.dm_outbox.insert_one(
+            {"scope": scope.dict(), "phase": {"action_id": "refresh:519", "phase_id": "confirm"}}
+        )
+        check.assertEqual(await click(view, 522), DENIAL)
+        check.assertEqual(current, await store.read(player, scope))
+        await db.dm_outbox.delete_one({"_id": blocker.inserted_id})
+        (text, first), (_, duplicate) = await asyncio.gather(preview(520), preview(520))
+        for change in (
+            "Wizard 4 → Wizard 5",
+            "HP • 16/18 → 21/23",
+            "Intelligence • 10 (+0) → 14 (+2)",
+            "Counter Spark • 1/2 → 2/3",
+            "Slots L3 • — → 2/2",
+            "Known spell Fireball",
+            "Action Focus",
+            "Attack Spark Lance",
+            "Feat/feature Focus",
+            "reference only",
+        ):
+            check.assertIn(change, text)
+        check.assertNotIn("Private detail", text)
+        results = await asyncio.gather(click(first, 523, fail=True), click(duplicate, 523, fail=True))
+        check.assertCountEqual(results, [DENIAL, "Applied character v2. Damage and spent resources carried over."])
+        check.assertEqual(await click(first, 523), DENIAL)
+        entry = await store.recorded(player, scope, phase)
+        check.assertEqual(entry.review.before, current.character)
+        check.assertEqual(entry.review.after, (await store.read(player, scope)).character)
+        check.assertEqual(entry.review.candidate.approval.rights_ref, "owner-approved")
+        check.assertEqual(entry.review.candidate.host_id, HOST.user_id)
+        check.assertEqual(entry.committed_revision, current.revision + 1)
+        check.assertIn((phase, "uncertain"), [(d.phase, d.status) for d in await store.outstanding(player, scope)])
+        await command(cog, player, DENIAL, request, 520)
+        with patch("d20.expression.random.randrange", side_effect=[1] * 8 + [10, 15]):
+            await command(cog, player, "You rolled 16 fire damage and spent one level 3 spell slot.", cast, 524)
+    state = await store.read(player, scope)
+    sheet = state.character.sheet
+    check.assertEqual(Detached(state).character(), state.character)
+    check.assertEqual((state.character.hp, sheet.max_hp, sheet.temp_hp, sheet.coinpurse.gp), (21, 23, 3, 7))
+    check.assertEqual((sheet.slots["1"], sheet.slots["2"], sheet.slots["3"], sheet.counters[0].value), (1, 0, 1, 2))
+    check.assertEqual(
+        (sheet.beyond.level, sheet.beyond.actions, sheet.beyond.features), (5, ("Focus",), ("Warding", "Focus"))
+    )
+    check.assertEqual((await store.read(other, second)).character.sheet, beyond_pc().staged)
+    check.assertIsNone(await store.recorded(other, second, phase))
+    with check.assertRaises(Denied):
+        await store.recorded(peer, scope, phase)
+    check.assertEqual((await store.recorded(player, scope, phase)).interaction_id, 523)
+    combat = await store.recorded(player, scope, Phase(action_id="combat:524", phase_id="resolve"))
+    check.assertEqual(combat.dc_or_bonus, 13)
+    check.assertEqual((await db.dm_combat_state.find_one(combat_key))["targets"][-1]["effects"], ["ward"])
+    check.assertEqual(await db.dm_action_journal.count_documents(scope.query()), state.revision)
+    check.assertEqual(
+        await db.dm_outbox.count_documents(
+            {**scope.query(), **phase.query(), "public_result": False, "status": "uncertain"}
+        ),
+        1,
+    )
+    check.assertEqual(await db.dm_refresh.count_documents({"approval.scope": scope.dict()}), 0)
+    check.assertEqual((await db.dm_inventory.find_one({**owner.query(), "instance_id": "wand"}))["charges"], 2)
+    check.assertIsNone(await db.dm_inventory.find_one({**owner.query(), "instance_id": "tonic"}))
+    await command(cog, player, "Arrows: 7", "Count my arrows", 525)
+    await command(
+        cog, player, f"Current character v2 • Wizard 5 • campaign revision {state.revision}.", "Check my refresh", 526
+    )
+    await command(cog, player, DENIAL, cast, 524)
+    check.assertEqual(state, await store.read(player, scope))
+    check.assertEqual(await db.characters.count_documents({}), 0)
+    # Restart between staging and approval. Superseding an export voids outstanding controls.
+    study = Scope(guild_id=player.guild_id, channel_id=97, campaign_id="archive")
+    reader = Actor(player.guild_id, 97, player.user_id)
+    key = {"facts.manifest.scope": study.dict()}
+    if restart == "before":
+        scene = exploration_scene(study, 10, "A remembered mark.", automatic=True).copy(update={"public_result": False})
+        await store.provision(campaign.copy(update={"scope": study}), (pc,), scenes=(scene,))
+        await command(cog, reader, ASSOCIATED, "associate my character", 530)
+        await command(cog, reader, "No check needed. A remembered mark.", "Search the bookshelf", 531)
+        await stage(store, HOST.user_id, beyond_input(study, export))
+        _, stale = await preview(532, reader)
+        await stage(store, HOST.user_id, beyond_input(study, export, version=3))
+        check.assertEqual(await click(stale, 533, reader), DENIAL)
+        _, expired = await preview(534, reader)
+        expired.deadline = 0
+        check.assertEqual(await click(expired, 535, reader), DENIAL)
+        check.assertEqual((await store.read(reader, study)).revision, 2)
+    else:
+        scene = await db.dm_scenes.find_one(key)
+        history = await store.recorded(reader, study, Phase(action_id="explore:531", phase_id="resolve"))
+        _, view = await preview(536, reader)
+        check.assertIn("Applied character v3", await click(view, 537, reader))
+        check.assertEqual(await db.dm_scenes.find_one(key), scene)
+        check.assertEqual(history, await store.recorded(reader, study, history.phase))
+        await command(cog, reader, "You already discovered this.", "Search the bookshelf", 538)
+    print("PASS T36/T02/T05/T08/T09/T12 and scoped T31:", restart, "private v19 update, CAS, inventory, cast, replay")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -1365,6 +1737,7 @@ async def verify(bot, stage):
     await combat_checks(bot, store, stage)
     narrator.complete.assert_not_awaited()
     await narration_checks(bot, store, stage)
+    await refresh_checks(bot, store, stage)
 
 
 def run(stage):
