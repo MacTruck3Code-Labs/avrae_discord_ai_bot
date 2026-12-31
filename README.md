@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.1 [typed action interpretation](docs/M2_INTENT.md) supports private previews with an injected mock provider. No endpoint is enabled.
 - M1.4 [local character association and detached Avrae mechanics](docs/M1_AVRAE.md) covers one-time import through the headless dm callback.
 - M1.3 [managed Mongo persistence](docs/M1_PERSISTENCE.md) includes scoped grants, transactional checkpoints and delivery recovery.
 - M1.2 [managed command boundary](docs/M1_COMMANDS.md): authorization contracts and private command registration; no production campaign authority or Discord login.

@@ -6,7 +6,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from ai_dm.commands import ALREADY_ASSOCIATED, ASSOCIATED, DENIAL, DM_PENDING, verify_managed_registration
+from ai_dm.commands import (
+    ALREADY_ASSOCIATED,
+    ASSOCIATED,
+    DENIAL,
+    DM_PENDING,
+    PREVIEWS,
+    UNSUPPORTED,
+    verify_managed_registration,
+)
+from ai_dm.intent import Inventory
 from ai_dm.database.models import Campaign, Character, Checkpoint, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict, INDEXES, migrate
 from ai_dm.permissions import Actor, Denied, OperatorRole
@@ -284,6 +293,43 @@ async def association(bot, store, stage):
     print("PASS T02/G01/O01:", stage, "private dm association, isolated PCs, no refresh or native writes")
 
 
+async def interpretation(bot, stage):
+    """Exercise the registered callback against real grants and populated records."""
+    cog = bot.get_cog("ManagedCommands")
+
+    async def snapshot():
+        return {
+            name: await bot.mdb[name].find().sort("_id").to_list(None) for name in (*INDEXES, "characters", "combats")
+        }
+
+    before = await snapshot()
+    action = "How many arrows do I have?"
+    valid = '{"kind":"inspect_inventory","item":"arrows"}'
+    provider = SimpleNamespace(complete=AsyncMock(return_value=valid))
+    cog.service.provider = provider
+    try:
+        await command(cog, HOST, DENIAL, action)
+        provider.complete.assert_not_awaited()
+        for actor in (PLAYER, OTHER, PEER):
+            await command(cog, actor, PREVIEWS[Inventory], action, fail=True)
+            await command(cog, actor, PREVIEWS[Inventory], action)
+        check.assertEqual(provider.complete.await_count, 6)
+        check.assertEqual(len({call.args[0] for call in provider.complete.await_args_list}), 1)
+        for failure in (
+            RuntimeError("synthetic"),
+            asyncio.TimeoutError(),
+            '{"kind":"setup"}',
+            '{"kind":"inspect_inventory","item":"arrows","revision":0}',
+            "invalid",
+        ):
+            provider.complete.side_effect = [failure, failure]
+            await command(cog, OTHER, UNSUPPORTED, action)
+            check.assertEqual(await snapshot(), before)
+    finally:
+        cog.service.provider = None
+    print("PASS T07/T11:", stage, "scoped dm, provider failures and private replay left all records unchanged")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -298,6 +344,7 @@ async def verify(bot, stage):
     verify_stage = {"before": before_restart, "after": after_restart}[stage]
     await verify_stage(bot, store)
     await association(bot, store, stage)
+    await interpretation(bot, stage)
 
 
 def run(stage):
