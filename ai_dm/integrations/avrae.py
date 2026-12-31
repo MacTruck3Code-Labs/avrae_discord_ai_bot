@@ -119,6 +119,12 @@ class Detached:
     def character(self) -> PC:
         return _serialize(self._char)
 
+    def check_modifier(self, skill: str) -> int:
+        """Base sheet modifier only. Never ignore combat effects when planning a check."""
+        if self._combat is not None or skill not in SKILL_NAMES:
+            raise Unsupported()
+        return self._char.skills[skill].value
+
     def check(self, skill: str) -> Roll:
         if skill not in SKILL_NAMES:
             raise Unsupported()

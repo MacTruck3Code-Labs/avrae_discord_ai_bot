@@ -117,6 +117,20 @@ class Store:
                 scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=pending
             )
 
+    async def read_for_plan(self, actor: Actor, scope: Scope, interaction_id: int) -> PlayerState:
+        """Require a new interaction and idle campaign without revealing another PC's pending phase."""
+        if type(interaction_id) is not int or not 0 < interaction_id < 2**63:
+            raise Denied()
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if campaign.pending or await self._db.dm_action_journal.find_one(
+                {**scope.query(), "interaction_id": interaction_id}, {"_id": 1}, session=session
+            ):
+                raise Denied()
+            return PlayerState(
+                scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+            )
+
     async def commit(self, actor: Actor, prepared: Checkpoint) -> Entry:
         return await self._commit(actor, prepared)
 
