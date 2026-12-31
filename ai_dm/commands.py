@@ -2,12 +2,14 @@
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import Awaitable, Callable
 from weakref import WeakValueDictionary
 
 import disnake
 from disnake.ext import commands
 
+from ai_dm import map_delivery
 from ai_dm.database.models import Delivery
 from ai_dm.gameplay import GameplayResult, GameplayService, Replies
 from ai_dm.integrations.provider import Provider
@@ -26,7 +28,8 @@ from ai_dm.intent import (
     local_move,
     local_turn,
 )
-from ai_dm.narration import Narration
+from ai_dm.narration import Fact, Narration
+from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.refresh import Review
 from ai_dm.planning import Block, Plan, Planner
@@ -48,6 +51,10 @@ QUESTIONS = {"item": "Which item do you mean?", "target": "What do you want to e
 ASSOCIATED = "Your local character is now associated with this campaign."
 ALREADY_ASSOCIATED = "Your character is already associated. No changes were made."
 SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
+
+
+class MapRequest:
+    """An exact local read, separate from all spending intents."""
 
 
 class CommandService:
@@ -85,6 +92,8 @@ class CommandService:
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
         phrase = action.strip().casefold().removesuffix(".")
+        if phrase == "show the battle map":
+            return MapRequest() if self.gameplay else map_delivery.UNAVAILABLE
         if phrase in ("refresh my character", "update my character from d&d beyond", "check my refresh"):
             if self.associations is None:
                 raise Denied()
@@ -196,8 +205,30 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
         ):
             return False
         content = result.message.render()
+        number = interaction.id
+        snapshot, options = None, {}
+        if result.message.fact is Fact.MOVE:
+            try:
+                grant, snapshot = await service.movement_map(actor, result.delivery)
+                if snapshot:
+                    options = await map_delivery.attachment(snapshot.view)
+            except Exception:
+                snapshot = None
         await service.validate_public_dispatch(actor, result)
-        await channel.send(content, allowed_mentions=disnake.AllowedMentions.none())
+        if snapshot:
+            try:
+                current = await service.map_snapshot(actor, grant, movement=result.delivery)
+            except Exception:
+                current = None
+            if snapshot != current:
+                # The map may have lost just one token, or the whole party outcome may now be private.
+                options = {}
+                await service.validate_public_dispatch(actor, result)
+            elif not options:
+                content += " " + snapshot.view.description()
+        if not map_delivery.routed(interaction, actor, number) or interaction.channel is not channel:
+            return False
+        await channel.send(content, allowed_mentions=disnake.AllowedMentions.none(), **options)
     except Exception:
         return False
     return True
@@ -373,6 +404,8 @@ class ManagedCommands(commands.Cog):
                 raise Denied()
         except Exception:
             message = DENIAL
+        if isinstance(message, MapRequest):
+            return await map_delivery.requested(interaction, actor, grant, number, self.service.gameplay)
         if isinstance(message, Review):
             return await private_review(interaction, self.service, grant, message)
         if isinstance(message, Replies):
@@ -405,8 +438,25 @@ class ManagedCommands(commands.Cog):
                 await self.service.associations.finish(actor, message, sent)
             except Exception:
                 pass
+            if self.service.gameplay is not None:
+                await map_delivery.standalone(
+                    interaction,
+                    actor,
+                    replace(grant, revision=grant.revision + 1),
+                    number,
+                    self.service.gameplay,
+                    opening=message,
+                )
             return
         await private_reply(interaction, message)
+
+    @commands.Cog.listener()
+    async def on_party_terrain_commit(self, interaction, grant: Grant, previous: Snapshot):
+        """Internal post-commit notification from a trusted world writer, never a player command."""
+        if self.service.gameplay is not None:
+            await map_delivery.standalone(
+                interaction, grant.actor, grant, interaction.id, self.service.gameplay, previous=previous
+            )
 
     @commands.slash_command(name="avrae-setup", description="Open the private campaign setup menu", dm_permission=False)
     async def setup_campaign(
