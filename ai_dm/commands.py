@@ -1,7 +1,9 @@
 """Discord transport and private setup menu. No game-state mutation."""
 
+import asyncio
 import time
 from typing import Awaitable, Callable
+from weakref import WeakValueDictionary
 
 import disnake
 from disnake.ext import commands
@@ -66,6 +68,11 @@ class CommandService:
     async def dispatch(self, actor, operation):
         return await authorize(self.authority, actor, operation)
 
+    def combat_request(self, action: str):
+        if self.gameplay is not None and self.planner is None:
+            return local_combat(action) or local_turn(action)
+        return None
+
     async def dm(self, actor, expected, action, interaction_id=None):
         grant = await authorize(self.authority, actor, "dm")
         if grant != expected or not isinstance(action, str) or not action.strip():
@@ -87,9 +94,7 @@ class CommandService:
                 raise Denied()
             return result
         # Resource-spending requests require a complete local match. No model receives encounter state.
-        combat = (
-            (local_combat(action) or local_turn(action)) if self.gameplay is not None and self.planner is None else None
-        )
+        combat = self.combat_request(action)
         if combat is not None:
             if isinstance(combat, Clarify):
                 return "Where do you want to aim?"
@@ -332,14 +337,36 @@ class ManagedCommands(commands.Cog):
     def __init__(self, bot, authority=None):
         self.bot = bot
         self.service = CommandService(authority if authority is not None else DenyAll())
+        self._admissions = WeakValueDictionary()
+
+    async def _submission(self, interaction, action: str) -> tuple[Actor, Grant, int | None]:
+        # Start the private acknowledgement immediately. Never hold a lock or a transaction over Discord I/O.
+        ack = asyncio.create_task(interaction.response.defer(ephemeral=True))
+        try:
+            actor = Actor.from_interaction(interaction)
+            number = getattr(interaction, "id", None)
+            request = self.service.combat_request(action)
+            if isinstance(request, (CombatAction, EndTurn, Drill)):
+                # A later signal/end cannot overtake an earlier callback's initial authority read.
+                key = actor.guild_id, actor.channel_id
+                async with self._admissions.setdefault(key, asyncio.Lock()):
+                    grant = await self.service.dispatch(actor, "dm")
+                    await self.service.gameplay.reserve_combat(actor, grant, request, number)
+            else:
+                grant = await self.service.dispatch(actor, "dm")
+        finally:
+            await ack
+        if Actor.from_interaction(interaction) != actor or getattr(interaction, "id", None) != number:
+            raise Denied()
+        return actor, grant, number
 
     @commands.slash_command(name="avrae-dm", description="Describe your character's action", dm_permission=False)
     async def dm(self, interaction: disnake.ApplicationCommandInteraction, action: str):
         try:
-            await interaction.response.defer(ephemeral=True)
-            actor = Actor.from_interaction(interaction)
-            grant = await self.service.dispatch(actor, "dm")
-            message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
+            actor, grant, number = await self._submission(interaction, action)
+            message = await self.service.dm(actor, grant, action, number)
+            if Actor.from_interaction(interaction) != actor or getattr(interaction, "id", None) != number:
+                raise Denied()
         except Exception:
             message = DENIAL
         if isinstance(message, Review):

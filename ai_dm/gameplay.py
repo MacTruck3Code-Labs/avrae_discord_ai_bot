@@ -33,6 +33,11 @@ class GameplayService:
         self._store = store
         self._narrator = narrator
 
+    async def reserve_combat(
+        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill, interaction_id: int
+    ) -> None:
+        await self._store.reserve_combat(actor, grant, request, interaction_id)
+
     async def execute(
         self, actor: Actor, grant: Grant, request: Explore | CombatAction | Drill | EndTurn, interaction_id: int
     ) -> Replies | Block:

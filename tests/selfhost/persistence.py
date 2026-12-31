@@ -941,7 +941,7 @@ async def combat_checks(bot, store, stage):
             with check.assertRaises(Denied):
                 await store.provision(campaign, (friend,), encounter=encounter)
             await store.provision(campaign, (pc, friend), encounter=encounter)
-            await command(cog, actor, DENIAL, action, 303)
+            await command(cog, actor, DENIAL, action, 310)
             await command(cog, actor, ASSOCIATED, "associate my character", 301)
             await command(cog, peer, ASSOCIATED, "associate my character", 302)
             grant = await cog.service.dispatch(actor, "dm")
@@ -949,35 +949,38 @@ async def combat_checks(bot, store, stage):
                 await store.play(other, grant, local_combat(action), 303)
             before = await snapshot(bot)
             with patch(random, side_effect=AssertionError) as dice:
-                await command(cog, peer, UNSUPPORTED_EFFECT, action, 303)
+                await command(cog, peer, UNSUPPORTED_EFFECT, action, 311)
                 await command(cog, actor, DENIAL, action, 301)
                 await command(cog, actor, UNSUPPORTED_EFFECT, action + " -i", 303)
                 await command(cog, actor, "Where do you want to aim?", "I cast Fireball at it.", 303)
                 dice.assert_not_called()
             if channel == 60:
-                for field, value, reply in (
-                    ("facts.prepared", [], BLOCKED),
-                    ("facts.components_available", False, BLOCKED),
-                    ("facts.subjects.0.distance", 151, BLOCKED),
-                    ("facts.subjects.0.visible", False, BLOCKED),
-                    ("targets.2.from_center", None, GEOMETRY),
-                    ("targets.1.effects", ["unknown"], UNSUPPORTED_EFFECT),
-                    ("facts.manifest.definitions.0.resolution.effect_id", "unknown", UNSUPPORTED_EFFECT),
+                for number, (field, value, reply) in enumerate(
                     (
-                        "facts.interrupts",
-                        None,
-                        "This action needs an interruption check I can't resolve. Nothing was spent.",
+                        ("facts.prepared", [], BLOCKED),
+                        ("facts.components_available", False, BLOCKED),
+                        ("facts.subjects.0.distance", 151, BLOCKED),
+                        ("facts.subjects.0.visible", False, BLOCKED),
+                        ("targets.2.from_center", None, GEOMETRY),
+                        ("targets.1.effects", ["unknown"], UNSUPPORTED_EFFECT),
+                        ("facts.manifest.definitions.0.resolution.effect_id", "unknown", UNSUPPORTED_EFFECT),
+                        (
+                            "facts.interrupts",
+                            None,
+                            "This action needs an interruption check I can't resolve. Nothing was spent.",
+                        ),
+                        (
+                            "facts.interrupts",
+                            ["pre_cast"],
+                            "This action needs an interruption check I can't resolve. Nothing was spent.",
+                        ),
+                        ("facts.manifest.rules.release_id", "stale", DENIAL),
                     ),
-                    (
-                        "facts.interrupts",
-                        ["pre_cast"],
-                        "This action needs an interruption check I can't resolve. Nothing was spent.",
-                    ),
-                    ("facts.manifest.rules.release_id", "stale", DENIAL),
+                    320,
                 ):
                     await db.dm_combat_state.update_one(key, {"$set": {field: value}})
                     with patch(random, side_effect=AssertionError) as dice:
-                        await command(cog, actor, reply, action, 303)
+                        await command(cog, actor, reply, action, number)
                         dice.assert_not_called()
                     await db.dm_combat_state.replace_one(key, encounter.dict())
             check.assertEqual(await snapshot(bot), before)
@@ -985,7 +988,7 @@ async def combat_checks(bot, store, stage):
             with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError), patch(
                 random, side_effect=draws
             ) as dice:
-                await command(cog, actor, DENIAL, action, 303)
+                await command(cog, actor, DENIAL, action, 312)
                 check.assertEqual(dice.call_count, len(draws))
             check.assertEqual(await snapshot(bot), before)
             with patch(random, side_effect=draws) as dice:
@@ -1023,7 +1026,7 @@ async def combat_checks(bot, store, stage):
             before = await snapshot(bot)
             if channel != 63 or stage == "after":
                 await command(cog, actor, DENIAL, action, interaction_id)
-            await command(cog, actor, BLOCKED, action, 304)
+            await command(cog, actor, BLOCKED, action, 304 if stage == "before" else 306)
             dice.assert_not_called()
         check.assertEqual(await snapshot(bot), before)
         check.assertIsNone(await store.recorded(peer, scope, phase))
@@ -1986,14 +1989,14 @@ async def initiative_checks(bot, store, stage):
                     )
                 check.assertTrue((await turns()).action)
                 model.complete.reset_mock()
-                for value in (None, ["end_turn"], ["start_turn"]):
+                for number, value in enumerate((None, ["end_turn"], ["start_turn"]), 630):
                     await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.interrupts": value}})
                     await command(
                         cog,
                         actor,
                         "This action needs an interruption check I can't resolve. Nothing was spent.",
                         end,
-                        615,
+                        number,
                     )
                 await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.interrupts": []}})
                 before = await snapshot(bot)
@@ -2006,8 +2009,11 @@ async def initiative_checks(bot, store, stage):
             continue
         before = await snapshot(bot)
         if channel == 111:
-            for who, phrase in ((actor, end), (actor, attack), (actor, "Refresh my character"), (peer, respond)):
-                await command(cog, who, DENIAL, phrase, 616)
+            for number, (who, phrase) in enumerate(
+                ((actor, end), (actor, attack), (actor, "Refresh my character"), (peer, respond)),
+                640 if stage == "before" else 650,
+            ):
+                await command(cog, who, DENIAL, phrase, number)
             check.assertEqual(await snapshot(bot), before)
             if stage == "after":
                 await store.commit(
@@ -2064,8 +2070,10 @@ async def initiative_checks(bot, store, stage):
                 check.assertEqual((await turns()).round_num, 2)
             continue
         with patch(random, side_effect=AssertionError) as dice:
-            for who, phrase in ((actor, signal), (actor, footwork), (peer, respond), (actor, extra)):
-                await command(cog, who, BLOCKED, phrase, 622)
+            for number, (who, phrase) in enumerate(
+                ((actor, signal), (actor, footwork), (peer, respond), (actor, extra)), 660 if stage == "before" else 670
+            ):
+                await command(cog, who, BLOCKED, phrase, number)
             dice.assert_not_called()
         model.complete.assert_not_awaited()
         check.assertEqual(await snapshot(bot), before)
@@ -2086,6 +2094,121 @@ async def initiative_checks(bot, store, stage):
             check.assertEqual(await db.dm_action_journal.count_documents(scope.query()), 9)
     cog.service.provider = None
     print("PASS T13/T19/G05/G10/T36:", stage, "registered initiative, economy, staged expiry, pending and CAS")
+
+
+async def submission_checks(bot, store, stage):
+    """T13. Delay Discord while another registered request changes the legal options."""
+    from unittest.mock import patch
+    from ai_dm.intent import local_turn
+
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    cog.service.gameplay = GameplayService(store)
+    scope = Scope(guild_id=PLAYER.guild_id, channel_id=120, campaign_id="submission")
+    actor = Actor(scope.guild_id, scope.channel_id, PLAYER.user_id)
+    peer = Actor(scope.guild_id, scope.channel_id, PEER.user_id)
+    end = "I end my turn."
+    brace = "I brace on the signal."
+    attack = "Attack the goblin with Spark Lance"
+    key = {"facts.manifest.scope": scope.dict()}
+
+    async def delayed(number, phrase, change):
+        inter = synthetic_interaction(cog, peer, number, action=phrase)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def pause(**kwargs):
+            entered.set()
+            await release.wait()
+
+        inter.response.defer.side_effect = pause
+        task = asyncio.create_task(invoke(inter))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await change()
+        finally:
+            release.set()
+            await task
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+        inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+        inter.channel.send.assert_not_awaited()
+
+    async def advance():
+        turn = synthetic_interaction(cog, actor, 710, action=end)
+        await invoke(turn)
+        turn.channel.send.assert_awaited_once()
+
+    async def signal():
+        cue = synthetic_interaction(cog, actor, 711, action="Give the signal")
+        await invoke(cue)
+        cue.channel.send.assert_awaited_once()
+
+    if stage == "before":
+        friend = local_pc(2).copy(update={"character_id": "friend", "owner_id": peer.user_id})
+        await store.provision(
+            Campaign(scope=scope, rules=RULES, operators=()),
+            (local_pc(2), friend),
+            encounter=initiative_encounter(scope),
+        )
+        await command(cog, actor, ASSOCIATED, "associate my character", 700)
+        await command(cog, peer, ASSOCIATED, "associate my character", 701)
+        for number, change in enumerate(("channel", "actor", "identity", "ack"), 720):
+            inter = synthetic_interaction(cog, actor, number, action=end)
+            if change == "channel":
+                inter.channel.id += 1
+            elif change == "ack":
+                inter.response.defer.side_effect = TimeoutError()
+            else:
+
+                async def mutate(**kwargs):
+                    if change == "actor":
+                        inter.author.id = peer.user_id
+                    else:
+                        inter.id += 10
+
+                inter.response.defer.side_effect = mutate
+            await invoke(inter)
+            inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+            inter.channel.send.assert_not_awaited()
+        check.assertEqual((await store.read(actor, scope)).revision, 2)
+
+        await command(cog, peer, BLOCKED, end, 702)
+        await delayed(703, brace, signal)
+        await command(cog, peer, DENIAL, brace, 703)
+        check.assertEqual((await bot.mdb.dm_combat_state.find_one(key))["turns"]["reacted"], [])
+
+        async def delay_end():
+            await delayed(704, end, advance)
+
+        with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+            await delayed(705, attack, delay_end)
+            dice.assert_not_called()
+        check.assertEqual((await store.read(peer, scope)).revision, 4)
+        receipt = await bot.mdb.dm_combat_submissions.find_one({"_id": {"scope": scope.dict(), "interaction_id": 702}})
+        check.assertEqual(
+            receipt,
+            {
+                "_id": {"scope": scope.dict(), "interaction_id": 702},
+                "kind": "end_turn",
+                "actor_id": peer.user_id,
+                "character_id": "friend",
+                "revision": 2,
+            },
+        )
+
+    before = await snapshot(bot)
+    with check.assertRaises(Denied):
+        await store.play(peer, await cog.service.dispatch(peer, "dm"), local_turn(end), 702)
+    for number, phrase in ((702, end), (704, end), (705, attack)):
+        await command(cog, peer, DENIAL, phrase, number)
+    check.assertEqual(before, await snapshot(bot))
+    turns = (await bot.mdb.dm_combat_state.find_one(key))["turns"]
+    check.assertEqual((turns["round_num"], turns["current"], turns["action"]), (1, 1, True))
+    if stage == "after":
+        fresh = synthetic_interaction(cog, peer, 706, action=end)
+        await invoke(fresh)
+        fresh.channel.send.assert_awaited_once()
+        check.assertEqual((await bot.mdb.dm_combat_state.find_one(key))["turns"]["round_num"], 2)
+    print("PASS T13:", stage, "admission before delayed defer, scoped rejection replay and identity checks")
 
 
 async def verify(bot, stage):
@@ -2114,6 +2237,7 @@ async def verify(bot, stage):
     await narration_checks(bot, store, stage)
     await refresh_checks(bot, store, stage)
     await initiative_checks(bot, store, stage)
+    await submission_checks(bot, store, stage)
 
 
 def run(stage):

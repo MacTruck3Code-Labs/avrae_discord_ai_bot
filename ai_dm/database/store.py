@@ -370,6 +370,37 @@ class Store:
         result = await self.play(actor, expected, request, interaction_id)
         return result if isinstance(result, Block) else result[:2]
 
+    async def reserve_combat(
+        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill, interaction_id: int
+    ) -> None:
+        """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
+        if (
+            grant.actor != actor
+            or type(request) not in (CombatAction, EndTurn, Drill)
+            or type(interaction_id) is not int
+            or not 0 < interaction_id < 2**63
+        ):
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
+        kind = type(request).parse_obj(request.dict()).kind
+        key = {"scope": scope.dict(), "interaction_id": interaction_id}
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if pc.character_id != grant.character_id or grant.character_owner_id != actor.user_id:
+                raise Denied()
+            binding = {"actor_id": actor.user_id, "character_id": pc.character_id}
+            # The journal owns committed results, including those from before submission tracking.
+            if await self._db.dm_action_journal.find_one(
+                {**scope.query(), **binding, "interaction_id": interaction_id}, {"_id": 1}, session=session
+            ):
+                return
+            # Separate transaction and collection. A denial or failed acknowledgement cannot free this ID.
+            await self._db.dm_combat_submissions.insert_one(
+                {"_id": key, **binding, "revision": grant.revision, "kind": kind}, session=session
+            )
+        if campaign.revision != grant.revision or campaign.pending:
+            raise Denied()
+
     async def play(
         self, actor: Actor, expected: Grant, request: Explore | CombatAction | Drill | EndTurn, interaction_id: int
     ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None] | Block:
@@ -433,6 +464,18 @@ class Store:
                 ):
                     raise Denied()
                 return _summaries(entry, scene, replayed=True)
+            # A fresh grant cannot repurpose a denied ID for another action, PC or turn.
+            if fighting:
+                key = {"scope": scope.dict(), "interaction_id": interaction_id}
+                submission = await self._db.dm_combat_submissions.find_one({"_id": key}, session=session)
+                if submission != {
+                    "_id": key,
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                    "revision": campaign.revision,
+                    "kind": request.kind,
+                }:
+                    raise Denied()
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
