@@ -1,4 +1,4 @@
-"""Discord transport and private setup menu. No model or game-state mutation."""
+"""Discord transport and private setup menu. No game-state mutation."""
 
 import time
 
@@ -6,18 +6,28 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
+from ai_dm.integrations.provider import Provider
+from ai_dm.intent import Clarify, EndTurn, Explore, Inventory, interpret
 from ai_dm.permissions import Actor, Denied, DenyAll, authorize
 
 
 DENIAL = "This action is unavailable in your current campaign scope."
 DM_PENDING = "Campaign authorization verified. Gameplay is not available yet."
+UNSUPPORTED = "I couldn't interpret that safely. No action was taken."
+PREVIEWS = {
+    Inventory: "I understood an inventory query. Inventory lookup is not available yet.",
+    Explore: "I understood an exploration request. No check was made.",
+    EndTurn: "I understood an end-turn request. The turn has not changed.",
+}
+QUESTIONS = {"item": "Which item do you mean?", "target": "What do you want to examine?"}
 ASSOCIATED = "Your local character is now associated with this campaign."
 ALREADY_ASSOCIATED = "Your character is already associated. No changes were made."
 SETUP_PENDING = "Campaign setup is not available yet. No content was imported."
 
 
 class CommandService:
-    def __init__(self, authority, associations=None):
+    def __init__(self, authority, associations=None, provider: Provider | None = None):
+        self.provider = provider
         self.authority = authority
         self.associations = associations
 
@@ -33,7 +43,14 @@ class CommandService:
                 raise Denied()
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
-        return DM_PENDING
+        if self.provider is None:
+            return DM_PENDING
+        result = await interpret(self.provider, grant, action.strip())
+        if await authorize(self.authority, actor, "dm") != result.grant:
+            raise Denied()
+        if isinstance(result.intent, Clarify):
+            return QUESTIONS[result.intent.missing]
+        return PREVIEWS.get(type(result.intent), UNSUPPORTED)
 
     async def setup(self, actor, expected):
         grant = await authorize(self.authority, actor, "setup")
