@@ -7,6 +7,9 @@ of 14 in the [fixture](../tests/selfhost/persistence.py) returns
 `Investigation 14. Success. A blue seal.` privately. The same check against
 DC 15 in another channel returns `Investigation 14. Failure.` No DC, source,
 DM clue, other target or other PC data goes to Discord or the provider.
+[M2.6](M2_NARRATION.md) separately shares the action and any verified
+visible effect in the originating channel by default. A private discovery
+alone never creates a public message.
 
 The [local interpreter](../ai_dm/intent.py) accepts a small set of English
 requests about a bookshelf or door. An unresolved reference or alternatives
@@ -49,6 +52,7 @@ There are no new command options or setup features.
   definition. An already discovered instance needs no new roll.
 * Both d20 faces when applicable, the total and earned IDs finalize the journal
   in the same transaction as the world discovery, revision and private outbox.
+  A matching visible effect also queues a separate party delivery.
   An abort exposes no partial result. Never retry an uncertain commit with
   a different interaction ID. A distinct request after a failed check is a
   fresh attempt in this static fixture.
@@ -74,9 +78,9 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | --- | --- |
 | T10, G04 bookshelf slice | [ExplorationTests and CommandTests](../tests/unit/managed_exploration_test.py) cover no-roll outcomes, applicable rules, trusted bonuses, advantage cancellation, missing facts, invalid results, forbidden fields and revocation. [exploration_checks](../tests/selfhost/persistence.py) invokes the registered command with controlled dice, failed and successful DCs and an approved save. |
 | T28 discovery only | The same replica-set scenario forces rollback after dice, races duplicate callbacks, checks earned IDs once, restarts the headless process and recovers queued delivery without retrying an uncertain send. |
-| T29 disclosure only | Same player, PC, scene, clue and interaction IDs in three channels of one guild. The tests check distinct outcomes, another PC, wrong routes, hidden clues, ephemeral-only delivery and mock provider input. |
+| T29 disclosure only | Same player, PC, scene, clue and interaction IDs in three channels of one guild. The tests check distinct outcomes, another PC, wrong routes, hidden clues, private clue delivery and mock provider input. |
 
-This slice follows ADRs 0001–0004. Later work owns narration, movement and
+This slice follows ADRs 0001–0004. Later work owns movement and
 full geometry, combat budgets and interrupts (M3), import and approval (M4),
 adventure instances, deviations, triggers, rewards, NPC knowledge and full
 visibility-aware retrieval (M5). Full G04 and T28/T29 remain open. No live

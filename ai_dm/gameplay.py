@@ -1,10 +1,12 @@
-"""Single post-commit private delivery path for exploration and combat."""
+"""Post-commit disclosure and independent delivery claims for exploration and combat."""
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ai_dm.database.models import Delivery
+from ai_dm.database.models import Delivery, Phase, Scope
+from ai_dm.integrations.provider import Provider
 from ai_dm.intent import CombatAction, Explore
+from ai_dm.narration import Narration, narrate
 from ai_dm.permissions import Actor, Denied, Grant, authorize
 from ai_dm.planning import Block
 
@@ -13,35 +15,60 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class PrivateResult:
+class Replies:
+    scope: Scope
+    phase: Phase
+    private: str
+    party: Narration | None
+
+
+@dataclass(frozen=True)
+class GameplayResult:
     delivery: Delivery
-    message: str
+    message: str | Narration
 
 
 class GameplayService:
-    def __init__(self, store: "Store"):
+    def __init__(self, store: "Store", narrator: Provider | None = None):
         self._store = store
+        self._narrator = narrator
 
     async def execute(
         self, actor: Actor, grant: Grant, request: Explore | CombatAction, interaction_id: int
-    ) -> PrivateResult | Block:
+    ) -> Replies | Block:
         result = await self._store.play(actor, grant, request, interaction_id)
         if isinstance(result, Block):
             return result
-        entry, summary = result
-        delivery = await self._store.transition(actor, entry.scope, entry.phase, "sending")
+        entry, private, observable = result
+        party = await narrate(observable, self._narrator) if observable else None
+        return Replies(entry.scope, entry.phase, private, party)
+
+    async def claim(self, actor: Actor, grant: Grant, replies: Replies, *, public: bool) -> GameplayResult:
+        message = replies.party if public else replies.private
+        if public != isinstance(message, Narration):
+            raise Denied()
+        phase = Phase(action_id=replies.phase.action_id, phase_id="party") if public else replies.phase
+        delivery = await self._store.transition(
+            actor, replies.scope, phase, "sending", public_fact=message.fact if public else None
+        )
         current = await authorize(self._store.authority, actor, "dm")
         if (
-            delivery.scope != entry.scope
-            or delivery.phase != entry.phase
+            delivery.scope != replies.scope
+            or delivery.phase != phase
             or delivery.actor_id != actor.user_id
             or delivery.character_id != grant.character_id
             or delivery.status != "sending"
+            or delivery.public_result != public
             or current.campaign_id != grant.campaign_id
             or current.character_id != grant.character_id
         ):
             raise Denied()
-        return PrivateResult(delivery, summary)
+        return GameplayResult(delivery, message)
+
+    async def validate_public_dispatch(self, actor: Actor, result: GameplayResult) -> None:
+        fact = await self._store.public_dispatch(actor, result.delivery)
+        if not isinstance(result.message, Narration) or result.message.fact is not fact:
+            raise Denied()
 
     async def finish(self, actor: Actor, delivery: Delivery, sent: bool) -> None:
         await self._store.transition(actor, delivery.scope, delivery.phase, "delivered" if sent else "uncertain")

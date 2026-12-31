@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.6 [outcome narration and delivery](docs/M2_NARRATION.md) shares observable combat and exploration outcomes in the campaign channel by default and sends mechanics privately to the actor.
 - M2.5 [headless combat](docs/M2_COMBAT.md) resolves synthetic Fireball and Spark Lance actions with private, recoverable results.
 - M2.4 [headless exploration](docs/M2_EXPLORATION.md) resolves synthetic bookshelf checks, saving throws and private discoveries.
 - M2.3a [standalone managed commands](docs/M1_COMMANDS.md) replace the M1 command hierarchy in headless mode.
@@ -113,6 +114,8 @@ Only two standalone guild commands are registered. There are no aliases or subco
 | --- | --- | --- |
 | `/avrae-dm` | Authorized players | Required natural-language `action` text |
 | `/avrae-setup` | Authorized operators only | Private status menu, optional instruction and attachment (no ingestion yet) |
+
+Observable actions and verified consequences go to the originating campaign channel by default. Rolls, costs, inventory and earned private clues go only to the acting player. Explicitly private scenes and unknown visibility suppress party delivery. See [routing and recovery](docs/M2_NARRATION.md).
 
 Authorized players need no administrator privileges. Setup checks current operator scope at dispatch, service and callback.
 

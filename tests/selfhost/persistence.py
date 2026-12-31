@@ -21,6 +21,7 @@ from ai_dm.commands import (
 )
 from ai_dm.database.models import Campaign, Character, Checkpoint, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict, INDEXES, migrate
+from ai_dm.gameplay import GameplayService
 from ai_dm.inventory import Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, OperatorRole
 from scripts.selfhost.bootstrap import bind_store, configure
@@ -65,7 +66,7 @@ def synthetic_interaction(cog, actor, interaction_id, fail=False, **options):
         author=SimpleNamespace(id=actor.user_id),
         response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
         followup=SimpleNamespace(send=AsyncMock(side_effect=TimeoutError if fail else None)),
-        channel=SimpleNamespace(send=AsyncMock()),
+        channel=SimpleNamespace(id=actor.channel_id, guild=SimpleNamespace(id=actor.guild_id), send=AsyncMock()),
     )
 
 
@@ -912,10 +913,16 @@ async def combat_checks(bot, store, stage):
     attack = "I attack the goblin with my Spark Lance."
     random = "d20.expression.random.randrange"
     for channel, action, draws, expected, hp in (
-        (60, cast, [2] * 7 + [5, 6, 7], "Fireball cast. One level 3 slot spent. Fire damage roll: 27.", [13, 34, 40]),
-        (61, attack, [9, 6], "Spark Lance: hit. One charge spent.", [33, 40, 40]),
-        (62, attack, [0], "Spark Lance: miss. One charge spent.", [40, 40, 40]),
-        (63, cast, [1] * 8 + [10, 15], "Fireball cast. One level 3 slot spent. Fire damage roll: 16.", [32, 36, 40]),
+        (60, cast, [2] * 7 + [5, 6, 7], "You rolled 27 fire damage and spent one level 3 spell slot.", [13, 34, 40]),
+        (
+            61,
+            attack,
+            [9, 6],
+            "Spark Lance: hit. Attack roll: 14. Lightning damage roll: 7. One charge spent.",
+            [33, 40, 40],
+        ),
+        (62, attack, [0], "Spark Lance: miss. Attack roll: 5. One charge spent.", [40, 40, 40]),
+        (63, cast, [1] * 8 + [10, 15], "You rolled 16 fire damage and spent one level 3 spell slot.", [32, 36, 40]),
     ):
         scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"field-{channel}")
         actor = Actor(scope.guild_id, channel, PLAYER.user_id)
@@ -923,7 +930,7 @@ async def combat_checks(bot, store, stage):
         other = Actor(scope.guild_id, 61 if channel == 60 else 60, PLAYER.user_id)
         key = {"facts.manifest.scope": scope.dict()}
         db = bot.mdb
-        encounter = combat_encounter(scope)
+        encounter = combat_encounter(scope).copy(update={"public_result": False})
         if stage == "before":
             pc = local_pc(2)
             pc = pc.copy(
@@ -1057,6 +1064,283 @@ async def combat_checks(bot, store, stage):
     )
 
 
+async def narration_checks(bot, store, stage):
+    """T11 and scoped T31/T33 through the registered callback. Reuse all IDs apart from channel and campaign."""
+    from unittest.mock import patch
+
+    from ai_dm.exploration import VisibleEffect
+    from ai_dm.integrations.provider import Request as ModelRequest
+    from ai_dm.prompts import NARRATION_SYSTEM
+
+    cog = bot.get_cog("ManagedCommands")
+    callback = bot.get_slash_command("avrae-dm")
+    attack = "I attack the goblin with my Spark Lance."
+    cast = "I cast Fireball at the goblin."
+    search = "I carefully search the bookshelf."
+    door = "Inspect the door"
+    random = "d20.expression.random.randrange"
+    db = bot.mdb
+    miss = "A party member fires a Spark Lance. It misses the goblin."
+    hit = "A party member fires a Spark Lance. It hits the goblin."
+    blast = "A party member casts Fireball. The blast catches the targeted goblin."
+    shelf = "A party member examines the bookshelf. The shelf briefly glows."
+    flash = "A party member examines the door. A light flashes on the door."
+    descriptive = {
+        miss: "A party member fires a Spark Lance, but the shot misses the goblin.",
+        hit: "A party member fires a Spark Lance and strikes the goblin.",
+        blast: "A party member casts Fireball, catching the targeted goblin in the blast.",
+        shelf: "As a party member examines the bookshelf, the shelf briefly glows.",
+        flash: "A light flashes on the door as a party member examines it.",
+    }
+
+    async def send(actor, action, private, public, failure=None):
+        inter = synthetic_interaction(cog, actor, 403, fail=failure == "private_send", action=action)
+        if failure == "party_send":
+            inter.channel.send.side_effect = TimeoutError("unknown delivery")
+        await callback.invoke(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+        if private is None:
+            inter.followup.send.assert_not_awaited()
+        else:
+            inter.followup.send.assert_awaited_once_with(private, ephemeral=True)
+        if public is None:
+            inter.channel.send.assert_not_awaited()
+        else:
+            inter.channel.send.assert_awaited_once()
+            sent = inter.channel.send.await_args
+            check.assertEqual(sent.args, (public,))
+            check.assertEqual(sent.kwargs["allowed_mentions"].to_dict(), {"parse": []})
+
+    for channel, failure, action, fact, owner_status, party_status in (
+        (70, None, attack, hit, "delivered", "delivered"),
+        (71, "injection", attack, miss, "delivered", "delivered"),
+        (72, "provider", cast, blast, "delivered", "delivered"),
+        (73, "party_send", attack, miss, "delivered", "uncertain"),
+        (74, "party_claim", attack, hit, "delivered", "queued"),
+        (75, "ack", attack, miss, "delivered", "sending"),
+        (76, "private_send", attack, miss, "uncertain", "delivered"),
+        (77, "revoked", attack, miss, "delivered", "queued"),
+        (78, "duplicate", attack, miss, "delivered", "delivered"),
+        (79, "after_claim", attack, miss, "delivered", "uncertain"),
+        (80, "dispatch_timeout", attack, miss, "delivered", "uncertain"),
+        (81, "private_claim", cast, blast, "queued", "delivered"),
+        (82, "unknown", attack, None, "delivered", None),
+        (83, "legacy", attack, None, "queued", None),
+        (84, None, search, shelf, "delivered", "delivered"),
+        (85, "failed_check", search, None, "delivered", None),
+        (86, "private", search, None, "delivered", None),
+        (87, "party_claim", door, flash, "delivered", "queued"),
+        (88, "after_claim", search, shelf, "delivered", "uncertain"),
+    ):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"arena-{channel}")
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        exploring = action in (search, door)
+        phase = Phase(action_id="explore:403" if exploring else "combat:403", phase_id="resolve")
+        key = {**scope.query(), **phase.query()}
+        party_key = {**key, "phase.phase_id": "party"}
+        arena = {"facts.manifest.scope": scope.dict()}
+        collection = db.dm_scenes if exploring else db.dm_combat_state
+        if action == cast:
+            draws, private = [2] * 7 + [5, 6, 7], "You rolled 27 fire damage and spent one level 3 spell slot."
+        elif action == search:
+            draws = [2, 9]
+            private = (
+                "Investigation 14. Failure." if failure == "failed_check" else "Investigation 14. Success. A blue seal."
+            )
+        elif action == door:
+            draws, private = [16, 4], "DEX save 10. Success. A wire glints."
+        elif fact == hit:
+            draws, private = [9, 6], "Spark Lance: hit. Attack roll: 14. Lightning damage roll: 7. One charge spent."
+        else:
+            draws, private = [0], "Spark Lance: miss. Attack roll: 5. One charge spent."
+        observed = []
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def complete(request):
+            observed.append((
+                await store.recorded(actor, scope, phase),
+                await store.read(actor, scope),
+                await db.dm_outbox.find_one(key),
+                await db.dm_outbox.find_one(party_key),
+            ))
+            if failure == "provider":
+                raise TimeoutError("sensitive provider error")
+            if failure == "injection":
+                return '{"style":"narrative","loot":"gold","hit":true,"hp":99,"secret":"hidden"}'
+            if failure in ("revoked", "duplicate"):
+                started.set()
+                await resume.wait()
+            return '{"style":"narrative"}'
+
+        model = SimpleNamespace(complete=AsyncMock(side_effect=complete))
+        cog.service.gameplay = GameplayService(store, narrator=model)
+        if stage == "before":
+            pc = local_pc(2)
+            pc = pc.copy(
+                update={
+                    "staged": pc.staged.copy(
+                        update={
+                            "slots": {"3": 2},
+                            "max_slots": {"3": 2},
+                            "proficiencies": ("dexteritySave", "investigation"),
+                        }
+                    )
+                }
+            )
+            # No public opt-in on either default fixture. These are concrete visible effects, never owner clues.
+            if exploring:
+                scene = exploration_scene(scope, 15 if failure == "failed_check" else 14, "A blue seal.")
+                cues = (
+                    VisibleEffect(instance_id="shelf", definition_id="search", success=True, cue="shelf_glow"),
+                    VisibleEffect(instance_id="door", definition_id="trap", success=True, cue="door_light"),
+                )
+                scene = scene.copy(update={"visible_effects": cues})
+                if failure == "private":
+                    scene = scene.copy(update={"public_result": False})
+                fixture = {"scenes": (scene,)}
+            else:
+                encounter = combat_encounter(scope)
+                if failure == "unknown":
+                    encounter = encounter.copy(update={"public_result": None})
+                fixture = {"encounter": encounter}
+            arrows = Item(
+                scope=scope,
+                owner_id=actor.user_id,
+                character_id="same",
+                rules=RULES,
+                kind="arrows",
+                definition_id="arrows",
+                version="v1",
+                instance_id="stack",
+                quantity=channel - 60,
+            )
+            await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc,), loot=(arrows,), **fixture)
+            if failure == "legacy":
+                await collection.update_one(arena, {"$unset": {"public_result": ""}})
+            await command(cog, actor, ASSOCIATED, "associate my character", 401)
+            state = await store.read(actor, scope)
+            await store.change_inventory(actor, inventory_request(state, 402, kind="claim", instance_id="stack"))
+
+        before = await snapshot(bot)
+        with patch(random, side_effect=AssertionError) as dice:
+            for fail in (True, False):
+                await command(cog, actor, f"Arrows: {channel - 60}", "How many arrows do I have?", 404, fail)
+            dice.assert_not_called()
+        check.assertEqual(await snapshot(bot), before)
+        model.complete.assert_not_awaited()
+
+        if stage == "before":
+            public = fact if failure in ("provider", "injection") else descriptive.get(fact)
+            with patch(random, side_effect=draws) as dice:
+                if failure in ("private_claim", "party_claim", "legacy", "ack"):
+                    transition = store.transition
+
+                    async def interrupt(player, route, destination, target, **kwargs):
+                        party = destination.phase_id == "party"
+                        if failure == "ack":
+                            if party and target == "delivered":
+                                raise TimeoutError()
+                        elif target == "sending" and party == (failure == "party_claim"):
+                            raise TimeoutError()
+                        return await transition(player, route, destination, target, **kwargs)
+
+                    with patch.object(store, "transition", side_effect=interrupt):
+                        await send(
+                            actor,
+                            action,
+                            DENIAL if failure == "legacy" else None if owner_status == "queued" else private,
+                            None if party_status == "queued" else public,
+                        )
+                    if failure == "legacy":
+                        await db.dm_outbox.update_one(key, {"$unset": {"public_result": ""}})
+                        await db.dm_action_journal.update_one(key, {"$unset": {"public_result": ""}})
+                        await collection.update_one(arena, {"$set": {"public_result": True}})
+                elif failure in ("revoked", "duplicate"):
+                    first = asyncio.create_task(
+                        send(actor, action, DENIAL if failure == "duplicate" else private, None)
+                    )
+                    try:
+                        await asyncio.wait_for(started.wait(), 5)
+                        if failure == "revoked":
+                            await collection.update_one(arena, {"$set": {"public_result": False}})
+                        else:
+                            await send(actor, action, private, fact)
+                    finally:
+                        resume.set()
+                        await first
+                elif failure == "dispatch_timeout":
+                    with patch.object(store, "public_dispatch", side_effect=TimeoutError) as guard:
+                        await send(actor, action, private, None)
+                    guard.assert_awaited_once()
+                elif failure == "after_claim":
+                    resolve = store.authority.resolve
+                    revoked = []
+
+                    async def revoke_after_claim(player):
+                        grant = await resolve(player)
+                        if await db.dm_outbox.find_one({**party_key, "status": "sending"}):
+                            change = await collection.update_one(arena, {"$set": {"public_result": False}})
+                            revoked.append(change.modified_count)
+                        return grant
+
+                    with patch.object(store.authority, "resolve", side_effect=revoke_after_claim):
+                        await send(actor, action, private, None)
+                    check.assertEqual(revoked, [1])
+                    await collection.update_one(arena, {"$set": {"public_result": True}})
+                else:
+                    await send(actor, action, private, public, failure)
+                check.assertEqual(dice.call_count, len(draws))
+            if fact is not None:
+                model.complete.assert_awaited_once_with(ModelRequest("narration-v2", NARRATION_SYSTEM, fact, 16))
+                ((recorded, committed, owner, party),) = observed
+                check.assertEqual(recorded, await store.recorded(actor, scope, phase))
+                check.assertEqual(committed, await store.read(actor, scope))
+                check.assertEqual((owner["status"], owner["public_result"]), ("queued", False))
+                check.assertEqual((party["status"], party["public_result"]), ("queued", True))
+            else:
+                model.complete.assert_not_awaited()
+            model.complete.reset_mock()
+
+        entry = await store.recorded(actor, scope, phase)
+        state = await store.read(actor, scope)
+        check.assertEqual((entry.committed_revision, state.revision, entry.scope), (3, 3, scope))
+        faces = entry.faces if exploring else [face for group in entry.faces for face in group]
+        check.assertEqual(list(faces), [draw + 1 for draw in draws])
+        check.assertEqual(state.character.sheet.counters[0].value, int(action != attack))
+        check.assertEqual(state.character.sheet.slots["3"], 1 if action == cast else 2)
+        check.assertEqual(await db.dm_action_journal.count_documents(scope.query()), 3)
+        check.assertEqual(await db.dm_outbox.count_documents(scope.query()), 3 + int(party_status is not None))
+        check.assertEqual(await db.dm_inventory.count_documents(scope.query()), 1)
+        with patch(random, side_effect=AssertionError) as dice:
+            if stage == "after" and failure in ("private_claim", "party_claim", "legacy"):
+                wrong_action = search if exploring else attack if action == cast else cast
+                await command(cog, actor, DENIAL, wrong_action, 403)
+                await send(
+                    actor,
+                    action,
+                    private if owner_status == "queued" else None,
+                    fact if party_status == "queued" else None,
+                )
+                owner_status = "delivered"
+                if party_status:
+                    party_status = "delivered"
+            before = await snapshot(bot)
+            if "queued" not in (owner_status, party_status) or failure == "revoked":
+                await command(cog, actor, DENIAL, action, 403)
+            dice.assert_not_called()
+            model.complete.assert_not_awaited()
+            check.assertEqual(await snapshot(bot), before)
+        owner = await db.dm_outbox.find_one(key)
+        party = await db.dm_outbox.find_one(party_key)
+        check.assertEqual((owner["status"], owner.get("public_result", False)), (owner_status, False))
+        check.assertEqual(
+            party and (party["status"], party["public_result"]), (party_status, True) if party_status else None
+        )
+        check.assertEqual(await store.recorded(actor, scope, phase), entry)
+        check.assertEqual(await store.read(actor, scope), state)
+    print("PASS T11/G01/G02 and scoped T31/T33/O02:", stage, "independent private and observable party recovery")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -1074,8 +1358,13 @@ async def verify(bot, stage):
     await interpretation(bot, stage)
     await validation(bot, store, stage)
     await inventory_checks(bot, store, stage)
+    # Even with narration enabled, no private discovery, roll or resource goes to the provider.
+    narrator = SimpleNamespace(complete=AsyncMock())
+    bot.get_cog("ManagedCommands").service.gameplay = GameplayService(store, narrator=narrator)
     await exploration_checks(bot, store, stage)
     await combat_checks(bot, store, stage)
+    narrator.complete.assert_not_awaited()
+    await narration_checks(bot, store, stage)
 
 
 def run(stage):

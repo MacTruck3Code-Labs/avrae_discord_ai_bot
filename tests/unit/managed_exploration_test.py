@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from ai_dm.commands import DENIAL, UNSUPPORTED
 from ai_dm.gameplay import GameplayService
 from ai_dm.exploration import ExplorationEntry, Scene, prepare, resolve
+from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from tests.unit.managed_avrae_test import state
@@ -29,6 +30,31 @@ SAVE = dict(kind="save", ability="wis", dc=dict(DC, origin="approved"))
 
 
 class ExplorationTests(TestCase):
+    def test_only_a_pinned_visible_effect_can_be_shared(self):
+        original = scene(rule(resolution=dict(kind="automatic")), clues=(CLUE,))
+        cue = dict(instance_id="shelf", definition_id="general", success=True, cue="shelf_glow")
+        for invalid in (
+            [cue, cue],
+            [dict(cue, cue="door_light")],
+            [dict(cue, instance_id="other")],
+            [dict(cue, definition_id="other")],
+            [dict(cue, text="Invented treasure")],
+        ):
+            with self.assertRaises(ValidationError):
+                Scene.parse_obj(dict(original.dict(), visible_effects=invalid))
+        shared = Scene.parse_obj(dict(original.dict(), visible_effects=[cue]))
+        entry = resolve(state(), prepare(state(), shared, SEARCH, 1), shared)
+        self.assertEqual(entry.observable(shared), Fact.SHELF)
+        self.assertEqual(entry.discoveries, ("mark",))
+        self.assertIsNone(entry.observable(original))
+        for policy in (None, False):
+            private = shared.copy(update={"public_result": policy})
+            self.assertIsNone(entry.observable(private))
+            prior = resolve(state(), prepare(state(), private, SEARCH, 1), private)
+            self.assertIsNone(prior.observable(shared))
+        legacy = ExplorationEntry.parse_obj(entry.dict(exclude={"visible_effect"}))
+        self.assertIsNone(legacy.observable(shared))
+
     def test_trusted_dc_passives_and_visibility_only(self):
         for invalid in (dict(dc=DC), dict(dc=None), dict(ability="death"), dict(modifier=20)):
             with self.assertRaises(ValidationError):
@@ -172,13 +198,14 @@ class CommandTests(IsolatedAsyncioTestCase):
         store.play.assert_not_awaited()
         fixture = scene(rule(resolution=dict(kind="automatic")), clues=(CLUE,))
         entry = resolve(state(), prepare(state(), fixture, SEARCH, 11), fixture)
-        store.play.return_value = (entry, "A private seal.")
+        store.play.return_value = (entry, "A private seal.", None)
         store.transition.return_value = SimpleNamespace(
             scope=entry.scope,
             phase=entry.phase,
             actor_id=entry.actor_id,
             character_id=entry.character_id,
             status="sending",
+            public_result=False,
         )
         authority.resolve.side_effect = [GRANT, GRANT, GRANT, replace(GRANT, character_id="other")]
         await request("Search the bookshelf", DENIAL)

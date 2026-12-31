@@ -216,6 +216,7 @@ class Entry(Checkpoint):
 
 
 class Delivery(Record):
+    public_result: StrictBool = False
     scope: Scope
     actor_id: DiscordId
     character_id: Identifier

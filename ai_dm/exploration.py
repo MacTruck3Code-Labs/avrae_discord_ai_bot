@@ -2,10 +2,11 @@
 
 from typing import Literal
 
-from pydantic import Field, StrictInt, conint, constr, root_validator
+from pydantic import Field, StrictBool, StrictInt, conint, constr, root_validator
 
 from ai_dm.database.models import Entry, Identifier, Phase, PlayerState, Record
 from ai_dm.intent import Explore
+from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.rules import Check, Definition, NoRoll, Passive, Save, Subject, select
@@ -22,7 +23,18 @@ class Clue(Record):
     text: ClueText
 
 
+class VisibleEffect(Record):
+    """Trusted synthetic scene cue bound to a particular resolution, independent of owner clues."""
+
+    instance_id: Identifier
+    definition_id: Identifier
+    success: StrictBool
+    cue: Literal["shelf_glow", "door_light"]
+
+
 class Scene(Record):
+    public_result: StrictBool | None = True
+    visible_effects: tuple[VisibleEffect, ...] = ()
     scene_id: Identifier
     facts: SceneFacts
     effects: tuple[Passive, ...]
@@ -48,6 +60,21 @@ class Scene(Record):
                 or rule.instance_id not in (None, clue.instance_id)
             ):
                 raise ValueError("Unbound clue")
+        cues = values["visible_effects"]
+        if len(cues) > 8 or len({(c.instance_id, c.definition_id, c.success) for c in cues}) != len(cues):
+            raise ValueError("Ambiguous visible effects")
+        for cue in cues:
+            subject = subjects.get(cue.instance_id)
+            rule = definitions.get(cue.definition_id)
+            target = "bookshelf" if cue.cue == "shelf_glow" else "door"
+            if (
+                not subject
+                or not rule
+                or subject.target != target
+                or rule.target != target
+                or rule.instance_id not in (None, cue.instance_id)
+            ):
+                raise ValueError("Unbound visible effect")
         known = values["discovered"]
         if len(known) != len(set(known)) or not set(known) <= {c.clue_id for c in clues if c.visibility == "owner"}:
             raise ValueError("Invalid discovery")
@@ -65,6 +92,7 @@ class Attempt(Entry):
 
 
 class ExplorationEntry(Attempt):
+    visible_effect: VisibleEffect | None = None
     faces: tuple[conint(strict=True, ge=1, le=20), ...]
     discoveries: tuple[Identifier, ...]
 
@@ -105,7 +133,7 @@ class ExplorationEntry(Attempt):
             return test.kind == "automatic"
         return self.rolls[0].total >= test.dc.value
 
-    def summary(self, scene: Scene) -> str:
+    def validate_scene(self, scene: Scene) -> None:
         """Recheck the pin, owner, winning definition and earned IDs even for queued recovery."""
         facts = scene.facts
         if (
@@ -120,6 +148,9 @@ class ExplorationEntry(Attempt):
             or self.discoveries != self.earned(scene)
         ):
             raise Denied()
+
+    def summary(self, scene: Scene) -> str:
+        self.validate_scene(scene)
         test = self.definition.resolution
         if isinstance(test, NoRoll):
             message = "No check needed." if self.success else "That is impossible here."
@@ -128,6 +159,29 @@ class ExplorationEntry(Attempt):
             label = test.skill.capitalize() if isinstance(test, Check) else f"{test.ability.upper()} save"
             message = f"{label} {roll.total}. " + ("Success." if self.success else "Failure.")
         return " ".join([message, *(clue.text for clue in scene.clues if clue.clue_id in self.discoveries)])
+
+    def effect(self, scene: Scene) -> VisibleEffect | None:
+        if (
+            scene.public_result is not True
+            or self.subject.visible is not True
+            or self.subject not in scene.facts.subjects
+        ):
+            return None
+        return next(
+            (
+                cue
+                for cue in scene.visible_effects
+                if cue.instance_id == self.subject.instance_id
+                and cue.definition_id == self.definition.definition_id
+                and cue.success == self.success
+            ),
+            None,
+        )
+
+    def observable(self, scene: Scene) -> Fact | None:
+        if self.visible_effect is None or self.visible_effect != self.effect(scene):
+            return None
+        return Fact.SHELF if self.visible_effect.cue == "shelf_glow" else Fact.DOOR
 
     def earned(self, scene: Scene) -> tuple[str, ...]:
         if not self.success:
@@ -185,4 +239,4 @@ def resolve(state: PlayerState, attempt: Attempt, scene: Scene) -> ExplorationEn
         roll, faces = Detached(state).exploration(test, attempt.effects)
         rolls = (roll,)
     entry = ExplorationEntry(**attempt.dict(exclude={"rolls"}), rolls=rolls, faces=faces, discoveries=())
-    return entry.copy(update={"discoveries": entry.earned(scene)})
+    return entry.copy(update={"discoveries": entry.earned(scene), "visible_effect": entry.effect(scene)})
