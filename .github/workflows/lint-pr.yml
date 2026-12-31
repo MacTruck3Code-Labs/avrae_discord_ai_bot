@@ -13,7 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v5
@@ -39,12 +41,14 @@ jobs:
       - name: Setup flake8 annotations
         uses: rbialon/flake8-annotations@v1
 
-      - name: Lint with flake8
+      - name: Lint changed Python files
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # stop the build if there are Python syntax errors or undefined names
-          git diff -u origin/master HEAD | flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --diff
-          # exit-zero treats all errors as warnings. We use a line length of 120
-          git diff -u origin/master HEAD | flake8 . --count --exit-zero --max-line-length=120 --statistics --diff
+          set -euo pipefail
+          git diff --name-only -z --diff-filter=ACMRT "$BASE_SHA...HEAD" -- '*.py' |
+            xargs -0 -r -t flake8 --count --show-source --statistics --
 
       - name: Ensure code is blackified
         run: |

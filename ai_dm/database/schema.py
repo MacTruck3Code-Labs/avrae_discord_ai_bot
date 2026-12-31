@@ -1,0 +1,75 @@
+"""Additive v1 initialization. Index conflicts, duplicate data and future versions fail startup."""
+
+from contextlib import asynccontextmanager
+
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import IndexModel
+from pymongo.errors import DuplicateKeyError, OperationFailure
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
+
+
+class Conflict(Exception):
+    """Duplicate key or conflicting write. Re-read the scoped record before deciding what to do."""
+
+
+@asynccontextmanager
+async def transaction(db: AsyncIOMotorDatabase):
+    # Single attempt. Never re-execute application code on an ambiguous commit.
+    try:
+        async with await db.client.start_session() as session:
+            async with session.start_transaction(
+                read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"), max_commit_time_ms=5000
+            ):
+                yield session
+    except DuplicateKeyError:
+        raise Conflict() from None
+    except OperationFailure as exc:
+        if exc.code == 112 and not exc.has_error_label("UnknownTransactionCommitResult"):
+            raise Conflict() from None
+        raise
+
+
+SCOPE = ("scope.guild_id", "scope.channel_id", "scope.campaign_id")
+ACTION = (*SCOPE, "phase.action_id")
+PHASE = (*ACTION, "phase.phase_id")
+
+
+def unique(*fields, **options):
+    return IndexModel([(field, 1) for field in fields], unique=True, **options)
+
+
+INDEXES = {
+    "dm_campaigns": [unique("scope.guild_id", "scope.channel_id"), unique("scope.guild_id", "scope.campaign_id")],
+    "dm_character_state": [unique(*SCOPE, "character_id"), unique(*SCOPE, "owner_id")],
+    "dm_action_journal": [
+        unique(*ACTION, partialFilterExpression={"previous_phase_id": None}),
+        unique(*PHASE),
+        unique(*SCOPE, "interaction_id"),
+        unique(*SCOPE, "committed_revision"),
+    ],
+    "dm_outbox": [
+        unique(*PHASE),
+        IndexModel([(key, 1) for key in (*SCOPE, "actor_id", "status")]),
+    ],
+}
+
+
+async def migrate(db: AsyncIOMotorDatabase) -> None:
+    hello = await db.client.admin.command("hello")
+    if hello.get("setName") != "avrae-rs" or not hello.get("isWritablePrimary"):
+        raise RuntimeError("Managed persistence requires the writable avrae-rs primary")
+    key = {"_id": "managed"}
+    schema = await db.dm_schema.find_one(key)
+    if schema is not None and (type(schema.get("version")) is not int or schema["version"] != 1):
+        raise RuntimeError("Unsupported managed schema")
+    for name, indexes in INDEXES.items():
+        await db[name].create_indexes(indexes)
+    # Record completion only after all indexes exist. Verify a real transaction even on restart.
+    async with transaction(db) as session:
+        await db.dm_schema.update_one(
+            {**key, "version": 1}, {"$setOnInsert": {"version": 1}}, upsert=True, session=session
+        )
+        await db.selfhost_health.update_one(
+            {"_id": "managed"}, {"$set": {"transactions": True}}, upsert=True, session=session
+        )

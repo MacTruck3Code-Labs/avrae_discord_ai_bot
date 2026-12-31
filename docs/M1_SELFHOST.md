@@ -1,5 +1,8 @@
 # M1.1 isolated self-host readiness environment
 
+[M1.3](M1_PERSISTENCE.md) adds mandatory managed schema initialization and a transaction
+check before readiness. The native and PR smoke tests now also exercise campaign recovery.
+
 Refs [Issue #2](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/2), T01, T34,
 O03. This path establishes **headless readiness only**. It does not authenticate to Discord, process
 player commands, install the production bot, or prove later campaign action transactions. The inherited

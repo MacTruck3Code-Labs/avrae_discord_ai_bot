@@ -1,0 +1,222 @@
+"""Only trusted services prepare mutations. Discord receives the read-only authority."""
+
+from typing import Literal
+
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import ReturnDocument
+
+from ai_dm.database.models import (
+    Campaign,
+    CampaignState,
+    Character,
+    Checkpoint,
+    Delivery,
+    Entry,
+    Phase,
+    PlayerState,
+    Scope,
+)
+from ai_dm.database.schema import Conflict, migrate, transaction
+from ai_dm.permissions import Actor, Denied, Grant
+
+
+def _route(actor: Actor) -> dict:
+    if not isinstance(actor, Actor) or not actor.valid():
+        raise Denied()
+    return {"scope.guild_id": actor.guild_id, "scope.channel_id": actor.channel_id}
+
+
+async def _binding(db, actor: Actor, session) -> tuple[CampaignState, Character | None]:
+    document = await db.dm_campaigns.find_one(_route(actor), {"_id": 0}, session=session)
+    if document is None or not isinstance(document.get("scope"), dict):
+        raise Denied()
+    campaign = CampaignState.parse_obj(document)
+    if campaign.scope.guild_id != actor.guild_id or campaign.scope.channel_id != actor.channel_id:
+        raise Denied()
+    row = await db.dm_character_state.find_one(
+        {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0}, session=session
+    )
+    if row is None:
+        return campaign, None
+    # Dotted Mongo predicates can match arrays and numerically equal floats.
+    # Validate the actual stored binding before granting access to this PC.
+    scope = row.pop("scope", None)
+    if not isinstance(scope, dict) or Scope.parse_obj(scope) != campaign.scope:
+        raise Denied()
+    return campaign, Character.parse_obj(row)
+
+
+class MongoAuthority:
+    def __init__(self, db: AsyncIOMotorDatabase):
+        self._db = db
+
+    async def resolve(self, actor: Actor) -> Grant | None:
+        async with transaction(self._db) as session:
+            campaign, pc = await _binding(self._db, actor, session)
+            role = campaign.role(actor.user_id)
+            if pc is None and role is None:
+                return None
+            # PyMongo returns bson.Int64 for Discord snowflakes. Normalize only after strict validation.
+            return Grant(
+                actor,
+                campaign.scope.campaign_id,
+                int(campaign.revision),
+                pc.character_id if pc else None,
+                int(pc.owner_id) if pc else None,
+                role,
+            )
+
+
+class Store:
+    def __init__(self, db: AsyncIOMotorDatabase):
+        self._db = db
+        self.authority = MongoAuthority(db)
+
+    @classmethod
+    async def open(cls, db: AsyncIOMotorDatabase) -> "Store":
+        await migrate(db)
+        return cls(db)
+
+    async def provision(self, campaign: Campaign, characters: tuple[Character, ...]) -> None:
+        """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
+        initial = CampaignState(**campaign.dict(), revision=0)
+        records = [{**Character.parse_obj(pc.dict()).dict(), "scope": initial.scope.dict()} for pc in characters]
+        async with transaction(self._db) as session:
+            await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
+            for record in records:
+                await self._db.dm_character_state.insert_one(record, session=session)
+
+    async def _player(self, actor: Actor, scope: Scope, session) -> tuple[CampaignState, Character]:
+        campaign, pc = await _binding(self._db, actor, session)
+        if campaign.scope != scope or pc is None or pc.owner_id != actor.user_id:
+            raise Denied()
+        return campaign, pc
+
+    async def read(self, actor: Actor, scope: Scope) -> PlayerState:
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            pending = campaign.pending
+            if pending and not await self._db.dm_action_journal.find_one(
+                {
+                    **campaign.scope.query(),
+                    **pending.query(),
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                },
+                {"_id": 1},
+                session=session,
+            ):
+                pending = None
+            return PlayerState(
+                scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=pending
+            )
+
+    async def commit(self, actor: Actor, prepared: Checkpoint) -> Entry:
+        result = Checkpoint.parse_obj(prepared.dict())
+        _route(actor)
+        entry = Entry(**result.dict(), actor_id=actor.user_id, committed_revision=result.revision + 1)
+        delivery = Delivery(
+            scope=result.scope,
+            actor_id=actor.user_id,
+            character_id=result.character_id,
+            phase=result.phase,
+            status="queued",
+        )
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, result.scope, session)
+            if result.character_id != pc.character_id:
+                raise Denied()
+            if result.rules != campaign.rules or result.revision != campaign.revision:
+                raise Conflict()
+            if result.previous_phase_id is None:
+                if campaign.pending is not None:
+                    raise Conflict()
+            else:
+                previous = Phase(action_id=result.phase.action_id, phase_id=result.previous_phase_id)
+                if campaign.pending != previous or not await self._db.dm_action_journal.find_one(
+                    {
+                        **result.scope.query(),
+                        **previous.query(),
+                        "actor_id": actor.user_id,
+                        "character_id": pc.character_id,
+                        "committed_revision": result.revision,
+                        "waiting": True,
+                        "rules": result.rules.dict(),
+                    },
+                    {"_id": 1},
+                    session=session,
+                ):
+                    raise Conflict()
+            changed = await self._db.dm_campaigns.update_one(
+                {**result.scope.query(), "revision": result.revision, "rules": result.rules.dict()},
+                {"$inc": {"revision": 1}, "$set": {"pending": result.phase.dict() if result.waiting else None}},
+                session=session,
+            )
+            if changed.matched_count != 1:
+                raise Conflict()
+            updated = await self._db.dm_character_state.update_one(
+                {**result.scope.query(), "owner_id": actor.user_id, "character_id": pc.character_id},
+                {"$set": {"hp": result.hp}},
+                session=session,
+            )
+            if updated.matched_count != 1:
+                raise Conflict()
+            await self._db.dm_action_journal.insert_one(entry.dict(), session=session)
+            await self._db.dm_outbox.insert_one(delivery.dict(), session=session)
+        return entry
+
+    async def recorded(self, actor: Actor, scope: Scope, phase: Phase) -> Entry | None:
+        """Use after restart or uncertain commit. No recalculation or implicit delivery."""
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            doc = await self._db.dm_action_journal.find_one(
+                {
+                    **campaign.scope.query(),
+                    **Phase.parse_obj(phase.dict()).query(),
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                },
+                {"_id": 0},
+                session=session,
+            )
+            return Entry.parse_obj(doc) if doc else None
+
+    async def outstanding(self, actor: Actor, scope: Scope) -> list[Delivery]:
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            cursor = self._db.dm_outbox.find(
+                {
+                    **campaign.scope.query(),
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                    "status": {"$in": ["queued", "sending", "uncertain"]},
+                },
+                {"_id": 0},
+                session=session,
+            )
+            return [Delivery.parse_obj(row) async for row in cursor]
+
+    async def transition(
+        self, actor: Actor, scope: Scope, phase: Phase, target: Literal["sending", "delivered", "uncertain"]
+    ) -> Delivery:
+        """Claim once before I/O. Never automatically requeue an ambiguous send."""
+        if target not in ("sending", "delivered", "uncertain"):
+            raise Conflict()
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            row = await self._db.dm_outbox.find_one_and_update(
+                {
+                    **campaign.scope.query(),
+                    **Phase.parse_obj(phase.dict()).query(),
+                    "actor_id": actor.user_id,
+                    "character_id": pc.character_id,
+                    "status": "queued" if target == "sending" else "sending",
+                },
+                {"$set": {"status": target}},
+                projection={"_id": 0},
+                return_document=ReturnDocument.AFTER,
+                session=session,
+            )
+            if row is None:
+                raise Conflict()
+            return Delivery.parse_obj(row)
