@@ -2010,7 +2010,13 @@ async def initiative_checks(bot, store, stage):
         before = await snapshot(bot)
         if channel == 111:
             for number, (who, phrase) in enumerate(
-                ((actor, end), (actor, attack), (actor, "Refresh my character"), (peer, respond)),
+                (
+                    (actor, end),
+                    (actor, attack),
+                    (actor, "Refresh my character"),
+                    (peer, respond),
+                    (actor, "move 5 feet east"),
+                ),
                 640 if stage == "before" else 650,
             ):
                 await command(cog, who, DENIAL, phrase, number)
@@ -2304,6 +2310,273 @@ async def shared_view_checks(bot, store):
     print("PASS T13/G05: shared target, late revocation and linked PC area preflight")
 
 
+def desk_encounter(scope):
+    """Original T13 fixture for reuse by a future read-only renderer. North is decreasing y."""
+    from ai_dm.combat import Encounter
+
+    scene = initiative_encounter(scope).dict()
+    for view in (scene, *scene["others"]):
+        view.update(clear_path=None, area_complete=None)
+        view["facts"]["subjects"][0]["distance"] = None
+    for npc in scene["targets"]:
+        npc["from_center"] = None
+    positions = {"same": (2, 6), "friend": (1, 12), "aim": (6, 6), "hidden": (10, 6), "beyond": (11, 6)}
+    scene["grid"] = dict(
+        version="ground-v1",
+        width=24,
+        height=16,
+        complete=True,
+        terrain=[dict(cell=(5, 6), kind="low")],  # overturned desk
+        pieces=[dict(actor=key, cell=cell) for key, cell in positions.items()],
+        threats=[dict(npc=t["instance_id"], reach=5, reaction=True) for t in scene["targets"]],
+    )
+    return Encounter(**scene)
+
+
+async def spatial_checks(bot, store, stage):
+    """T13, T15, G03, G05 through the actual managed slash callback."""
+    from unittest.mock import patch
+    from ai_dm.combat import Encounter
+    from ai_dm.commands import GEOMETRY, UNSUPPORTED_EFFECT
+    from ai_dm.intent import local_move
+
+    cog = bot.get_cog("ManagedCommands")
+    invoke = bot.get_slash_command("avrae-dm").invoke
+    provider = SimpleNamespace(complete=AsyncMock(return_value='{"style":"plain"}'))
+    cog.service.gameplay = GameplayService(store, narrator=provider)
+    cog.service.provider = provider
+    dice = "d20.expression.random.randrange"
+    attack = "Attack the goblin with Spark Lance"
+    cast = "Cast Fireball at the goblin"
+    move = "I move 15 feet northeast."
+    moved = "You moved 15 feet and spent 15 feet of movement."
+    public_move = "A party member moves."
+    end = "I end my turn."
+    cases = (
+        "front",
+        "flank",
+        "blast",
+        "trigger",
+        "attack_race",
+        "end_race",
+        "private",
+        "revoked",
+        "queued",
+        "stale",
+        "smoke",
+    )
+
+    for channel, case in enumerate(cases, 140):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"desk-{channel}")
+        key = {"facts.manifest.scope": scope.dict()}
+        actor = Actor(scope.guild_id, channel, PLAYER.user_id)
+        peer = Actor(scope.guild_id, channel, PEER.user_id)
+        db = bot.mdb
+        fixture = desk_encounter(scope)
+
+        async def scene():
+            return Encounter.parse_obj(await db.dm_combat_state.find_one(key, {"_id": 0}))
+
+        async def recorded(number):
+            return await store.recorded(actor, scope, Phase(action_id=f"combat:{number}", phase_id="resolve"))
+
+        async def send(number, phrase, private, public=None, who=actor):
+            inter = synthetic_interaction(cog, who, number, action=phrase)
+            await invoke(inter)
+            inter.followup.send.assert_awaited_once_with(private, ephemeral=True)
+            if public:
+                inter.channel.send.assert_awaited_once()
+                check.assertEqual(inter.channel.send.await_args.args, (public,))
+            else:
+                inter.channel.send.assert_not_awaited()
+
+        if stage == "before":
+            pc = local_pc(2)
+            pc = pc.copy(update={"staged": pc.staged.copy(update={"slots": {"3": 1}, "max_slots": {"3": 1}})})
+            friend = pc.copy(update={"character_id": "friend", "owner_id": peer.user_id})
+            if case == "private":
+                fixture = fixture.copy(update={"public_result": False})
+            await store.provision(Campaign(scope=scope, rules=RULES, operators=()), (pc, friend), encounter=fixture)
+            await command(cog, actor, ASSOCIATED, "associate my character", 800)
+            await command(cog, peer, ASSOCIATED, "associate my character", 801)
+        provider.complete.reset_mock()
+
+        if case in ("front", "flank"):
+            flank = case == "flank"
+            if stage == "before":
+                before = await snapshot(bot)
+                with patch(dice, side_effect=AssertionError) as draws:
+                    await command(cog, peer, BLOCKED, move, 803)
+                    await command(cog, actor, BLOCKED, "Move 15 feet east", 804)
+                    await command(cog, actor, BLOCKED, "Move 25 feet north", 805)
+                    with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError):
+                        await command(cog, actor, DENIAL, move, 806)
+                    grant = await cog.service.dispatch(actor, "dm")
+                    await store.reserve_combat(actor, grant, local_move(move), 807)
+                    with check.assertRaises(Denied):
+                        await store.play(actor, grant, local_move("walk 5 feet west"), 807)
+                    check.assertEqual(before, await snapshot(bot))
+                    if flank:
+                        pair = [synthetic_interaction(cog, actor, 808, action=move) for _ in range(2)]
+                        await asyncio.gather(*(invoke(i) for i in pair))
+                        check.assertEqual(sum(i.channel.send.await_count for i in pair), 1)
+                        winner = next(i for i in pair if i.channel.send.await_count)
+                        winner.followup.send.assert_awaited_once_with(moved, ephemeral=True)
+                        check.assertEqual(winner.channel.send.await_args.args, (public_move,))
+                        check.assertEqual((await recorded(808)).path, ((2, 6), (3, 5), (4, 4), (5, 3)))
+                        await command(cog, actor, BLOCKED, "Move 10 feet north", 809)
+                    draws.assert_not_called()
+                provider.complete.assert_not_awaited()
+            if stage == ("after" if flank else "before"):
+                with patch(dice, side_effect=[10, 6] if flank else [10]) as draws:
+                    outcome = "hit" if flank else "miss"
+                    damage = " Lightning damage roll: 7." if flank else ""
+                    await send(
+                        810,
+                        attack,
+                        f"Spark Lance: {outcome}. Attack roll: 15.{damage} One charge spent. Action spent.",
+                        f"A party member fires a Spark Lance. It {'hits' if flank else 'misses'} the goblin.",
+                    )
+                    check.assertEqual(draws.call_count, 2 if flank else 1)
+                provider.complete.assert_awaited_once()
+                check.assertEqual(
+                    provider.complete.await_args.args[0].action,
+                    f"A party member fires a Spark Lance. It {'hits' if flank else 'misses'} the goblin.",
+                )
+            current = await scene()
+            check.assertEqual(current.grid.locate("same"), (5, 3) if flank else (2, 6))
+            check.assertEqual(current.turns.movement, 5 if flank else 20)
+            check.assertEqual(current.targets[0].ac, 14)
+            if flank and stage == "before":
+                check.assertTrue(current.turns.action)
+                continue
+            shot = await recorded(810)
+            check.assertEqual(
+                (shot.geometry.aim.feet, shot.geometry.aim.cover), (15, "none") if flank else (20, "half")
+            )
+            check.assertEqual(shot.rolls[0].total, 15)
+            check.assertEqual(current.targets[0].hp, 33 if flank else 40)
+            check.assertFalse(current.turns.action)
+            check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 0)
+            check.assertEqual((await store.read(peer, scope)).character.sheet.counters[0].value, 1)
+            before = await snapshot(bot)
+            with patch(dice, side_effect=AssertionError) as draws:
+                await command(cog, actor, DENIAL, attack, 810)
+                await command(cog, actor, DENIAL, move, 804)
+                if flank:
+                    await command(cog, actor, DENIAL, move, 808)
+                    await command(cog, actor, DENIAL, "move 5 feet west", 808)
+                draws.assert_not_called()
+            check.assertEqual(before, await snapshot(bot))
+        elif case == "queued":
+            if stage == "before":
+                with patch.object(cog.service.gameplay, "claim", side_effect=TimeoutError):
+                    await command(cog, actor, DENIAL, move, 811)
+            else:
+                await send(811, move, moved, public_move)
+                check.assertFalse(await store.outstanding(actor, scope))
+            check.assertEqual((await scene()).turns.movement, 5)
+            check.assertEqual((await store.read(actor, scope)).revision, 3)
+        elif stage == "before":
+            if case == "blast":
+                await db.dm_combat_state.update_one(key, {"$unset": {"grid.terrain": ""}})
+                await command(cog, actor, GEOMETRY, attack, 818)
+                await db.dm_combat_state.update_one(key, {"$set": {"grid": fixture.grid.dict()}})
+                for number, (index, cell, reply) in enumerate(
+                    (
+                        (0, None, GEOMETRY),
+                        (0, (2, 6), UNSUPPORTED_EFFECT),
+                        (0, (0, 6), None),
+                        (1, (6, 10), UNSUPPORTED_EFFECT),
+                        (1, None, GEOMETRY),
+                    ),
+                    820,
+                ):
+                    await db.dm_combat_state.update_one(key, {"$set": {f"grid.pieces.{index}.cell": cell}})
+                    if not reply:
+                        continue
+                    before = await snapshot(bot)
+                    with patch(dice, side_effect=AssertionError) as draws:
+                        await command(cog, actor, reply, cast, number)
+                        if cell is None:
+                            await command(cog, actor, GEOMETRY, attack, number + 10)
+                            await command(
+                                cog,
+                                actor,
+                                "Can you clarify the route and have the encounter positions and terrain verified?",
+                                move,
+                                number + 20,
+                            )
+                        draws.assert_not_called()
+                    check.assertEqual(before, await snapshot(bot))
+                await db.dm_combat_state.update_one(key, {"$set": {"grid.pieces.1.cell": [1, 12]}})
+                with patch(dice, side_effect=[1] * 8 + [7, 6]) as draws:
+                    await send(
+                        850,
+                        cast,
+                        "You rolled 16 fire damage and spent one level 3 spell slot. Action spent.",
+                        "A party member casts Fireball. The blast catches the targeted goblin.",
+                    )
+                    check.assertEqual(draws.call_count, 10)
+                check.assertEqual([t.hp for t in (await scene()).targets], [32, 32, 40])
+                check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 0)
+            elif case == "trigger":
+                await db.dm_combat_state.update_one(key, {"$set": {"grid.pieces.0.cell": [6, 5]}})
+                before = await snapshot(bot)
+                await command(
+                    cog,
+                    actor,
+                    "This action needs an interruption check I can't resolve. Nothing was spent.",
+                    "move 5 feet north",
+                    851,
+                )
+                check.assertEqual(before, await snapshot(bot))
+            elif case in ("attack_race", "end_race"):
+                record = store._record
+
+                async def race(entry, session):
+                    if entry.interaction_id == 853:
+                        await send(854, move, moved, public_move)
+                    await record(entry, session)
+
+                with patch.object(store, "_record", side_effect=race), patch(dice, side_effect=AssertionError) as draws:
+                    await command(cog, actor, DENIAL, attack if case == "attack_race" else end, 853)
+                    draws.assert_not_called()
+                check.assertEqual((await scene()).turns, fixture.turns.replace(movement=5))
+            elif case == "stale":
+                with patch.object(cog.service.gameplay, "claim", side_effect=TimeoutError):
+                    await command(cog, actor, DENIAL, move, 859)
+                await send(860, end, "You ended your turn in round 1.", "A party member ends their turn.")
+                await send(859, move, moved)
+                check.assertEqual((await scene()).turns.active.character_id, "friend")
+                check.assertEqual((await store.outstanding(actor, scope))[0].status, "queued")
+            elif case == "smoke":
+                await db.dm_combat_state.update_one(key, {"$push": {"grid.terrain": {"cell": [4, 4], "kind": "smoke"}}})
+                await send(861, move, moved)
+                check.assertFalse((await recorded(861)).public_result)
+            elif case == "revoked":
+                dispatch = store.public_dispatch
+
+                async def revoke(player, delivery):
+                    await db.dm_combat_state.update_one(key, {"$set": {"turns.order.0.visible": None}})
+                    return await dispatch(player, delivery)
+
+                with patch.object(store, "public_dispatch", side_effect=revoke) as guard:
+                    await send(855, move, moved)
+                    guard.assert_awaited_once()
+                check.assertEqual((await store.outstanding(actor, scope))[0].status, "uncertain")
+            else:
+                await send(856, move, moved)
+                await send(857, end, "You ended your turn in round 1.")
+                await send(858, "walk 5 feet east", "You moved 5 feet and spent 5 feet of movement.", who=peer)
+                check.assertEqual((await scene()).grid.locate("friend"), (2, 12))
+                check.assertEqual((await scene()).grid.locate("same"), (5, 3))
+            if case != "blast":
+                provider.complete.assert_not_awaited()
+    cog.service.provider = None
+    print("PASS T13/T15/G03/G05:", stage, "desk cover, flank, scoped callbacks, area, pre-exit gate and restart")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -2333,6 +2606,7 @@ async def verify(bot, stage):
     await submission_checks(bot, store, stage)
     if stage == "before":
         await shared_view_checks(bot, store)
+    await spatial_checks(bot, store, stage)
 
 
 def run(stage):
