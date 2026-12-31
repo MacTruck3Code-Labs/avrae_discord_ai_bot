@@ -107,8 +107,8 @@ revision. Preserve all these collections together. Existing campaign
 checkpoints block movement, turn changes and character refresh.
 
 Never send the grid, path, roster or raw journal to a provider or player.
-The grid contains DM-only facts. A future renderer needs its own filtered
-view. Party delivery requires shared visibility of the mover along the path,
+The grid contains DM-only facts. The [optional M3.2a map](M3_MAPS.md) uses a separate trusted
+display policy and a filtered view. Party delivery requires shared visibility of the mover along the path,
 or the acting PC and the same named aim in each view for a shot. Private
 policy, unknown visibility, lost sight or late revocation suppress posting.
 Spatial attacks and bursts carry their committed geometry. Movement receipts
@@ -154,6 +154,6 @@ Scope remains flat, single-cell, voluntary ground movement in closed synthetic
 encounters. Occupied cells remain reserved even at zero HP. No climbing,
 flight, squeezing, ally traversal, alternate diagonals, forced movement,
 invisibility, general melee attacks, arbitrary aim points, 2024 rules,
-map rendering, live Discord, real provider, NPC turns or deployment.
+live Discord, real provider, NPC turns or deployment.
 T15 ready timing, expiry, reaction choices, nested resolution and G03
 interruption handling remain open. Human review and merge are required.

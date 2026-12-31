@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M3.2a [local battle maps](docs/M3_MAPS.md) accompany visible movement in opted-in encounters. Use `/avrae-dm action:Show the battle map` for a private copy.
 - M3.2 [movement and targeting](docs/M3_SPATIAL.md) derives distance, cover and area targets from a provisioned 2014 grid. Try `/avrae-dm action:I move 15 feet northeast.`
 - M3.1 [scoped initiative](docs/M3_INITIATIVE.md) tracks PC turns and action budgets in provisioned headless encounters. Use `/avrae-dm action:I end my turn.` to advance when no decision is pending.
 - M2.7 [private D&D Beyond refresh](docs/M2_REFRESH.md) applies host-reviewed offline Avrae exports after player confirmation.
