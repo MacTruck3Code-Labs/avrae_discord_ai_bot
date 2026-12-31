@@ -6,6 +6,7 @@ from pydantic import Field, StrictBool, conint, root_validator
 
 from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
 from ai_dm.intent import CombatAction
+from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.rules import Attack, Cast, Definition, Subject, select
@@ -26,6 +27,7 @@ class Target(Record):
 
 class Encounter(Record):
     encounter_id: Identifier
+    public_result: StrictBool = False
     facts: SceneFacts
     known_attacks: tuple[Identifier, ...]
     caster_effects: tuple[Identifier, ...]
@@ -43,6 +45,7 @@ class Encounter(Record):
 
 class Attempt(Entry):
     encounter_id: Identifier
+    public_result: StrictBool = False
     request: CombatAction
     definition: Definition
     subject: Subject
@@ -116,7 +119,7 @@ class CombatEntry(Attempt):
                 raise ValueError("Inconsistent damage or result")
         return values
 
-    def summary(self, encounter: Encounter) -> str:
+    def summary(self, encounter: Encounter, *, replayed: bool = False) -> str | PublicOutcome:
         facts = encounter.facts
         if (
             self.scope != facts.manifest.scope
@@ -124,11 +127,17 @@ class CombatEntry(Attempt):
             or self.actor_id != facts.owner_id
             or self.character_id != facts.character_id
             or self.encounter_id != encounter.encounter_id
+            or self.public_result != encounter.public_result
             or self.subject not in facts.subjects
             or self.subject.target != self.request.target
             or self.definition != select(facts.manifest, self.subject, self.request.spell_id, self.request.attack_id)
         ):
             raise Denied()
+        if self.public_result:
+            if self.request.spell_id:
+                return PublicOutcome(Fact.FIREBALL, replayed)
+            fact = {"hit": Fact.HIT, "critical": Fact.CRITICAL, "miss": Fact.MISS}[self.impacts[0].outcome]
+            return PublicOutcome(fact, replayed)
         if self.request.spell_id:
             return f"Fireball cast. One level 3 slot spent. Fire damage roll: {self.rolls[0].total}."
         outcome = self.impacts[0].outcome
@@ -208,6 +217,7 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         rolls=(),
         costs=costs(rule),
         encounter_id=encounter.encounter_id,
+        public_result=encounter.public_result,
         request=request,
         definition=rule,
         subject=aim,

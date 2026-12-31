@@ -179,6 +179,7 @@ class CommandTests(IsolatedAsyncioTestCase):
             actor_id=entry.actor_id,
             character_id=entry.character_id,
             status="sending",
+            public_result=False,
         )
         authority.resolve.side_effect = [GRANT, GRANT, GRANT, replace(GRANT, character_id="other")]
         await request("Search the bookshelf", DENIAL)

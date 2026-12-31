@@ -7,7 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm.database.models import Delivery
-from ai_dm.gameplay import GameplayService, PrivateResult
+from ai_dm.gameplay import GameplayResult, GameplayService
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import (
     Clarify,
@@ -20,6 +20,7 @@ from ai_dm.intent import (
     local_exploration,
     local_inventory,
 )
+from ai_dm.narration import Narration
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.planning import Block, Plan, Planner
 
@@ -79,7 +80,7 @@ class CommandService:
             if not isinstance(combat, CombatAction):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
-            if isinstance(decision, PrivateResult):
+            if isinstance(decision, GameplayResult):
                 return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
@@ -115,7 +116,7 @@ class CommandService:
                 if local_exploration(action) != intent:
                     return UNSUPPORTED
                 decision = await self.gameplay.execute(actor, grant, intent, interaction_id)
-                if isinstance(decision, PrivateResult):
+                if isinstance(decision, GameplayResult):
                     return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
@@ -148,6 +149,28 @@ async def private_reply(interaction, content, **kwargs):
             await interaction.response.send_message(content, ephemeral=True, **kwargs)
     except Exception:
         # No private data, content echo, exception text, or public retry.
+        return False
+    return True
+
+
+async def public_reply(interaction, result: GameplayResult) -> bool:
+    """The first follow-up to an ephemeral defer can inherit its privacy. Use the bound channel explicitly."""
+    scope = result.delivery.scope
+    try:
+        channel = interaction.channel
+        if (
+            not isinstance(result.message, Narration)
+            or not result.delivery.public_result
+            or result.delivery.status != "sending"
+            or result.delivery.phase.action_id != f"combat:{interaction.id}"
+            or result.delivery.phase.phase_id != "resolve"
+            or channel.id != scope.channel_id
+            or channel.guild.id != scope.guild_id
+            or Actor.from_interaction(interaction) != Actor(scope.guild_id, scope.channel_id, result.delivery.actor_id)
+        ):
+            return False
+        await channel.send(result.message.render(), allowed_mentions=disnake.AllowedMentions.none())
+    except Exception:
         return False
     return True
 
@@ -217,17 +240,25 @@ class ManagedCommands(commands.Cog):
             message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
         except Exception:
             message = DENIAL
-        if isinstance(message, (Delivery, PrivateResult)):
-            if isinstance(message, PrivateResult):
+        if isinstance(message, (Delivery, GameplayResult)):
+            if isinstance(message, GameplayResult):
                 service, delivery, content = self.service.gameplay, message.delivery, message.message
             else:
                 service, delivery, content = self.service.associations, message, ASSOCIATED
-            sent = await private_reply(interaction, content)
+            public = isinstance(message, GameplayResult) and delivery.public_result
+            if public:
+                sent = await public_reply(interaction, message)
+            else:
+                sent = await private_reply(interaction, content)
             try:
                 await service.finish(actor, delivery, sent)
             except Exception:
                 # Interrupted acknowledgements remain in "sending" for reconciliation.
                 pass
+            if public:
+                # Resolve the ephemeral defer separately. This receipt never repeats the outcome.
+                receipt = "Result posted." if sent else "Action recorded. Delivery unconfirmed. Do not repeat it."
+                await private_reply(interaction, receipt)
             return
         await private_reply(interaction, message)
 

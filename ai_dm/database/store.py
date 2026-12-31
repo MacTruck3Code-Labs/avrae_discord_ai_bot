@@ -21,6 +21,7 @@ from ai_dm.database.models import (
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
 from ai_dm.intent import CombatAction, Explore
+from ai_dm.narration import PublicOutcome
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, authorize
@@ -226,7 +227,7 @@ class Store:
 
     async def play(
         self, actor: Actor, expected: Grant, request: Explore | CombatAction, interaction_id: int
-    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str] | Block:
+    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str | PublicOutcome] | Block:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
@@ -264,7 +265,7 @@ class Store:
                 or scene.facts.character_id != pc.character_id
             ):
                 raise Denied()
-            # Reuse only a matching private result. The outbox still requires an exclusive queued claim.
+            # Reuse only a matching result. The outbox still requires an exclusive queued claim.
             previous = await self._db.dm_action_journal.find_one(
                 {
                     **scope.query(),
@@ -292,7 +293,7 @@ class Store:
                     or entry.phase != Phase(action_id=f"{prefix}:{interaction_id}", phase_id="resolve")
                 ):
                     raise Denied()
-                return entry, entry.summary(scene)
+                return entry, entry.summary(scene, replayed=True) if fighting else entry.summary(scene)
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
@@ -424,6 +425,7 @@ class Store:
             character_id=entry.character_id,
             phase=entry.phase,
             status="queued",
+            public_result=isinstance(entry, combat.Attempt) and entry.public_result,
         )
         changed = await self._db.dm_campaigns.update_one(
             {**entry.scope.query(), "revision": entry.revision, "rules": entry.rules.dict()},
@@ -473,7 +475,13 @@ class Store:
             return [Delivery.parse_obj(row) async for row in cursor]
 
     async def transition(
-        self, actor: Actor, scope: Scope, phase: Phase, target: Literal["sending", "delivered", "uncertain"]
+        self,
+        actor: Actor,
+        scope: Scope,
+        phase: Phase,
+        target: Literal["sending", "delivered", "uncertain"],
+        *,
+        public_entry: combat.CombatEntry | None = None,
     ) -> Delivery:
         """Claim once before I/O. Never automatically requeue an ambiguous send."""
         if target not in ("sending", "delivered", "uncertain"):
@@ -495,4 +503,26 @@ class Store:
             )
             if row is None:
                 raise Conflict()
-            return Delivery.parse_obj(row)
+            delivery = Delivery.parse_obj(row)
+            if target == "sending" and delivery.public_result != (public_entry is not None):
+                raise Denied()
+            if target == "sending" and public_entry is not None:
+                # A model await may have outlived the original authority or disclosure policy.
+                if (
+                    public_entry.scope != scope
+                    or public_entry.phase != phase
+                    or public_entry.actor_id != actor.user_id
+                    or public_entry.character_id != pc.character_id
+                    or public_entry.rules != campaign.rules
+                    or not pc.sheet
+                ):
+                    raise Denied()
+                current = await self._db.dm_combat_state.find_one(
+                    {f"facts.manifest.{key}": value for key, value in scope.query().items()},
+                    {"_id": 0},
+                    session=session,
+                )
+                encounter = combat.Encounter.parse_obj(current)
+                if not isinstance(public_entry.summary(encounter), PublicOutcome):
+                    raise Denied()
+            return delivery
