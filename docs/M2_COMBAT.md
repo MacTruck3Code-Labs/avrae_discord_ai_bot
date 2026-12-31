@@ -6,7 +6,8 @@ can submit either of these actions through the registered player command.
 * `/avrae-dm action:I cast Fireball at the goblin.`
 * `/avrae-dm action:I attack the goblin with my Spark Lance.`
 
-The private replies report the shared fire damage roll and slot spent, or the
+Private replies are the default. [M2.6](M2_NARRATION.md) adds explicit
+public routing for a limited subset of these facts. The private replies report the shared fire damage roll and slot spent, or the
 attack result and charge spent. The player sees no target list, HP, AC, save
 values, resistances or hidden IDs. [Local interpretation](../ai_dm/intent.py)
 requires a complete affirmative phrase. An unresolved aim gets a question.

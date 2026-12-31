@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.6 [outcome narration and delivery](docs/M2_NARRATION.md) keeps sensitive results private and supports explicitly public synthetic combat outcomes.
 - M2.5 [headless combat](docs/M2_COMBAT.md) resolves synthetic Fireball and Spark Lance actions with private, recoverable results.
 - M2.4 [headless exploration](docs/M2_EXPLORATION.md) resolves synthetic bookshelf checks, saving throws and private discoveries.
 - M2.3a [standalone managed commands](docs/M1_COMMANDS.md) replace the M1 command hierarchy in headless mode.
