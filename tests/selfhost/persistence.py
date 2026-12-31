@@ -1,4 +1,4 @@
-"""T04/T06 on the disposable authenticated M1 replica set only. Run on both sides of a bot restart."""
+"""T02/T04/T06 on the disposable authenticated M1 replica set only. Run on both sides of a bot restart."""
 
 import asyncio
 import sys
@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from ai_dm.commands import DENIAL, DM_PENDING, verify_managed_registration
+from ai_dm.commands import ALREADY_ASSOCIATED, ASSOCIATED, DENIAL, DM_PENDING, verify_managed_registration
 from ai_dm.database.models import Campaign, Character, Checkpoint, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict, INDEXES, migrate
 from ai_dm.permissions import Actor, Denied, OperatorRole
@@ -41,15 +41,19 @@ def prepared(**changes):
     return Checkpoint(**{**values, **changes})
 
 
-async def command(cog, actor, expected):
+async def command(cog, actor, expected, action="synthetic", interaction_id=100000000000000777, fail=False):
     interaction = SimpleNamespace(
+        id=interaction_id,
         guild_id=actor.guild_id,
         channel_id=actor.channel_id,
         author=SimpleNamespace(id=actor.user_id),
         response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
-        followup=SimpleNamespace(send=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock(side_effect=TimeoutError if fail else None)),
+        channel=SimpleNamespace(send=AsyncMock()),
     )
-    await cog.dm.callback(cog, interaction, "synthetic")
+    await cog.dm.callback(cog, interaction, action)
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    interaction.channel.send.assert_not_awaited()
     interaction.followup.send.assert_awaited_once_with(expected, ephemeral=True)
 
 
@@ -197,6 +201,89 @@ async def after_restart(bot, store):
     print("PASS G09/O01/O02: restart, scoped checkpoint recovery, single resume, no ambiguous delivery retry")
 
 
+def local_pc(gold):
+    return Character(
+        character_id="same",
+        owner_id=PLAYER.user_id,
+        hp=16,
+        staged=dict(
+            name="Cinder",
+            stats=dict(prof_bonus=2, strength=12, dexterity=14, constitution=11, intelligence=10, wisdom=8, charisma=9),
+            ac=13,
+            max_hp=18,
+            temp_hp=0,
+            coinpurse=dict(gp=gold, pp=0, sp=0, ep=0, cp=0),
+            slots={"1": 1},
+            max_slots={"1": 2},
+            counters=[dict(name="Spark", value=1, maximum=2)],
+        ),
+    )
+
+
+async def association(bot, store, stage):
+    from ai_dm.integrations.avrae import Detached, Unsupported
+
+    cog = bot.get_cog("ManagedCommands")
+    action = "associate my character"
+    await command(cog, PLAYER, DENIAL, action)  # M1.3-only PC has no staged sheet.
+    for channel, gold in ((30, 4), (31, 9)):
+        actor = Actor(PLAYER.guild_id, channel, PLAYER.user_id)
+        scope = Scope(guild_id=actor.guild_id, channel_id=channel, campaign_id=f"local-{channel}")
+        pc = local_pc(gold)
+        if stage == "before":
+            campaign = Campaign(scope=scope, rules=RULES, operators=[{"user_id": HOST.user_id, "role": "host"}])
+            await store.provision(campaign, (pc,))
+            await command(cog, Actor(actor.guild_id, channel, HOST.user_id), DENIAL, action)
+            await command(cog, actor, DM_PENDING, action + " -i")
+            with check.assertRaises(Unsupported):
+                Detached(await store.read(actor, scope))
+            original = await store.read(actor, scope)
+            with check.assertRaises(Conflict):
+                await store.associate(actor, original, 42, local_pc(99).staged)
+            check.assertEqual((await store.read(actor, scope)).revision, 0)
+            # A duplicate outbox key rolls back the staged-to-active move and the whole checkpoint.
+            blocker = await bot.mdb.dm_outbox.insert_one(
+                {"scope": scope.dict(), "phase": {"action_id": "associate:42", "phase_id": "associate"}}
+            )
+            await command(cog, actor, DENIAL, action, interaction_id=42)
+            check.assertEqual(await store.read(actor, scope), original)
+            await bot.mdb.dm_outbox.delete_one({"_id": blocker.inserted_id})
+            await command(cog, actor, ASSOCIATED, action, fail=channel == 31)
+            with check.assertRaises(Conflict):
+                await store.associate(actor, original, 42, pc.staged)
+            if channel == 30:
+                await store.commit(
+                    actor,
+                    prepared(
+                        scope=scope,
+                        character_id=pc.character_id,
+                        hp=14,
+                        revision=1,
+                        waiting=False,
+                    ),
+                )
+        await command(cog, actor, ALREADY_ASSOCIATED, action)
+        await command(cog, actor, ALREADY_ASSOCIATED, "import my character", interaction_id=88)
+        state = await store.read(actor, scope)
+        check.assertEqual(state.revision, 2 if channel == 30 else 1)
+        check.assertIsNone(state.character.staged)
+        check.assertEqual(state.character.sheet, pc.staged)
+        check.assertEqual(state.character.hp, 14 if channel == 30 else 16)
+        detached = Detached(state)
+        check.assertEqual(detached.character(), state.character)
+        detached.spend_gold(1)
+        check.assertEqual((await store.read(actor, scope)).character.sheet.coinpurse.gp, gold)
+        phase = Phase(action_id="associate:100000000000000777", phase_id="associate")
+        entry = await store.recorded(actor, scope, phase)
+        check.assertEqual((entry.committed_revision, entry.rolls, entry.costs), (1, (), ()))
+        row = await bot.mdb.dm_outbox.find_one({**scope.query(), **phase.query()})
+        check.assertEqual(row["status"], "delivered" if channel == 30 else "uncertain")
+        check.assertEqual(await bot.mdb.dm_action_journal.count_documents(scope.query()), state.revision)
+    for collection in (bot.mdb.characters, bot.mdb.combats):
+        check.assertEqual(await collection.count_documents({}), 0)
+    print("PASS T02/G01/O01:", stage, "private dm association, isolated PCs, no refresh or native writes")
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -210,6 +297,7 @@ async def verify(bot, stage):
     print("PASS T06/O03: repeatable schema and indexes")
     verify_stage = {"before": before_restart, "after": after_restart}[stage]
     await verify_stage(bot, store)
+    await association(bot, store, stage)
 
 
 def run(stage):
