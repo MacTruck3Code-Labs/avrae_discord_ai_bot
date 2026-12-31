@@ -1,4 +1,4 @@
-"""T02/T04/T06 on the disposable authenticated M1 replica set only. Run on both sides of a bot restart."""
+"""T02/T03/T04/T06 on the disposable authenticated M1 replica set only. Run on both sides of a bot restart."""
 
 import asyncio
 import sys
@@ -6,12 +6,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import disnake
+
 from ai_dm.commands import (
     ALREADY_ASSOCIATED,
     ASSOCIATED,
     BLOCKED,
     DENIAL,
     DM_PENDING,
+    SETUP_PENDING,
     UNSUPPORTED,
     VALIDATED,
     verify_managed_registration,
@@ -51,8 +54,11 @@ def prepared(**changes):
     return Checkpoint(**{**values, **changes})
 
 
-async def command(cog, actor, expected, action="synthetic", interaction_id=100000000000000777, fail=False):
-    interaction = SimpleNamespace(
+def synthetic_interaction(cog, actor, interaction_id, fail=False, **options):
+    return SimpleNamespace(
+        bot=cog.bot,
+        data=SimpleNamespace(type=disnake.ApplicationCommandType.chat_input),
+        filled_options=options,
         id=interaction_id,
         guild_id=actor.guild_id,
         channel_id=actor.channel_id,
@@ -61,7 +67,11 @@ async def command(cog, actor, expected, action="synthetic", interaction_id=10000
         followup=SimpleNamespace(send=AsyncMock(side_effect=TimeoutError if fail else None)),
         channel=SimpleNamespace(send=AsyncMock()),
     )
-    await cog.dm.callback(cog, interaction, action)
+
+
+async def command(cog, actor, expected, action="synthetic", interaction_id=100000000000000777, fail=False):
+    interaction = synthetic_interaction(cog, actor, interaction_id, fail, action=action)
+    await cog.bot.get_slash_command("avrae-dm").invoke(interaction)
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     interaction.channel.send.assert_not_awaited()
     interaction.followup.send.assert_awaited_once_with(expected, ephemeral=True)
@@ -94,6 +104,16 @@ async def before_restart(bot, store):
     for actor in (PLAYER, Actor(PLAYER.guild_id, 21, DELEGATE.user_id)):
         with check.assertRaises(Denied):
             await cog.service.dispatch(actor, "setup")
+    setup = bot.get_slash_command("avrae-setup")
+    denied = synthetic_interaction(cog, PLAYER, 101)
+    await setup.invoke(denied)
+    denied.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+    denied.channel.send.assert_not_awaited()
+    menu = synthetic_interaction(cog, DELEGATE, 102)
+    await setup.invoke(menu)
+    view = menu.followup.send.call_args.kwargs["view"]
+    check.assertEqual([item.custom_id for item in view.children], ["avrae-setup:status"])
+    menu.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True, view=view)
     old_operator = await cog.service.dispatch(DELEGATE, "setup")
     stale = await cog.service.dispatch(PLAYER, "dm")
     check.assertEqual(stale.campaign_id, A.campaign_id)
@@ -130,6 +150,12 @@ async def before_restart(bot, store):
         await cog.service.dm(PLAYER, stale, "synthetic")
     with check.assertRaises(Denied):
         await cog.service.setup(DELEGATE, old_operator)
+    stale_click = synthetic_interaction(cog, DELEGATE, 103)
+    await view.children[0].callback(stale_click)
+    stale_click.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
+    stale_click.channel.send.assert_not_awaited()
+    view.stop()
+    print("PASS T03/S01: registered /avrae-setup denies player and stale delegated callback")
     check.assertIsNone(await store.recorded(PEER, A, START))
     check.assertIsNone((await store.read(PEER, A)).pending)
     with check.assertRaises(Denied):

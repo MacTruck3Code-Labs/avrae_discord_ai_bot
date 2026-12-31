@@ -1,7 +1,7 @@
 # M2.3 · Character inventory and equipment (#8)
 
 In the headless profile, an associated player can ask
-`/avrae-ai dm action:How many arrows do I have?` or `Count my torches`.
+`/avrae-dm action:How many arrows do I have?` or `Count my torches`.
 The registered [callback](../ai_dm/commands.py) defers privately and returns a
 fixed ephemeral answer such as `Arrows: 9`, including zero when none are owned.
 It sums owned stacks across containers. Unclaimed allocations and other PCs

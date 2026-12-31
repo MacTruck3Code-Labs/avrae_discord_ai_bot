@@ -7,19 +7,19 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from ai_dm.commands import DENIAL, PREVIEWS, QUESTIONS, SETUP_PENDING, UNSUPPORTED, ManagedCommands
+from ai_dm.commands import DENIAL, PREVIEWS, QUESTIONS, SETUP_PENDING, UNSUPPORTED
 from ai_dm.integrations.provider import ChatCompletions, TransientError
 from ai_dm.intent import EndTurn, Explore, Inventory, interpret
-from tests.unit.managed_commands_test import ACTOR, OPERATOR, PLAYER, interaction
+from tests.unit.managed_commands_test import ACTOR, OPERATOR, PLAYER, interaction, invoke, registered_cog
 
 ACTION = "How many arrows do I have?"
 VALID = '{"kind":"inspect_inventory","item":"arrows"}'
 
 
 class IntentTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
+    async def asyncSetUp(self):
         self.authority = SimpleNamespace(resolve=AsyncMock(return_value=PLAYER))
-        self.cog = ManagedCommands(None, self.authority)
+        self.cog = registered_cog(self, self.authority)
         self.complete = AsyncMock(return_value=VALID)
         self.provider = SimpleNamespace(complete=self.complete)
         self.cog.service.provider = self.provider
@@ -28,7 +28,7 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
         inter = interaction()
         if fail:
             inter.followup.send.side_effect = TimeoutError()
-        await self.cog.dm.callback(self.cog, inter, action)
+        await invoke(self.cog, "avrae-dm", inter, action=action)
         inter.response.defer.assert_awaited_once_with(ephemeral=True)
         inter.followup.send.assert_awaited_once_with(expected, ephemeral=True)
         inter.channel.send.assert_not_awaited()
@@ -48,7 +48,7 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_dm_and_authorized(self):
         self.authority.resolve.return_value = OPERATOR
         inter = interaction()
-        await self.cog.setup_campaign.callback(self.cog, inter, ACTION)
+        await invoke(self.cog, "avrae-setup", inter, instruction=ACTION)
         inter.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
         for action in (
             "setup",
@@ -144,9 +144,20 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_caller_cancellation_is_not_retried(self):
         self.complete.side_effect = asyncio.CancelledError()
+        inter = interaction()
         with self.assertRaises(asyncio.CancelledError):
-            await self.dm()
+            await self.cog.bot.get_slash_command("avrae-dm")(inter, action=ACTION)
         self.complete.assert_awaited_once()
+        inter.followup.send.assert_not_awaited()
+
+    async def test_disnake_marks_cancelled_command_failed(self):
+        self.complete.side_effect = asyncio.CancelledError()
+        inter = interaction()
+        await invoke(self.cog, "avrae-dm", inter, action=ACTION)
+        self.assertTrue(inter.command_failed)
+        self.complete.assert_awaited_once()
+        inter.followup.send.assert_not_awaited()
+        inter.channel.send.assert_not_awaited()
 
     async def test_local_wire_adapter(self):
         post = AsyncMock()

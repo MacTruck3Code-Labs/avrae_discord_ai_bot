@@ -9,6 +9,8 @@ player commands, install the production bot, or prove later campaign action tran
 Docker Compose configuration is retained as an upstream reference, not an approved self-hosted environment.
 Do not run the inherited stack for this milestone: it publishes database ports and uses sample credentials.
 
+Headless readiness checks registration of only `/avrae-dm` and `/avrae-setup`. No command-name configuration or Discord token is needed. See the [managed command contract](M1_COMMANDS.md).
+
 ## Scope and prerequisites
 
 Use a disposable Docker Engine/Compose v2 workspace with no live workload data or private credentials.

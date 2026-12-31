@@ -2,12 +2,12 @@
 
 [M2.3](M2_INVENTORY.md) now resolves private inventory counts in the bound headless service. The original preview behavior below still applies without a count service.
 
-Only the [managed dm callback](../ai_dm/commands.py) can request interpretation.
+Only the [managed /avrae-dm callback](../ai_dm/commands.py) can request interpretation.
 By default there is no provider and the existing pending reply remains.
 The two exact M1 [association phrases](M1_AVRAE.md) still bypass the interpreter.
 Setup, attachments, unauthorized requests and callbacks never enter it.
 
-With an injected provider, try these synthetic inputs through `/avrae-ai dm`.
+With an injected provider, try these synthetic inputs through `/avrae-dm`.
 
 | Action | Permitted private response |
 | --- | --- |

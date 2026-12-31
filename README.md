@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.3a [standalone managed commands](docs/M1_COMMANDS.md) replace the M1 command hierarchy in headless mode.
 - M2.3 [character inventory](docs/M2_INVENTORY.md) answers private arrow and torch counts and tests transactional item changes in the headless harness.
 - M2.2 [deterministic rules previews](docs/M2_RULES.md) check synthetic actions without rolling or writing state.
 - M2.1 [typed action interpretation](docs/M2_INTENT.md) supports private previews with an injected mock provider. No endpoint is enabled.
@@ -14,7 +15,7 @@
 | --- | --- |
 | Dice, checks/saves, attacks, spellbook, initiative, effects, counters, coinpurse | Selected detached primitives tested with synthetic data |
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
-| /avrae-ai dm and /avrae-ai setup | Headless registration and permission contract; deny without current persisted authority |
+| /avrae-dm and /avrae-setup | Headless registration and permission contract; deny without current persisted authority |
 | Campaign persistence | Scoped PC snapshots, checkpoint journal and outbox |
 | NPC autonomy, reaction orchestration and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
@@ -25,8 +26,8 @@ V1 aims at complete play of a supported adventure, not every D&D mechanic, graph
 
 ```mermaid
 flowchart TD
-  P["Player /avrae-ai dm"] --> D["Discord gateway"]
-  O["Operator /avrae-ai setup"] --> D
+  P["Player /avrae-dm"] --> D["Discord gateway"]
+  O["Operator /avrae-setup"] --> D
   D --> Auth["Authorization and campaign routing"]
   Auth --> I["Typed intent / LLM provider"]
   Auth --> S["Setup and import"]
@@ -102,20 +103,24 @@ Do not run the existing Compose stack on an exposed host: it publishes database/
 
 See utils/config.py for exact names/defaults and upstream README for remaining hosted knobs. Planned configuration (names not finalized): operator IDs/roles, guild and campaign scope, LLM endpoint/model/credential/budgets, protected content directory/limits, explicit edition, timeout and data retention policies. No new variables are implemented in M0.
 
-## Intended workflows (not available yet)
+## Managed commands (headless)
 
-The planned AI slash-command root is `/avrae-ai`, with two direct subcommands. The root alone is not executable; no standalone player or setup command aliases are planned. Existing upstream commands are governed by managed-campaign isolation.
+Only two standalone guild commands are registered. There are no aliases or subcommands. Existing upstream commands remain isolated.
 
-| Subcommand | Access | Intended options |
+| Command | Access | Options |
 | --- | --- | --- |
-| `/avrae-ai dm` | Authorized players | Required natural-language `action` text |
-| `/avrae-ai setup` | Authorized operators only | Private menu; optional instruction and supported attachment |
+| `/avrae-dm` | Authorized players | Required natural-language `action` text |
+| `/avrae-setup` | Authorized operators only | Private status menu, optional instruction and attachment (no ingestion yet) |
 
-Authorization is enforced per subcommand and service; the shared root must not be administrator-only.
+Authorized players need no administrator privileges. Setup checks current operator scope at dispatch, service and callback.
 
-Player: the sole planned gameplay subcommand is `/avrae-ai dm action:<natural-language text>` (no old-name alias). Associate/import a character through /avrae-ai dm, then describe actions. For example, "I check how many arrows I have" returns private inventory without rolling; "I cast fireball at the goblin" validates slots, preparation, range/area, action budget and interrupts, then applies recorded saves/damage; "I look through the bookshelf" uses actual scene data and rolls only if required. On a legal reaction, the bot announces waiting publicly, sends private choices and accepts /avrae-ai dm or authorized components; NPCs act independently. No legacy commands in managed campaigns.
+## Intended workflows (partially implemented)
 
-Operator: open /avrae-ai setup privately, create campaign and explicitly choose edition, upload authorized text PDF/JSON/Markdown/text or manual entries, review provenance and validation warnings, correct/reject/approve immutable release, explicitly enable selected books and house rules, select adventure version and starting chapter, associate players and start. Secure large-file path planned. Sourcebook activation differs from item grant. Rollback changes manifest only; prior history and pinned items remain intact. No OCR or paid-book downloader.
+Players use `/avrae-dm action:<natural-language text>` for all gameplay. In headless tests, `/avrae-dm action:associate my character` associates a staged character. `/avrae-dm action:How many arrows do I have?` returns a private count without rolling. Player-initiated refresh (#42) will use the same command.
+
+Planned gameplay includes validating slots, preparation, range, area, action budget and interrupts before resolving “I cast fireball at the goblin.” Searching a bookshelf will use scene data and roll only when required. Reactions will pause play with a public waiting notice and private choices through `/avrae-dm` or authorized components. NPCs will act independently.
+
+Operators can exercise the private status menu through `/avrae-setup` in headless tests. Future setup work includes campaign creation, edition selection, authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
 
 ## Testing
 
