@@ -20,18 +20,19 @@ class NarrationTests(IsolatedAsyncioTestCase):
     async def test_only_committed_fact_selects_the_sentence(self):
         provider = SimpleNamespace(complete=AsyncMock(return_value='{"style":"narrative"}'))
         for fact, phrase in (
-            (Fact.FIREBALL, "A Fireball erupts at the point of aim."),
-            (Fact.HIT, "The Spark Lance strikes its target."),
-            (Fact.CRITICAL, "The Spark Lance lands a critical hit."),
-            (Fact.MISS, "The Spark Lance misses its mark."),
+            (Fact.FIREBALL, "A party member casts Fireball, catching the targeted goblin in the blast."),
+            (Fact.HIT, "A party member fires a Spark Lance and strikes the goblin."),
+            (Fact.MISS, "A party member fires a Spark Lance, but the shot misses the goblin."),
+            (Fact.SHELF, "As a party member examines the bookshelf, the shelf briefly glows."),
+            (Fact.DOOR, "A light flashes on the door as a party member examines it."),
         ):
             result = await narrate(PublicOutcome(fact, False), provider)
             self.assertEqual(result.render(), phrase)
             request = provider.complete.await_args.args[0]
-            self.assertEqual((request.action, request.max_tokens, request.version), (fact.value, 16, "narration-v1"))
+            self.assertEqual((request.action, request.max_tokens, request.version), (fact.value, 16, "narration-v2"))
             self.assertEqual((await narrate(PublicOutcome(fact, True), provider)).render(), fact.value)
             self.assertEqual((await narrate(PublicOutcome(fact, False), None)).render(), fact.value)
-        self.assertEqual(provider.complete.await_count, 4)
+        self.assertEqual(provider.complete.await_count, 5)
 
     async def test_untrusted_completion_cannot_override_miss_or_disclose(self):
         for response in (
@@ -48,7 +49,7 @@ class NarrationTests(IsolatedAsyncioTestCase):
         ):
             provider = SimpleNamespace(complete=AsyncMock(return_value=response))
             result = await narrate(PublicOutcome(Fact.MISS, False), provider)
-            self.assertEqual(result.render(), "Spark Lance: miss.")
+            self.assertEqual(result.render(), Fact.MISS.value)
             provider.complete.assert_awaited_once()
 
     async def test_timeout_and_error_are_bounded_and_private(self):
@@ -59,24 +60,27 @@ class NarrationTests(IsolatedAsyncioTestCase):
             provider = SimpleNamespace(complete=AsyncMock(side_effect=error))
             with patch("ai_dm.narration.ATTEMPT_SECONDS", 0.01):
                 result = await narrate(PublicOutcome(Fact.FIREBALL, False), provider)
-            self.assertEqual(result.render(), "Fireball cast.")
+            self.assertEqual(result.render(), Fact.FIREBALL.value)
             provider.complete.assert_awaited_once()
 
-    async def test_default_private_and_foreign_routes_fail_closed(self):
+    async def test_new_policy_and_legacy_or_foreign_routes(self):
+        from ai_dm.database.store import _scene
+
         legacy = encounter().dict(exclude={"public_result"})
-        self.assertFalse(Encounter.parse_obj(legacy).public_result)
-        for flag in ("true", 1, None):
+        self.assertTrue(Encounter.parse_obj(legacy).public_result)
+        self.assertFalse(_scene(legacy.copy(), True).public_result)
+        for flag in ("true", 1):
             with self.assertRaises(ValidationError):
                 Encounter.parse_obj(dict(legacy, public_result=flag))
         private = Delivery(
             scope=Scope(guild_id=1, channel_id=2, campaign_id="a"),
             actor_id=3,
             character_id="same",
-            phase=Phase(action_id="combat:9", phase_id="resolve"),
+            phase=Phase(action_id="combat:9", phase_id="party"),
             status="sending",
         )
         public = private.copy(update={"public_result": True})
-        store = SimpleNamespace(public_dispatch=AsyncMock(return_value=PublicOutcome(Fact.MISS, False)))
+        store = SimpleNamespace(public_dispatch=AsyncMock(return_value=Fact.MISS))
         service = GameplayService(store)
         inter = interaction()
         inter.id = 9
