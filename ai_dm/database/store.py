@@ -5,7 +5,7 @@ from typing import Literal
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
-from ai_dm import exploration
+from ai_dm import combat, exploration
 from ai_dm.database import inventory
 from ai_dm.database.models import (
     Campaign,
@@ -20,7 +20,7 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import Explore
+from ai_dm.intent import CombatAction, Explore
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, authorize
@@ -90,6 +90,7 @@ class Store:
         *,
         loot: tuple[Item, ...] = (),
         scenes: tuple[exploration.Scene, ...] = (),
+        encounter: combat.Encounter | None = None,
     ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
         initial = CampaignState(**campaign.dict(), revision=0)
@@ -120,6 +121,22 @@ class Store:
                     raise Denied()
                 manifest = facts.manifest
                 await self._db.dm_scenes.insert_one(scene.dict(), session=session)
+
+            if encounter is not None:
+                # One closed encounter replaces static exploration views in this fixture.
+                encounter = combat.Encounter.parse_obj(encounter.dict())
+                facts = encounter.facts
+                if (
+                    scenes
+                    or facts.manifest.scope != initial.scope
+                    or facts.manifest.rules != initial.rules
+                    or not any(
+                        pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters
+                    )
+                    or {npc.instance_id for npc in encounter.targets}.intersection(pc.character_id for pc in characters)
+                ):
+                    raise Denied()
+                await self._db.dm_combat_state.insert_one(encounter.dict(), session=session)
 
             for allocation in loot:
                 item = Item.parse_obj(allocation.dict())
@@ -203,15 +220,24 @@ class Store:
     async def explore(
         self, actor: Actor, expected: Grant, request: Explore, interaction_id: int
     ) -> tuple[exploration.ExplorationEntry, str] | Block:
+        if type(request) is not Explore:
+            raise Denied()
+        return await self.play(actor, expected, request, interaction_id)
+
+    async def play(
+        self, actor: Actor, expected: Grant, request: Explore | CombatAction, interaction_id: int
+    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry, str] | Block:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) is not Explore
+            or type(request) not in (CombatAction, Explore)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
             raise Denied()
-        request = Explore.parse_obj(request.dict())
+        request = type(request).parse_obj(request.dict())
+        fighting = isinstance(request, CombatAction)
+        collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
             campaign, pc = await self._player(actor, scope, session)
@@ -227,10 +253,10 @@ class Store:
                 "facts.owner_id": pc.owner_id,
                 "facts.character_id": pc.character_id,
             }
-            row = await self._db.dm_scenes.find_one(query, {"_id": 0}, session=session)
+            row = await collection.find_one(query, {"_id": 0}, session=session)
             if row is None:
                 return Block.RULE
-            scene = exploration.Scene.parse_obj(row)
+            scene = combat.Encounter.parse_obj(row) if fighting else exploration.Scene.parse_obj(row)
             if (
                 scene.facts.manifest.scope != scope
                 or scene.facts.manifest.rules != campaign.rules
@@ -250,28 +276,38 @@ class Store:
                 session=session,
             )
             if previous is not None:
-                entry = exploration.ExplorationEntry.parse_obj(previous)
+                entry = (
+                    combat.CombatEntry.parse_obj(previous)
+                    if fighting
+                    else exploration.ExplorationEntry.parse_obj(previous)
+                )
+                prefix = "combat" if fighting else "explore"
                 if (
                     entry.scope != scope
                     or entry.character_id != pc.character_id
                     or entry.actor_id != actor.user_id
                     or entry.interaction_id != interaction_id
                     or entry.subject.target != request.target
-                    or entry.phase != Phase(action_id=f"explore:{interaction_id}", phase_id="resolve")
+                    or (fighting and entry.request != request)
+                    or entry.phase != Phase(action_id=f"{prefix}:{interaction_id}", phase_id="resolve")
                 ):
                     raise Denied()
                 return entry, entry.summary(scene)
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
-            attempt = exploration.prepare(state, scene, request, interaction_id)
+            prepare = combat.prepare if fighting else exploration.prepare
+            attempt = prepare(state, scene, request, interaction_id)
             if isinstance(attempt, Block):
                 return attempt
             # Claim the campaign revision and unique interaction BEFORE drawing any dice.
             # The provisional journal row and outbox are never visible outside this transaction.
             await self._record(attempt, session)
-            entry = exploration.resolve(state, attempt, scene)
-            if entry.discoveries:
+            if fighting:
+                entry = await self._resolve_combat(state, attempt, scene, query, session)
+            else:
+                entry = exploration.resolve(state, attempt, scene)
+            if not fighting and entry.discoveries:
                 changed = await self._db.dm_scenes.update_one(
                     query, {"$addToSet": {"discovered": {"$each": list(entry.discoveries)}}}, session=session
                 )
@@ -284,6 +320,35 @@ class Store:
             if written.matched_count != 1:
                 raise Conflict()
         return entry, entry.summary(scene)
+
+    async def _resolve_combat(
+        self, state: PlayerState, attempt: combat.Attempt, encounter: combat.Encounter, query: dict, session
+    ) -> combat.CombatEntry:
+        from ai_dm.integrations.avrae import Detached
+
+        stage = Detached(state)
+        entry = await stage.automate(attempt)
+        sheet = stage.character().sheet
+        pc = state.character
+        updated = await self._db.dm_character_state.update_one(
+            {**state.scope.query(), "owner_id": pc.owner_id, "character_id": pc.character_id},
+            {"$set": {"sheet": sheet.dict()}},
+            session=session,
+        )
+        if updated.modified_count != 1:
+            raise Conflict()
+        hp = {impact.instance_id: impact.hp for impact in entry.impacts}
+        changes = {
+            f"targets.{i}.hp": hp[npc.instance_id] for i, npc in enumerate(encounter.targets) if npc.instance_id in hp
+        }
+        updated = await self._db.dm_combat_state.update_one(
+            {**query, "encounter_id": encounter.encounter_id, "facts.action_available": True},
+            {"$set": {**changes, "facts.action_available": False}},
+            session=session,
+        )
+        if updated.modified_count != 1:
+            raise Conflict()
+        return entry
 
     async def commit(self, actor: Actor, prepared: Checkpoint) -> Entry:
         return await self._commit(actor, prepared)
@@ -384,6 +449,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "encounter_id" in doc:
+                return combat.CombatEntry.parse_obj(doc)
             if doc and "scene_id" in doc:
                 return exploration.ExplorationEntry.parse_obj(doc)
             if doc and "change" in doc:
