@@ -5,16 +5,17 @@ from typing import Literal
 from pydantic import Field, StrictBool, conint, root_validator
 
 from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
-from ai_dm.initiative import Round, Timed, Turns, end_turn, spend
-from ai_dm.intent import CombatAction, Drill, EndTurn
+from ai_dm.initiative import Round, Timed, Turns, authorize_turn, end_turn, spend
+from ai_dm.intent import CombatAction, Drill, EndTurn, Move
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
+from ai_dm.spatial import BONUS, Board, Cell, Grid, Line, distance, steps
 from ai_dm.rules import Attack, Cast, Definition, Subject, select
 
 
 class Target(Record):
-    """One detached NPC. Distances are measured from the single aim point in feet."""
+    """One detached NPC. Only legacy fixed encounters store a distance from the aim point."""
 
     instance_id: Identifier
     from_center: Quantity | None = Field(...)
@@ -46,6 +47,21 @@ class Encounter(View):
     targets: tuple[Target, ...]
     others: tuple[View, ...] = ()
     turns: Turns | None = None
+    grid: Grid | None = None
+
+    def board(self) -> Board | None:
+        grid = self.grid
+        npcs = {t.instance_id for t in self.targets}
+        if (
+            not grid
+            or not grid.complete
+            or not self.turns
+            or any(p.cell is None for p in grid.pieces)
+            or {p.actor for p in grid.pieces} != npcs.union(s.character_id for s in self.turns.order)
+            or {t.npc for t in grid.threats} != npcs
+        ):
+            return None
+        return Board(grid, {t.instance_id for t in self.targets if t.hp})
 
     def for_player(self, owner_id: int, character_id: str) -> "Encounter":
         for view in (self, *self.others):
@@ -59,15 +75,33 @@ class Encounter(View):
 
     def shared_target(self, aim: Subject) -> bool:
         # The party sentence names the target. Knowing the same label or another goblin is insufficient.
+        board = self.board()
         for view in (self, *self.others):
+            if self.grid and (
+                not board
+                or not board.line(self.grid.locate(view.facts.character_id), self.grid.locate(aim.instance_id)).sight
+            ):
+                return False
             subject = view.match(aim)
             if subject is None or subject.visible is not True:
                 return False
         return self.observable_actor()
 
-    def observable_actor(self) -> bool:
-        return self.public_result is True and (
-            self.turns is None or self.turns.member(self.facts.owner_id, self.facts.character_id).visible is True
+    def observable_actor(self, path: tuple[Cell, ...] = ()) -> bool:
+        if self.public_result is not True:
+            return False
+        if not self.turns:
+            return True
+        if self.turns.member(self.facts.owner_id, self.facts.character_id).visible is not True:
+            return False
+        if not self.grid:
+            return True
+        board = self.board()
+        if not board:
+            return False
+        cells = path or (self.grid.locate(self.facts.character_id),)
+        return all(
+            board.line(self.grid.locate(view.facts.character_id), cell).sight for view in self.others for cell in cells
         )
 
     def blocked(self) -> bool:
@@ -93,7 +127,30 @@ class Encounter(View):
             or any(v.manifest != primary.manifest or v.turn != "initiative" or v.action_available for v in views)
         ):
             raise ValueError("Unbound initiative")
+        if values["grid"] and (
+            not turns
+            or {t.instance_id for t in targets}.intersection(s.character_id for s in turns.order)
+            or any(s.distance is not None for v in views for s in v.subjects)
+            or any(t.from_center is not None for t in targets)
+            or any(v.clear_path is not None or v.area_complete is not None for v in values["others"])
+            or values["clear_path"] is not None
+            or values["area_complete"] is not None
+        ):
+            raise ValueError("Grid encounters require initiative and one source of geometry")
         return values
+
+
+class Geometry(Record):
+    """Journal evidence in affected-target order, never a modifier on the persistent NPC."""
+
+    aim: Line
+    lines: tuple[Line, ...]
+
+    def bonus(self, rule: Definition, index: int) -> int:
+        # Specific spreading effect. The approved straight-burst fixture uses ordinary Dex cover.
+        if rule.resolution.effect_id == "fireball-v1":
+            return 0
+        return BONUS[self.lines[index].cover]
 
 
 class Attempt(Entry):
@@ -105,6 +162,7 @@ class Attempt(Entry):
     definition: Definition
     subject: Subject
     affected: tuple[Target, ...]
+    geometry: Geometry | None = None
     dc_or_bonus: conint(strict=True, ge=-10, le=40)
 
 
@@ -144,6 +202,22 @@ class CombatEntry(Attempt):
             or values["costs"] != costs(values["definition"], values["grant"])
         ):
             raise ValueError("Incomplete combat result")
+        geometry = values["geometry"]
+        if geometry:
+            if (
+                not geometry.aim.direct
+                or geometry.aim.feet > values["definition"].max_distance
+                or len(geometry.lines) != len(targets)
+                or (not casting and geometry.lines != (geometry.aim,))
+                or (casting and any(line.origin != geometry.aim.target or line.feet > 20 for line in geometry.lines))
+                or (
+                    values["definition"].resolution.effect_id != "fireball-v1"
+                    and any(line.cover == "total" for line in geometry.lines)
+                )
+            ):
+                raise ValueError("Invalid geometry evidence")
+        elif values["subject"].distance is None:
+            raise ValueError("Missing aim geometry")
         if casting:
             if len(rolls) != len(targets) + 1 or len(faces[0]) != 8 or max(faces[0]) > 6:
                 raise ValueError("Invalid shared damage")
@@ -154,7 +228,8 @@ class CombatEntry(Attempt):
         for i, (target, impact) in enumerate(zip(targets, impacts)):
             idx = i + 1 if casting else 0
             (face,) = faces[idx]
-            total = face + (target.dex_save if casting else values["dc_or_bonus"])
+            bonus = geometry.bonus(values["definition"], i) if geometry else 0
+            total = face + (target.dex_save + bonus if casting else values["dc_or_bonus"])
             if rolls[idx] != Roll(roll_id=f"save:{i}" if casting else "attack", total=total):
                 raise ValueError("Invalid d20")
             if casting:
@@ -162,7 +237,7 @@ class CombatEntry(Attempt):
                 damage = rolls[0].total // (2 if outcome == "saved" else 1)
                 kind = "fire"
             else:
-                outcome = "critical" if face == 20 else "hit" if face != 1 and total >= target.ac else "miss"
+                outcome = "critical" if face == 20 else "hit" if face != 1 and total >= target.ac + bonus else "miss"
                 if len(rolls) != (1 if outcome == "miss" else 2):
                     raise ValueError("Unexpected damage rolls")
                 kind = "lightning"
@@ -209,7 +284,14 @@ class CombatEntry(Attempt):
         damage = f" Lightning damage roll: {self.rolls[1].total}." if len(self.rolls) == 2 else ""
         return f"Spark Lance: {outcome}. Attack roll: {self.rolls[0].total}.{damage} One charge spent.{budget}"
 
+    @property
+    def spatial(self) -> bool:
+        return self.geometry is not None
+
     def observable(self, encounter: Encounter) -> Fact | None:
+        # Never let a missing grid switch a committed shot or burst to fixed-scene disclosure.
+        if self.spatial and not encounter.board():
+            return None
         # Only the disclosed aim subject can be identified. The area roster is DM-only.
         if not self.public_result or not encounter.shared_target(self.subject) or self.subject.visible is not True:
             return None
@@ -226,7 +308,13 @@ def supported(rule: Definition, request: CombatAction) -> bool:
     if rule.rules.edition != "2014" or rule.target != request.target or rule.interrupts:
         return False
     if isinstance(effect, Cast):
-        return effect.spell_id == request.spell_id and effect.effect_id == "fireball-v1" and effect.level == 3
+        return (
+            effect.spell_id == request.spell_id
+            and effect.level == 3
+            and (
+                effect.effect_id == "fireball-v1" or (effect.effect_id == "straight-burst-v1" and rule.layer == "house")
+            )
+        )
     return (
         isinstance(effect, Attack)
         and effect.attack_id == request.attack_id
@@ -246,6 +334,38 @@ def costs(rule: Definition, grant: Timed | None = None) -> tuple[Cost, ...]:
     return (Cost(resource_id=grant.event_id if grant else "action", amount=1), Cost(resource_id=resource, amount=1))
 
 
+def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Cast | Attack):
+    grid = board.grid
+    origin, center = grid.locate(encounter.facts.character_id), grid.locate(aim.instance_id)
+    shot = board.line(origin, center)
+    if not shot.direct:
+        return Block.PREREQUISITE
+    if isinstance(effect, Attack):
+        # Do not silently resolve a close-range disadvantage attack as a normal roll.
+        if any(distance(cell, origin) <= 5 and board.line(cell, origin).sight for _, cell in board.enemies):
+            return Block.EFFECT
+        target = next(t for t in encounter.targets if t.instance_id == aim.instance_id)
+        return (target,), Geometry(aim=shot, lines=(shot,))
+
+    # Preserve the linked-PC guard even behind barriers. No PC damage graph in this slice.
+    for view in (encounter, *encounter.others):
+        if view.match(aim) is None:
+            return Block.GEOMETRY
+        if distance(grid.locate(view.facts.character_id), center) <= 20:
+            return Block.EFFECT
+    spreading = effect.effect_id == "fireball-v1"
+    area = board.spread(center, 20) if spreading else None
+    affected, lines = [], []
+    for npc in encounter.targets:
+        cell = grid.locate(npc.instance_id)
+        line = board.line(center, cell)
+        included = cell in area if area is not None else line.feet <= 20 and line.cover != "total"
+        if included:
+            affected.append(npc)
+            lines.append(line)
+    return tuple(affected), Geometry(aim=shot, lines=tuple(lines))
+
+
 def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, interaction_id: int) -> Attempt | Block:
     from ai_dm.integrations.avrae import Detached
 
@@ -262,41 +382,65 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         facts = facts.copy(update={"turn": "own", "action_available": True})
     elif request.kind == "extra_lance":
         return Block.TIMING
+    board = encounter.board()
+    if encounter.grid:
+        if not board:
+            return Block.GEOMETRY
+        grid = encounter.grid
+        origin = grid.locate(facts.character_id)
+        npc_ids = {t.instance_id for t in encounter.targets}
+        if any(s.instance_id not in npc_ids for s in facts.subjects):
+            return Block.GEOMETRY
+        measured = tuple(
+            s.copy(update={"distance": distance(origin, grid.locate(s.instance_id))}) for s in facts.subjects
+        )
+        facts = facts.copy(update={"subjects": measured})
     frame = Frame(**facts.dict(), revision=state.revision)
     plan = validate(state, frame, request, interaction_id)
     if isinstance(plan, Block):
         return plan
     rule = plan.definition
     effect = rule.resolution
-    aim = next(s for s in facts.subjects if s.instance_id == plan.instance_id)
+    aim = next(s for s in encounter.facts.subjects if s.instance_id == plan.instance_id)
     center = next((npc for npc in encounter.targets if npc.instance_id == aim.instance_id), None)
-    if not center or center.from_center != 0 or encounter.clear_path is None:
+    if not center:
         return Block.GEOMETRY
-    if not encounter.clear_path or not center.hp or not center.eligible:
+    if not center.hp or not center.eligible:
         return Block.PREREQUISITE
     if encounter.caster_effects or not supported(rule, request):
         return Block.EFFECT
-    if isinstance(effect, Cast):
-        if encounter.area_complete is not True or any(t.from_center is None for t in encounter.targets):
+    geometry = None
+    if board:
+        resolved = spatial_targets(encounter, board, aim, effect)
+        if isinstance(resolved, Block):
+            return resolved
+        affected, geometry = resolved
+    else:
+        if center.from_center != 0 or encounter.clear_path is None:
             return Block.GEOMETRY
-        # Each linked PC must be known to be outside the blast around this exact instance.
-        # Do not assume a hidden or absent subject means a safe distance.
-        for view in (encounter, *encounter.others):
-            subject = view.match(aim)
-            if subject is None or subject.distance is None:
+        if not encounter.clear_path:
+            return Block.PREREQUISITE
+        affected = (center,)
+        if isinstance(effect, Cast):
+            if (
+                effect.effect_id != "fireball-v1"
+                or encounter.area_complete is not True
+                or any(t.from_center is None for t in encounter.targets)
+            ):
                 return Block.GEOMETRY
-            if subject.distance <= 20:
-                return Block.EFFECT  # Would also require PC damage.
-        affected = tuple(t for t in encounter.targets if t.from_center <= 20)
-    elif isinstance(effect, Attack):
+            for view in (encounter, *encounter.others):
+                subject = view.match(aim)
+                if subject is None or subject.distance is None:
+                    return Block.GEOMETRY
+                if subject.distance <= 20:
+                    return Block.EFFECT
+            affected = tuple(t for t in encounter.targets if t.from_center <= 20)
+    if isinstance(effect, Attack):
         source = state.character.sheet.beyond
         if effect.attack_id not in (source.playable if source else encounter.known_attacks) or not any(
             c.name == effect.counter and c.value > 0 for c in state.character.sheet.counters
         ):
             return Block.PREREQUISITE
-        affected = (center,)
-    else:
-        return Block.EFFECT
     if any(not t.eligible or not t.hp or t.effects for t in affected):
         return Block.EFFECT
     return Attempt(
@@ -320,6 +464,7 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         definition=rule,
         subject=aim,
         affected=affected,
+        geometry=geometry,
         dc_or_bonus=Detached(state).combat_modifier(effect),
     )
 
@@ -327,7 +472,9 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
 class TurnEntry(Entry):
     encounter_id: Identifier
     public_result: StrictBool = False
-    request: EndTurn | Drill
+    request: EndTurn | Drill | Move
+    path: tuple[Cell, ...] = ()
+    grid_bound: StrictBool = False
     round_num: Round
     active_id: Identifier
     expired: tuple[Timed, ...]
@@ -337,6 +484,21 @@ class TurnEntry(Entry):
         kind = v["request"].kind
         cost = {"signal": "bonus", "brace": "reaction", "footwork": "movement"}.get(kind)
         expected = (Cost(resource_id=cost, amount=10 if cost == "movement" else 1),) if cost else ()
+        if isinstance(v["request"], Move):
+            path = v["path"]
+            feet = sum(leg.feet for leg in v["request"].path)
+            if (
+                len(path) != feet // 5 + 1
+                or tuple(steps(path[0], v["request"])) != path[1:]
+                or len(v["costs"]) != 1
+                or v["costs"][0].resource_id != "movement"
+                or not feet <= v["costs"][0].amount <= feet * 2
+                or v["costs"][0].amount % 5
+            ):
+                raise ValueError("Invalid movement receipt")
+            expected = v["costs"]
+        elif v["path"]:
+            raise ValueError("Unexpected path")
         if (
             v["waiting"]
             or v["previous_phase_id"]
@@ -365,6 +527,8 @@ class TurnEntry(Entry):
 
     def summary(self, encounter: Encounter) -> str:
         self.validate_scene(encounter)
+        if self.path:
+            return f"You moved {5 * (len(self.path) - 1)} feet and spent {self.costs[0].amount} feet of movement."
         return {
             "end_turn": f"You ended your turn in round {self.round_num}.",
             "signal": "You gave the signal and spent your bonus action.",
@@ -372,11 +536,22 @@ class TurnEntry(Entry):
             "footwork": "You practiced footwork and spent 10 feet of movement.",
         }[self.request.kind]
 
+    @property
+    def spatial(self) -> bool:
+        # Earlier movement receipts predate grid_bound and already carry their complete path.
+        return self.grid_bound or bool(self.path)
+
     def observable(self, encounter: Encounter) -> Fact | None:
-        if not self.public_result or not encounter.observable_actor():
+        if self.spatial and not encounter.board():
+            return None
+        if not self.public_result or not encounter.observable_actor(self.path):
             return None
         if not any(s.character_id == self.active_id and s.visible is True for s in encounter.turns.order):
             return None
+        if self.path:
+            if encounter.grid.locate(self.character_id) != self.path[-1]:
+                return None
+            return Fact.MOVE
         return {"end_turn": Fact.END, "signal": Fact.SIGNAL, "brace": Fact.BRACE, "footwork": Fact.FOOTWORK}[
             self.request.kind
         ]
@@ -385,7 +560,7 @@ class TurnEntry(Entry):
 def prepare_turn(
     state: PlayerState,
     encounter: Encounter,
-    request: EndTurn | Drill,
+    request: EndTurn | Drill | Move,
     interaction_id: int,
     roster: tuple[PlayerState, ...],
 ) -> tuple[TurnEntry, Turns] | Block:
@@ -401,7 +576,26 @@ def prepare_turn(
         raise Denied()
     if encounter.caster_effects or any(v.caster_effects for v in encounter.others):
         return Block.EFFECT
-    if isinstance(request, EndTurn):
+    path = ()
+    if isinstance(request, Move):
+        if authorize_turn(state, turns) != turns.active:
+            return Block.TIMING
+        if not encounter.facts.can_act or not state.character.hp or state.character.sheet.fails == 3:
+            return Block.PREREQUISITE
+        board = encounter.board()
+        if not board:
+            return Block.GEOMETRY
+        if any(npc.effects for npc in encounter.targets):
+            return Block.EFFECT
+        route = board.route(state.character.character_id, request, turns.movement)
+        if isinstance(route, Block):
+            return route
+        if route.triggers:
+            return Block.INTERRUPT
+        path = route.cells
+        updated = turns.replace(movement=turns.movement - route.cost)
+        costs, expired = (Cost(resource_id="movement", amount=route.cost),), ()
+    elif isinstance(request, EndTurn):
         change = end_turn(state, turns, roster)
         if isinstance(change, Block):
             return change
@@ -434,10 +628,12 @@ def prepare_turn(
         costs=costs,
         request=request,
         encounter_id=encounter.encounter_id,
-        public_result=encounter.observable_actor() and turns.active.visible is True,
+        public_result=encounter.observable_actor(path) and turns.active.visible is True,
         round_num=turns.round_num,
         active_id=turns.active.character_id,
         expired=expired,
+        path=path,
+        grid_bound=encounter.grid is not None,
     )
     return entry, updated
 

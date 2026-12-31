@@ -18,10 +18,12 @@ from ai_dm.intent import (
     EndTurn,
     Explore,
     Inventory,
+    Move,
     interpret,
     local_combat,
     local_exploration,
     local_inventory,
+    local_move,
     local_turn,
 )
 from ai_dm.narration import Narration
@@ -70,7 +72,7 @@ class CommandService:
 
     def combat_request(self, action: str):
         if self.gameplay is not None and self.planner is None:
-            return local_combat(action) or local_turn(action)
+            return local_combat(action) or local_turn(action) or local_move(action)
         return None
 
     async def dm(self, actor, expected, action, interaction_id=None):
@@ -98,13 +100,15 @@ class CommandService:
         if combat is not None:
             if isinstance(combat, Clarify):
                 return "Where do you want to aim?"
-            if not isinstance(combat, (CombatAction, EndTurn, Drill)):
+            if not isinstance(combat, (CombatAction, EndTurn, Drill, Move)):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
             if isinstance(decision, Replies):
                 return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
+            if decision is Block.GEOMETRY and isinstance(combat, Move):
+                return "Can you clarify the route and have the encounter positions and terrain verified?"
             return {
                 Block.TARGET: "Which target do you mean?",
                 Block.GEOMETRY: GEOMETRY,
@@ -346,7 +350,7 @@ class ManagedCommands(commands.Cog):
             actor = Actor.from_interaction(interaction)
             number = getattr(interaction, "id", None)
             request = self.service.combat_request(action)
-            if isinstance(request, (CombatAction, EndTurn, Drill)):
+            if isinstance(request, (CombatAction, EndTurn, Drill, Move)):
                 # A later signal/end cannot overtake an earlier callback's initial authority read.
                 key = actor.guild_id, actor.channel_id
                 async with self._admissions.setdefault(key, asyncio.Lock()):

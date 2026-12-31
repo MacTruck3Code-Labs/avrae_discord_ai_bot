@@ -39,7 +39,7 @@ that was private when committed.
 For Fireball, every linked PC needs a known distance to the same aim point.
 A missing or ambiguous match or unknown distance blocks the cast. At 20 feet
 or closer, any PC would require unsupported PC damage, so the engine stops
-before rolling or spending. These checks use the existing fixture distances.
+before rolling or spending. For fixed M3.1 fixtures these checks use the existing distances. [M3.2 grid encounters](M3_SPATIAL.md) derive distances from positions.
 They do not infer a movement path or new positions.
 
 ## Provisioning and timing
@@ -132,7 +132,7 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | T36 and recovery | [initiative_checks](../tests/selfhost/persistence.py) invokes registered callbacks with mocked Discord and provider, deterministic dice, authenticated replica set and Redis, and a process restart. Covers three channels for one player, a peer's pending checkpoint across restart, subsequent confirmed refresh and cast, hidden actors, failed delivery, rollback, racing attack and turn change, duplicate and concurrent ends. |
 
 This slice covers 1–16 linked PCs and up to 32 timed events. NPC targets
-remain passive. No 2024 execution, spatial model or movement triggers (#13),
+remain passive. M3.1 alone has no 2024 execution, spatial model or movement triggers (#13),
 decision prompts or nested responses (#14), ready or opportunity attacks
 (#15), autonomous turns (#16), concentration or death-save resolution.
 T13/G05 and T19/G10 remain partial until those integrations are tested.

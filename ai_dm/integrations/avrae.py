@@ -299,15 +299,16 @@ class Detached:
         ):
             raise Unsupported()
         targets = []
-        for npc in attempt.affected:
+        for i, npc in enumerate(attempt.affected):
+            bonus = attempt.geometry.bonus(attempt.definition, i) if attempt.geometry else 0
             block = StatBlock(
                 name=npc.instance_id,
-                ac=npc.ac,
+                ac=npc.ac + bonus if isinstance(effect, Attack) else npc.ac,
                 max_hp=npc.hp,
                 hp=npc.hp,
                 resistances=Resistances.from_dict({"resist": npc.resist}),
             )
-            block.saves.update({"dexteritySave": npc.dex_save})
+            block.saves.update({"dexteritySave": npc.dex_save + bonus if isinstance(effect, Cast) else npc.dex_save})
             targets.append(block)
 
         casting = isinstance(effect, Cast)

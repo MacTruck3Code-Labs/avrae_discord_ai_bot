@@ -4,6 +4,8 @@ from typing import Literal
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
+from pymongo.read_concern import ReadConcern
+from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
 from ai_dm.database import inventory
@@ -20,7 +22,7 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
@@ -54,6 +56,13 @@ def _summaries(
     private = entry.summary(scene)
     fact = entry.observable(scene)
     return entry, private, PublicOutcome(fact, replayed) if fact is not None else None
+
+
+def _request_key(request: CombatAction | Drill | EndTurn | Move) -> dict:
+    # Other closed actions have one legal subject per kind. A movement kind alone could authorize another route.
+    if isinstance(request, Move):
+        return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
+    return {"kind": request.kind}
 
 
 def _route(actor: Actor) -> dict:
@@ -371,18 +380,18 @@ class Store:
         return result if isinstance(result, Block) else result[:2]
 
     async def reserve_combat(
-        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill, interaction_id: int
+        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move, interaction_id: int
     ) -> None:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in (CombatAction, EndTurn, Drill)
+            or type(request) not in (CombatAction, EndTurn, Drill, Move)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
             raise Denied()
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
-        kind = type(request).parse_obj(request.dict()).kind
+        request = type(request).parse_obj(request.dict())
         key = {"scope": scope.dict(), "interaction_id": interaction_id}
         async with transaction(self._db) as session:
             campaign, pc = await self._player(actor, scope, session)
@@ -396,18 +405,28 @@ class Store:
                 return
             # Separate transaction and collection. A denial or failed acknowledgement cannot free this ID.
             await self._db.dm_combat_submissions.insert_one(
-                {"_id": key, **binding, "revision": grant.revision, "kind": kind}, session=session
+                {
+                    "_id": key,
+                    **binding,
+                    "revision": grant.revision,
+                    **_request_key(request),
+                },
+                session=session,
             )
         if campaign.revision != grant.revision or campaign.pending:
             raise Denied()
 
     async def play(
-        self, actor: Actor, expected: Grant, request: Explore | CombatAction | Drill | EndTurn, interaction_id: int
+        self,
+        actor: Actor,
+        expected: Grant,
+        request: Explore | CombatAction | Drill | EndTurn | Move,
+        interaction_id: int,
     ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None] | Block:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Explore, Drill, EndTurn)
+            or type(request) not in (CombatAction, Explore, Drill, EndTurn, Move)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -429,7 +448,12 @@ class Store:
             row = await collection.find_one(query, {"_id": 0}, session=session)
             if row is None:
                 return Block.RULE
-            scene = _scene(row, fighting)
+            try:
+                scene = _scene(row, fighting)
+            except ValidationError as exc:
+                if fighting and all(e["loc"][0] == "grid" and e["type"] == "value_error.missing" for e in exc.errors()):
+                    return Block.GEOMETRY
+                raise
             if fighting:
                 scene = scene.for_player(pc.owner_id, pc.character_id)
             if (
@@ -473,13 +497,13 @@ class Store:
                     "actor_id": actor.user_id,
                     "character_id": pc.character_id,
                     "revision": campaign.revision,
-                    "kind": request.kind,
+                    **_request_key(request),
                 }:
                     raise Denied()
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
-            if isinstance(request, (EndTurn, Drill)):
+            if isinstance(request, (EndTurn, Drill, Move)):
                 roster = ()
                 if scene.turns and isinstance(request, EndTurn):
                     if initiative.authorize_turn(state, scene.turns) != scene.turns.active:
@@ -499,7 +523,13 @@ class Store:
             await self._record(attempt, session)
             if isinstance(attempt, combat.TurnEntry):
                 entry = attempt
-                await self._write_turns(query, scene, updated, {}, session)
+                changes = {}
+                if entry.path:
+                    grid = scene.grid.moved(pc.character_id, entry.path[-1])
+                    changes["grid"] = grid.dict()
+                await self._write_turns(query, scene, updated, changes, session)
+                if entry.path:
+                    scene = scene.copy(update={"grid": grid, "turns": updated})
             elif fighting:
                 entry = await self._resolve_combat(state, attempt, scene, query, session)
             else:
@@ -549,7 +579,12 @@ class Store:
 
     async def _write_turns(self, query, scene: combat.Encounter, turns: initiative.Turns, changes: dict, session):
         result = await self._db.dm_combat_state.update_one(
-            {**query, "encounter_id": scene.encounter_id, "turns": scene.turns.dict()},
+            {
+                **query,
+                "encounter_id": scene.encounter_id,
+                "turns": scene.turns.dict(),
+                "grid": scene.grid.dict() if scene.grid else None,
+            },
             {"$set": {**changes, "turns": turns.dict()}},
             session=session,
         )
@@ -785,6 +820,7 @@ class Store:
             or entry.character_id != pc.character_id
             or entry.rules != campaign.rules
             or entry.committed_revision > campaign.revision
+            or (fighting and entry.spatial and entry.committed_revision != campaign.revision)
         ):
             raise Denied()
         return entry
@@ -795,7 +831,36 @@ class Store:
         fighting = isinstance(entry, combat.CombatEntry | combat.TurnEntry)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         query = _scene_query(entry.scope, entry.actor_id, entry.character_id, fighting)
-        current = await collection.find_one(query, {"_id": 0}, session=session)
+        if fighting and entry.spatial and session is None:
+            # Final dispatch needs one fresh snapshot of both visibility and revision. A turn can
+            # commit after the outbox check even when it leaves every position unchanged.
+            rows = (
+                await collection.with_options(read_concern=ReadConcern("snapshot"))
+                .aggregate([
+                    {"$match": query},
+                    {
+                        "$lookup": {
+                            "from": "dm_campaigns",
+                            "pipeline": [{"$match": entry.scope.query()}, {"$project": {"_id": 0}}],
+                            "as": "_audience_campaign",
+                        }
+                    },
+                    {"$project": {"_id": 0}},
+                ])
+                .to_list(length=2)
+            )
+            if len(rows) != 1 or len(rows[0]["_audience_campaign"]) != 1:
+                raise Denied()
+            current = rows[0]
+            campaign = CampaignState.parse_obj(current.pop("_audience_campaign")[0])
+            if (
+                campaign.scope != entry.scope
+                or campaign.rules != entry.rules
+                or campaign.revision != entry.committed_revision
+            ):
+                raise Denied()
+        else:
+            current = await collection.find_one(query, {"_id": 0}, session=session)
         scene = _scene(current, fighting)
         if fighting:
             scene = scene.for_player(entry.actor_id, entry.character_id)
