@@ -37,10 +37,19 @@ is an additive v1 change with no new indexes, credentials or environment variabl
    reaches Discord or the journal. Sensitive summaries bypass narration.
 4. The service claims the outbox once and rechecks authority. A public claim
    also rechecks the current encounter, disclosure flag and definition.
-   [Discord transport](../ai_dm/commands.py) defers privately. It sends public
-   results through the matching guild channel with mentions disabled and
-   finishes the defer with a private receipt. Private replies use only the
-   ephemeral response or follow-up. Failure never switches the audience.
+5. [Discord transport](../ai_dm/commands.py) defers privately. Before a public
+   send it checks the interaction and channel, then calls the
+   [dispatch guard](../ai_dm/database/store.py). The guard reloads the current
+   campaign and owned PC, exact `sending` claim and pinned journal entry.
+   It reads the encounter last, outside that snapshot, so policy changes during
+   reauthorization are visible. Only a matching public fact may reach the
+   guild channel. There is no intervening asynchronous work before `channel.send`.
+   Mentions are disabled. Private replies use only ephemeral delivery.
+
+MongoDB and Discord cannot make this an atomic operation. Changes after the
+last reads can race dispatch. Once the Discord send starts, revoking permission
+cannot reliably cancel it or recall a message. An ambiguous delivery needs
+independent evidence before reconciliation.
 
 ## Recovery
 
@@ -52,6 +61,9 @@ the original actor, campaign and phase. Follow [M1 reconciliation](M1_PERSISTENC
   skips narration and uses the committed mechanical result, including when
   it wins a race against the original narrator. A changed public policy
   blocks delivery. Keep the row for reconciliation.
+- Revocation or a failed final check blocks the public send. The ephemeral
+  receipt reports only unconfirmed delivery and contains no outcome.
+  The service records `uncertain` if it can still update the claim.
 - A successful send becomes `delivered`. A failed send becomes `uncertain`.
   A lost acknowledgement can leave `sending`. Never automatically resend
   any of these states or issue a new action ID to recover an old outcome.
@@ -78,8 +90,15 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | ID | Reproducible check |
 | --- | --- |
 | T11 | [NarrationTests](../tests/unit/managed_narration_test.py) exercises the four fixed facts, bounded timeout, invalid JSON, injection, disclosure defaults and forged routes. [narration_checks](../tests/selfhost/persistence.py) observes committed rolls, costs and queued delivery from separate reads during inference. |
-| G01, G02 and scoped T31 | [Registration](../tests/unit/managed_commands_test.py) and [narration_checks](../tests/selfhost/persistence.py) exercise the registered callback, association, private arrow counts, public and private combat, and restart. Nine channels reuse the guild, owner, PC and interaction IDs with different counts. Dice traps and full snapshots guard reads, including failed private sends. [exploration_checks](../tests/selfhost/persistence.py) covers private discoveries with the narrator installed. |
+| G01, G02 and scoped T31 | [Registration](../tests/unit/managed_commands_test.py) and [narration_checks](../tests/selfhost/persistence.py) exercise the registered callback, association, private arrow counts, public and private combat, and restart. Eleven channels reuse the guild, owner, PC and interaction IDs with different counts. Dice traps and full snapshots guard reads, including failed private sends. [exploration_checks](../tests/selfhost/persistence.py) covers private discoveries with the narrator installed. |
 | Scoped T33 and O02 | [narration_checks](../tests/selfhost/persistence.py) injects a model error and false success, failed public and private sends, interrupted claim, lost acknowledgement, disclosure revocation and a concurrent duplicate. Before and after restart it verifies journal, outbox, resources and replay without new dice or model calls. |
+
+The `after_claim` case changes `public_result` to false during the authority
+lookup after claiming a Spark Lance miss. On the previous implementation
+(`41f69de`), the registered callback attempted one public send. The regression
+requires zero public sends, a status-only receipt and `uncertain` even after
+opt-in is restored and the interaction is replayed across restart.
+`dispatch_timeout` checks the same behavior when validation is unavailable.
 
 ADRs 0001–0004 remain unchanged. This is a synthetic M2 slice with constrained
 phrasing. It excludes live Discord and provider access, unrestricted generation,

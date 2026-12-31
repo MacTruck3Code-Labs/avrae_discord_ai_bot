@@ -507,22 +507,52 @@ class Store:
             if target == "sending" and delivery.public_result != (public_entry is not None):
                 raise Denied()
             if target == "sending" and public_entry is not None:
-                # A model await may have outlived the original authority or disclosure policy.
-                if (
-                    public_entry.scope != scope
-                    or public_entry.phase != phase
-                    or public_entry.actor_id != actor.user_id
-                    or public_entry.character_id != pc.character_id
-                    or public_entry.rules != campaign.rules
-                    or not pc.sheet
-                ):
-                    raise Denied()
-                current = await self._db.dm_combat_state.find_one(
-                    {f"facts.manifest.{key}": value for key, value in scope.query().items()},
-                    {"_id": 0},
-                    session=session,
-                )
-                encounter = combat.Encounter.parse_obj(current)
-                if not isinstance(public_entry.summary(encounter), PublicOutcome):
-                    raise Denied()
+                await self._public_outcome(campaign, pc, delivery, public_entry, session)
             return delivery
+
+    async def _public_outcome(
+        self, campaign: CampaignState, pc: Character, delivery: Delivery, entry: combat.CombatEntry, session
+    ) -> PublicOutcome:
+        if (
+            delivery.scope != campaign.scope
+            or delivery.actor_id != pc.owner_id
+            or delivery.character_id != pc.character_id
+            or delivery.status != "sending"
+            or not delivery.public_result
+            or not pc.sheet
+            or entry.scope != campaign.scope
+            or entry.phase != delivery.phase
+            or entry.phase != Phase(action_id=f"combat:{entry.interaction_id}", phase_id="resolve")
+            or entry.actor_id != pc.owner_id
+            or entry.character_id != pc.character_id
+            or entry.rules != campaign.rules
+            or entry.committed_revision > campaign.revision
+        ):
+            raise Denied()
+        current = await self._db.dm_combat_state.find_one(
+            {f"facts.manifest.{key}": value for key, value in campaign.scope.query().items()},
+            {"_id": 0},
+            session=session,
+        )
+        summary = entry.summary(combat.Encounter.parse_obj(current))
+        if not isinstance(summary, PublicOutcome):
+            raise Denied()
+        return summary
+
+    async def public_dispatch(self, actor: Actor, delivery: Delivery) -> PublicOutcome:
+        """Recheck the owned PC, exact live claim and committed result before public I/O."""
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, delivery.scope, session)
+            key = {
+                **campaign.scope.query(),
+                **delivery.phase.query(),
+                "actor_id": actor.user_id,
+                "character_id": pc.character_id,
+            }
+            row = await self._db.dm_outbox.find_one(key, {"_id": 0}, session=session)
+            if Delivery.parse_obj(row) != delivery:
+                raise Denied()
+            record = await self._db.dm_action_journal.find_one(key, {"_id": 0}, session=session)
+            entry = combat.CombatEntry.parse_obj(record)
+        # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
+        return await self._public_outcome(campaign, pc, delivery, entry, session=None)

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from ai_dm.combat import Encounter
 from ai_dm.commands import public_reply
 from ai_dm.database.models import Delivery, Phase, Scope
-from ai_dm.gameplay import GameplayResult
+from ai_dm.gameplay import GameplayResult, GameplayService
 from ai_dm.narration import Fact, Narration, PublicOutcome, narrate
 from tests.unit.managed_combat_test import encounter
 from tests.unit.managed_commands_test import interaction
@@ -76,16 +76,23 @@ class NarrationTests(IsolatedAsyncioTestCase):
             status="sending",
         )
         public = private.copy(update={"public_result": True})
+        store = SimpleNamespace(public_dispatch=AsyncMock(return_value=PublicOutcome(Fact.MISS, False)))
+        service = GameplayService(store)
         inter = interaction()
         inter.id = 9
         inter.channel.id = 2
         inter.channel.guild = SimpleNamespace(id=1)
-        self.assertFalse(await public_reply(inter, GameplayResult(public, "An earned private clue.")))
-        self.assertFalse(await public_reply(inter, GameplayResult(private, Narration(Fact.HIT))))
+        self.assertFalse(await public_reply(inter, GameplayResult(public, "An earned private clue."), service))
+        self.assertFalse(await public_reply(inter, GameplayResult(private, Narration(Fact.HIT)), service))
         for status in ("queued", "uncertain", "delivered"):
             delivery = public.copy(update={"status": status})
-            self.assertFalse(await public_reply(inter, GameplayResult(delivery, Narration(Fact.HIT))))
+            self.assertFalse(await public_reply(inter, GameplayResult(delivery, Narration(Fact.HIT)), service))
         for guild, channel, user in ((9, 2, 3), (1, 4, 3), (1, 2, 5)):
             inter.channel.guild.id, inter.channel.id, inter.author.id = guild, channel, user
-            self.assertFalse(await public_reply(inter, GameplayResult(public, Narration(Fact.HIT))))
+            self.assertFalse(await public_reply(inter, GameplayResult(public, Narration(Fact.HIT)), service))
+        store.public_dispatch.assert_not_awaited()
+        inter.channel.guild.id, inter.channel.id, inter.author.id = 1, 2, 3
+        # A well-routed but mismatched fact cannot replace the committed miss.
+        self.assertFalse(await public_reply(inter, GameplayResult(public, Narration(Fact.HIT)), service))
+        store.public_dispatch.assert_awaited_once()
         inter.channel.send.assert_not_awaited()

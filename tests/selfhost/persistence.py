@@ -1096,6 +1096,8 @@ async def narration_checks(bot, store, stage):
         (76, "private", attack, [0], None, "Spark Lance: miss. One charge spent.", "uncertain"),
         (77, "revoked", attack, [0], "Spark Lance: miss.", None, "queued"),
         (78, "duplicate", attack, [0], "Spark Lance: miss.", "Spark Lance: miss.", "delivered"),
+        (79, "after_claim", attack, [0], "Spark Lance: miss.", None, "uncertain"),
+        (80, "dispatch_timeout", attack, [0], "Spark Lance: miss.", None, "uncertain"),
     ):
         scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"arena-{channel}")
         actor = Actor(scope.guild_id, channel, PLAYER.user_id)
@@ -1171,6 +1173,34 @@ async def narration_checks(bot, store, stage):
                     finally:
                         resume.set()
                         await first
+                elif failure == "dispatch_timeout":
+                    with patch.object(store, "public_dispatch", side_effect=TimeoutError) as guard:
+                        await command(
+                            cog, actor, "Action recorded. Delivery unconfirmed. Do not repeat it.", action, 403
+                        )
+                    guard.assert_awaited_once()
+                elif failure == "after_claim":
+                    # Revoke during the real post-claim actor lookup, before control returns to Discord.
+                    resolve = store.authority.resolve
+                    revoked = []
+
+                    async def revoke_after_claim(player):
+                        grant = await resolve(player)
+                        if await db.dm_outbox.find_one({**key, "status": "sending"}):
+                            change = await db.dm_combat_state.update_one(arena, {"$set": {"public_result": False}})
+                            revoked.append(change.modified_count)
+                        return grant
+
+                    inter = synthetic_interaction(cog, actor, 403, action=action)
+                    with patch.object(store.authority, "resolve", side_effect=revoke_after_claim):
+                        await callback.invoke(inter)
+                    check.assertEqual(revoked, [1])
+                    inter.channel.send.assert_not_awaited()
+                    inter.followup.send.assert_awaited_once_with(
+                        "Action recorded. Delivery unconfirmed. Do not repeat it.", ephemeral=True
+                    )
+                    # Even restoring opt-in cannot reopen this claim on replay or restart.
+                    await db.dm_combat_state.update_one(arena, {"$set": {"public_result": True}})
                 elif failure == "ack":
                     with patch.object(cog.service.gameplay, "finish", side_effect=TimeoutError):
                         await send(actor, action, reply)

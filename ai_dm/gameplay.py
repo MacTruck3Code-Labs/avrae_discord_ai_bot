@@ -58,5 +58,10 @@ class GameplayService:
             raise Denied()
         return GameplayResult(delivery, message)
 
+    async def validate_public_dispatch(self, actor: Actor, result: GameplayResult) -> None:
+        outcome = await self._store.public_dispatch(actor, result.delivery)
+        if not isinstance(result.message, Narration) or result.message.fact is not outcome.fact:
+            raise Denied()
+
     async def finish(self, actor: Actor, delivery: Delivery, sent: bool) -> None:
         await self._store.transition(actor, delivery.scope, delivery.phase, "delivered" if sent else "uncertain")

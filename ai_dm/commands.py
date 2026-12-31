@@ -153,11 +153,12 @@ async def private_reply(interaction, content, **kwargs):
     return True
 
 
-async def public_reply(interaction, result: GameplayResult) -> bool:
+async def public_reply(interaction, result: GameplayResult, service: GameplayService) -> bool:
     """The first follow-up to an ephemeral defer can inherit its privacy. Use the bound channel explicitly."""
     scope = result.delivery.scope
     try:
         channel = interaction.channel
+        actor = Actor.from_interaction(interaction)
         if (
             not isinstance(result.message, Narration)
             or not result.delivery.public_result
@@ -166,10 +167,12 @@ async def public_reply(interaction, result: GameplayResult) -> bool:
             or result.delivery.phase.phase_id != "resolve"
             or channel.id != scope.channel_id
             or channel.guild.id != scope.guild_id
-            or Actor.from_interaction(interaction) != Actor(scope.guild_id, scope.channel_id, result.delivery.actor_id)
+            or actor != Actor(scope.guild_id, scope.channel_id, result.delivery.actor_id)
         ):
             return False
-        await channel.send(result.message.render(), allowed_mentions=disnake.AllowedMentions.none())
+        content = result.message.render()
+        await service.validate_public_dispatch(actor, result)
+        await channel.send(content, allowed_mentions=disnake.AllowedMentions.none())
     except Exception:
         return False
     return True
@@ -247,7 +250,7 @@ class ManagedCommands(commands.Cog):
                 service, delivery, content = self.service.associations, message, ASSOCIATED
             public = isinstance(message, GameplayResult) and delivery.public_result
             if public:
-                sent = await public_reply(interaction, message)
+                sent = await public_reply(interaction, message, service)
             else:
                 sent = await private_reply(interaction, content)
             try:
