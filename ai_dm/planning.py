@@ -31,7 +31,7 @@ class SceneFacts(Record):
     owner_id: DiscordId
     subjects: tuple[Subject, ...]
     can_act: StrictBool
-    turn: Literal["outside_combat", "own", "other"]
+    turn: Literal["outside_combat", "own", "other", "initiative"]
     action_available: StrictBool
     interrupts: tuple[Step, ...] | None
     prepared: tuple[Identifier, ...] = ()
@@ -102,7 +102,7 @@ def validate(
         raise Denied()
     if state.pending or not pc.sheet or not pc.hp or pc.sheet.fails == 3 or not frame.can_act:
         return Block.PREREQUISITE
-    if frame.turn == "other":
+    if frame.turn in ("other", "initiative"):
         return Block.TIMING
     subjects = [item for item in frame.subjects if item.target == request.target]
     if not subjects:
