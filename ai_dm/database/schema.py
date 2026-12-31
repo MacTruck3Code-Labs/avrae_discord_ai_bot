@@ -54,6 +54,7 @@ INDEXES = {
         unique(*SCOPE, "interaction_id"),
         unique(*SCOPE, "committed_revision"),
     ],
+    "dm_refresh": [unique(*(f"approval.{key}" for key in (*SCOPE, "owner_id", "character_id")))],
     "dm_outbox": [
         unique(*PHASE),
         IndexModel([(key, 1) for key in (*SCOPE, "actor_id", "status")]),
