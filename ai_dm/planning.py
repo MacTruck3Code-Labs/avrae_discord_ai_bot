@@ -110,13 +110,8 @@ def validate(
     if len(subjects) != 1:
         return Block.TARGET
     subject = subjects[0]
-    spell_id = request.spell_id if isinstance(request, CastRequest) else None
-    attack_id = None
-    if isinstance(request, CombatAction):
-        if request.kind == "fireball":
-            spell_id = request.kind
-        else:
-            attack_id = request.kind
+    spell_id = request.spell_id if isinstance(request, (CastRequest, CombatAction)) else None
+    attack_id = request.attack_id if isinstance(request, CombatAction) else None
     rule = select(frame.manifest, subject, spell_id, attack_id)
     if rule is None:
         return Block.RULE
@@ -142,7 +137,7 @@ def validate(
         ):
             return Block.PREREQUISITE
         stages.append(Stage(step=result.cost_at, slot_level=result.level))
-    else:
+    elif not isinstance(request, CombatAction):
         from ai_dm.integrations.avrae import Detached
 
         # Unsupported sheet data must also block automatic discoveries.
@@ -152,6 +147,11 @@ def validate(
                 stage.check_modifier(result.skill) if isinstance(result, Check) else stage.save_modifier(result.ability)
             )
             stages.append(Stage(step="roll"))
+    if isinstance(request, CombatAction):
+        stages.append(Stage(step="roll"))
+        if attack_id:
+            stages.append(Stage(step="hit"))
+        stages.append(Stage(step="damage"))
     stages.append(Stage(step="post_action"))
     return Plan(
         state.scope,

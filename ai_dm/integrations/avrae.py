@@ -21,7 +21,7 @@ from cogs5e.utils import checkutils
 from utils.argparser import ParsedArguments
 from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
 
-from ai_dm.combat import Attempt, CombatEntry, Impact
+from ai_dm.combat import Attempt, CombatEntry, Impact, supported
 from ai_dm.rules import Attack, Cast, Check, Passive, Save
 from ai_dm.database.models import Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
 
@@ -271,7 +271,20 @@ class Detached:
     async def automate(self, attempt: Attempt) -> CombatEntry:
         """Closed effect graphs only. No command flags, callbacks, private combatants or global lookup."""
         effect = attempt.definition.resolution
-        if self._combat or self.combat_modifier(effect) != attempt.dc_or_bonus or not attempt.affected:
+        state = self._state
+        if (
+            self._combat is not None
+            or state.pending
+            or attempt.scope != state.scope
+            or attempt.rules != state.rules
+            or attempt.definition.rules != state.rules
+            or attempt.revision != state.revision
+            or attempt.actor_id != state.character.owner_id
+            or attempt.character_id != state.character.character_id
+            or not supported(attempt.definition, attempt.request)
+            or self.combat_modifier(effect) != attempt.dc_or_bonus
+            or not attempt.affected
+        ):
             raise Unsupported()
         targets = []
         for npc in attempt.affected:
@@ -286,7 +299,7 @@ class Detached:
             targets.append(block)
 
         casting = isinstance(effect, Cast)
-        if casting and effect.effect_id == "fireball-v1" and effect.level == 3:
+        if casting:
             self.use_slot(effect.level)
             graph = [{"type": "roll", "name": "blast", "dice": "8d6"}]
             action = {
@@ -296,7 +309,7 @@ class Detached:
                 "fail": [{"type": "damage", "damage": "{blast} [fire]"}],
                 "success": [{"type": "damage", "damage": "({blast}//2) [fire]"}],
             }
-        elif isinstance(effect, Attack) and effect.effect_id == "spark-lance-v1":
+        elif isinstance(effect, Attack):
             self.use_counter(effect.counter)
             graph = []
             action = {

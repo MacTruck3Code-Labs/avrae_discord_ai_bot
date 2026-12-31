@@ -28,6 +28,7 @@ class Encounter(Record):
     encounter_id: Identifier
     facts: SceneFacts
     known_attacks: tuple[Identifier, ...]
+    caster_effects: tuple[Identifier, ...]
     clear_path: StrictBool | None = Field(...)
     area_complete: StrictBool | None = Field(...)
     targets: tuple[Target, ...]
@@ -57,7 +58,6 @@ class Impact(Record):
 
 
 class CombatEntry(Attempt):
-    rolls: tuple[Roll, ...]
     faces: tuple[tuple[conint(strict=True, ge=1, le=20), ...], ...]
     impacts: tuple[Impact, ...]
 
@@ -67,7 +67,8 @@ class CombatEntry(Attempt):
         rolls, faces = values["rolls"], values["faces"]
         casting = values["request"].kind == "fireball"
         if (
-            not targets
+            not supported(values["definition"], values["request"])
+            or not targets
             or len(targets) != len(impacts)
             or len(rolls) != len(faces)
             or values["waiting"]
@@ -81,7 +82,7 @@ class CombatEntry(Attempt):
                 raise ValueError("Invalid shared damage")
             if rolls[0] != Roll(roll_id="fire", total=sum(faces[0])):
                 raise ValueError("Invalid fire roll")
-        elif len(targets) != 1 or len(rolls) != (1 if impacts[0].outcome == "miss" else 2):
+        elif len(targets) != 1 or len(rolls) not in (1, 2):
             raise ValueError("Invalid attack")
         for i, (target, impact) in enumerate(zip(targets, impacts)):
             idx = i + 1 if casting else 0
@@ -95,6 +96,8 @@ class CombatEntry(Attempt):
                 kind = "fire"
             else:
                 outcome = "critical" if face == 20 else "hit" if face != 1 and total >= target.ac else "miss"
+                if len(rolls) != (1 if outcome == "miss" else 2):
+                    raise ValueError("Unexpected damage rolls")
                 kind = "lightning"
                 damage = 0
                 if outcome != "miss":
@@ -115,7 +118,6 @@ class CombatEntry(Attempt):
 
     def summary(self, encounter: Encounter) -> str:
         facts = encounter.facts
-        spell = self.request.kind == "fireball"
         if (
             self.scope != facts.manifest.scope
             or self.rules != facts.manifest.rules
@@ -124,14 +126,27 @@ class CombatEntry(Attempt):
             or self.encounter_id != encounter.encounter_id
             or self.subject not in facts.subjects
             or self.subject.target != self.request.target
-            or self.definition
-            != select(facts.manifest, self.subject, "fireball" if spell else None, None if spell else "spark_lance")
+            or self.definition != select(facts.manifest, self.subject, self.request.spell_id, self.request.attack_id)
         ):
             raise Denied()
-        if spell:
+        if self.request.spell_id:
             return f"Fireball cast. One level 3 slot spent. Fire damage roll: {self.rolls[0].total}."
         outcome = self.impacts[0].outcome
         return f"Spark Lance: {outcome}. One charge spent."
+
+
+def supported(rule: Definition, request: CombatAction) -> bool:
+    effect = rule.resolution
+    if rule.rules.edition != "2014" or rule.target != request.target or rule.interrupts:
+        return False
+    if isinstance(effect, Cast):
+        return effect.spell_id == request.spell_id and effect.effect_id == "fireball-v1" and effect.level == 3
+    return (
+        isinstance(effect, Attack)
+        and effect.attack_id == request.attack_id
+        and effect.effect_id == "spark-lance-v1"
+        and len(effect.counter) <= 120
+    )
 
 
 def costs(rule: Definition) -> tuple[Cost, ...]:
@@ -161,19 +176,15 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         return Block.GEOMETRY
     if not encounter.clear_path or not center.hp or not center.eligible:
         return Block.PREREQUISITE
-    if state.rules.edition != "2014":
+    if encounter.caster_effects or not supported(rule, request):
         return Block.EFFECT
     if isinstance(effect, Cast):
-        if effect.effect_id != "fireball-v1" or effect.level != 3:
-            return Block.EFFECT
         if encounter.area_complete is not True or any(t.from_center is None for t in encounter.targets):
             return Block.GEOMETRY
         if aim.distance <= 20:
             return Block.EFFECT  # Would also require PC damage.
         affected = tuple(t for t in encounter.targets if t.from_center <= 20)
     elif isinstance(effect, Attack):
-        if effect.effect_id != "spark-lance-v1" or len(effect.counter) > 120:
-            return Block.EFFECT
         if effect.attack_id not in encounter.known_attacks or not any(
             c.name == effect.counter and c.value > 0 for c in state.character.sheet.counters
         ):

@@ -880,6 +880,7 @@ def combat_encounter(scope):
         clear_path=True,
         area_complete=True,
         known_attacks=("spark_lance",),
+        caster_effects=(),
         facts=dict(
             manifest=manifest,
             owner_id=PLAYER.user_id,
@@ -909,7 +910,6 @@ async def combat_checks(bot, store, stage):
     cog = bot.get_cog("ManagedCommands")
     cast = "I cast Fireball at the goblin."
     attack = "I attack the goblin with my Spark Lance."
-    phase = Phase(action_id="combat:303", phase_id="resolve")
     random = "d20.expression.random.randrange"
     for channel, action, draws, expected, hp in (
         (60, cast, [2] * 7 + [5, 6, 7], "Fireball cast. One level 3 slot spent. Fire damage roll: 27.", [13, 34, 40]),
@@ -982,14 +982,19 @@ async def combat_checks(bot, store, stage):
                 check.assertEqual(dice.call_count, len(draws))
             check.assertEqual(await snapshot(bot), before)
             with patch(random, side_effect=draws) as dice:
-                if channel == 60:
-                    pair = [synthetic_interaction(cog, actor, 303, action=action) for _ in range(2)]
+                if channel in (60, 61):
+                    # Race a duplicate ID, then two independent requests for the same last action.
+                    ids = (303, 303) if channel == 60 else (303, 305)
+                    pair = [synthetic_interaction(cog, actor, n, action=action) for n in ids]
                     await asyncio.gather(*(bot.get_slash_command("avrae-dm").invoke(i) for i in pair))
                     for i in pair:
                         i.channel.send.assert_not_awaited()
                         i.followup.send.assert_awaited_once()
                         check.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
-                    check.assertCountEqual([i.followup.send.await_args.args[0] for i in pair], [expected, DENIAL])
+                    replies = [i.followup.send.await_args.args[0] for i in pair]
+                    check.assertEqual(replies.count(expected), 1)
+                    replies.remove(expected)
+                    check.assertIn(replies[0], (DENIAL,) if channel == 60 else (DENIAL, BLOCKED))
                 elif channel == 63:
                     with patch.object(store, "transition", side_effect=TimeoutError):
                         await command(cog, actor, DENIAL, action, 303)
@@ -999,13 +1004,18 @@ async def combat_checks(bot, store, stage):
             with check.assertRaises(Denied):
                 await store.play(actor, grant, local_combat(action), 304)
 
+        records = await db.dm_action_journal.find({**scope.query(), "encounter_id": "meadow"}).to_list(None)
+        (record,) = records
+        interaction_id = record["interaction_id"]
+        check.assertIn(interaction_id, (303, 305) if channel == 61 else (303,))
+        phase = Phase(action_id=f"combat:{interaction_id}", phase_id="resolve")
         with patch(random, side_effect=AssertionError) as dice:
             if channel == 63 and stage == "after":
                 await command(cog, actor, DENIAL, attack, 303)
                 await command(cog, actor, expected, action, 303)
             before = await snapshot(bot)
             if channel != 63 or stage == "after":
-                await command(cog, actor, DENIAL, action, 303)
+                await command(cog, actor, DENIAL, action, interaction_id)
             await command(cog, actor, BLOCKED, action, 304)
             dice.assert_not_called()
         check.assertEqual(await snapshot(bot), before)

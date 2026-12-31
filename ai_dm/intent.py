@@ -158,6 +158,14 @@ class CombatAction(Proposal):
     kind: Literal["fireball", "spark_lance"]
     target: Literal["goblin"]
 
+    @property
+    def spell_id(self) -> str | None:
+        return self.kind if self.kind == "fireball" else None
+
+    @property
+    def attack_id(self) -> str | None:
+        return self.kind if self.kind == "spark_lance" else None
+
 
 def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
     text = action.strip().lower()

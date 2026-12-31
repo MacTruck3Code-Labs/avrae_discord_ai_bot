@@ -36,6 +36,7 @@ def encounter(spell=SPELL, attack=LANCE, distance=60, triggers=(), **facts):
         encounter_id="encounter",
         facts=fixture.dict(exclude={"revision"}),
         known_attacks=("spark_lance",),
+        caster_effects=(),
         clear_path=True,
         area_complete=True,
         targets=[
@@ -122,3 +123,39 @@ class CombatTests(IsolatedAsyncioTestCase):
                 self.assertIs(prepare(player(), encounter(interrupts=windows), action, 1), Block.INTERRUPT)
                 if windows:
                     self.assertIs(prepare(player(), encounter(triggers=windows), action, 1), Block.INTERRUPT)
+
+    async def test_never_run_another_campaign_or_stale_attempt(self):
+        original = player()
+        attempt = prepare(original, encounter(), CAST, 11)
+        stage = Detached(original)
+        with patch("d20.expression.random.randrange") as dice:
+            for changes in (
+                dict(scope=state(channel=88).scope),
+                dict(character_id="peer"),
+                dict(actor_id=77),
+                dict(revision=2),
+                dict(dc_or_bonus=22),
+                dict(request=ATTACK),
+            ):
+                with self.assertRaises(ValueError):
+                    await stage.automate(attempt.copy(update=changes))
+            dice.assert_not_called()
+        self.assertEqual(original.character, stage.character())
+
+    def test_only_explicit_single_local_intents(self):
+        from ai_dm.intent import CombatAction
+
+        for text in (
+            "Cast Fireball at the goblin?",
+            "I cast Fireball at the goblin and run",
+            "Don't cast Fireball at the goblin.",
+            "Attack the goblin with Spark Lance -hit",
+            "Attack another player with my spark lance",
+            "Cast Fireball at the goblin with a free slot",
+        ):
+            self.assertNotIsInstance(local_combat(text), CombatAction)
+        with self.assertRaises(ValidationError):
+            CombatAction.parse_obj({**CAST.dict(), "slot": 1})
+        self.assertIs(
+            prepare(player(), encounter().copy(update={"caster_effects": ("unknown",)}), CAST, 1), Block.EFFECT
+        )
