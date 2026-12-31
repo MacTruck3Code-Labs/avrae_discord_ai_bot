@@ -5,7 +5,7 @@ from typing import Literal
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
-from ai_dm import combat, exploration
+from ai_dm import combat, exploration, refresh
 from ai_dm.database import inventory
 from ai_dm.database.models import (
     Campaign,
@@ -24,7 +24,7 @@ from ai_dm.intent import CombatAction, Explore
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
-from ai_dm.permissions import Actor, Denied, Grant, authorize
+from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
 
 
 def _scene(row: dict | None, fighting: bool) -> combat.Encounter | exploration.Scene:
@@ -117,9 +117,13 @@ class Store:
         records = []
         for item in characters:
             pc = Character.parse_obj(item.dict())
+            if pc.staged and pc.staged.beyond and pc.staged.beyond.rules != initial.rules:
+                raise Denied()
             if pc.sheet is not None:
                 raise Denied()  # Association requires the owning player's dm interaction.
-            records.append({**pc.dict(exclude_none=True), "scope": initial.scope.dict()})
+            # Omit only absent top-level sheets. A noncaster's required casting facts are explicit nulls.
+            record = {key: value for key, value in pc.dict().items() if value is not None}
+            records.append({**record, "scope": initial.scope.dict()})
         async with transaction(self._db) as session:
             await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
             for record in records:
@@ -210,6 +214,99 @@ class Store:
             return PlayerState(
                 scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
+
+    async def stage_refresh(self, actor: Actor, expected: Grant, candidate: refresh.Candidate) -> None:
+        """Private local host only. Never accept Discord options as an approval or file."""
+        grant = await authorize(self.authority, actor, "setup")
+        candidate = refresh.Candidate.parse_obj(candidate.dict())
+        a = candidate.approval
+        if (
+            grant != expected
+            or grant.operator_role != OperatorRole.HOST
+            or actor.user_id != candidate.host_id
+            or (actor.guild_id, actor.channel_id, grant.campaign_id)
+            != (a.scope.guild_id, a.scope.channel_id, a.scope.campaign_id)
+        ):
+            raise Denied()
+        async with transaction(self._db) as session:
+            campaign, _ = await _binding(self._db, actor, session)
+            if (
+                campaign.scope != a.scope
+                or campaign.role(actor.user_id) != OperatorRole.HOST
+                or campaign.revision != grant.revision
+            ):
+                raise Denied()
+            row = await self._db.dm_character_state.find_one(a.query(), {"_id": 0}, session=session)
+            if not row or Scope.parse_obj(row.pop("scope")) != a.scope:
+                raise Denied()
+            refresh.reconcile(campaign, Character.parse_obj(row), candidate)
+            key = {f"approval.{k}": v for k, v in a.query().items()}
+            # A stale staging job cannot replace a newer review. The unique key resolves racing inserts.
+            await self._db.dm_refresh.replace_one(
+                {**key, "approval.version": {"$lt": a.version}}, candidate.dict(), upsert=True, session=session
+            )
+
+    async def refresh_character(
+        self, actor: Actor, expected: Grant, interaction_id: int, approved: refresh.Review | None = None
+    ) -> refresh.Review | refresh.RefreshEntry:
+        grant = await authorize(self.authority, actor, "dm")
+        if grant != expected or type(interaction_id) is not int or not 0 < interaction_id < 2**63:
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
+        owner = Owner(scope=scope, owner_id=actor.user_id, character_id=grant.character_id)
+        preview_id = approved.preview_id if approved else interaction_id
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, scope, session)
+            if (
+                campaign.revision != grant.revision
+                or pc.character_id != grant.character_id
+                or campaign.pending
+                or not pc.sheet
+                or not pc.sheet.beyond
+                or (approved and preview_id == interaction_id)
+            ):
+                raise Denied()
+            if await self._db.dm_action_journal.find_one(
+                {
+                    **scope.query(),
+                    "$or": [
+                        {"interaction_id": {"$in": [preview_id, interaction_id]}},
+                        {"phase.action_id": f"refresh:{preview_id}"},
+                    ],
+                },
+                {"_id": 1},
+                session=session,
+            ):
+                raise Denied()
+            # Closed M2 encounters have no suspended pipeline. Unknown or required interruptions block refresh.
+            combat_row = await self._db.dm_combat_state.find_one(
+                {f"facts.manifest.{k}": v for k, v in scope.query().items()},
+                {"_id": 0, "facts.interrupts": 1},
+                session=session,
+            )
+            if combat_row is not None and combat_row.get("facts", {}).get("interrupts") != []:
+                raise Denied()
+            key = {f"approval.{k}": v for k, v in owner.query().items()}
+            row = await self._db.dm_refresh.find_one(key, {"_id": 0}, session=session)
+            if row is None:
+                raise refresh.ConflictError(
+                    "No reviewed update is staged. Ask your host for an authorized Avrae export."
+                )
+            candidate = refresh.Candidate.parse_obj(row)
+            plan = refresh.review(campaign, pc, candidate, preview_id)
+            if approved is None:
+                return plan
+            if approved != plan:
+                raise Denied()
+            entry = refresh.receipt(plan, interaction_id)
+            await self._record(entry, session)
+            written = await self._db.dm_character_state.update_one(
+                owner.query(), {"$set": {"sheet": plan.after.sheet.dict(), "hp": entry.hp}}, session=session
+            )
+            removed = await self._db.dm_refresh.delete_one(key, session=session)
+            if written.modified_count != 1 or removed.deleted_count != 1:
+                raise Conflict()
+        return entry
 
     async def inventory_count(self, actor: Actor, expected: Grant, item: Literal["arrows", "torches"]) -> int:
         grant = await authorize(self.authority, actor, "dm")
@@ -481,6 +578,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "review" in doc:
+                return refresh.RefreshEntry.parse_obj(doc)
             if doc and "encounter_id" in doc:
                 return combat.CombatEntry.parse_obj(doc)
             if doc and "scene_id" in doc:

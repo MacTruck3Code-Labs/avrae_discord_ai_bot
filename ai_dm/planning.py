@@ -126,12 +126,17 @@ def validate(
     if subject.distance > rule.max_distance:
         return Block.PREREQUISITE
 
+    source = pc.sheet.beyond
+    if source and source.rules != state.rules:
+        return Block.RULE
+    if source and attack_id and attack_id not in source.playable:
+        return Block.PREREQUISITE
     result = rule.resolution
     modifier = None
     stages = [Stage(step="pre_action")]
     if isinstance(result, Cast):
         if (
-            result.spell_id not in frame.prepared
+            result.spell_id not in (source.playable if source else frame.prepared)
             or not frame.components_available
             or not pc.sheet.slots.get(str(result.level))
         ):

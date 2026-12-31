@@ -22,6 +22,7 @@ from ai_dm.intent import (
 )
 from ai_dm.narration import Narration
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
+from ai_dm.refresh import Review
 from ai_dm.planning import Block, Plan, Planner
 
 
@@ -72,6 +73,17 @@ class CommandService:
                 raise Denied()
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
+        phrase = action.strip().casefold().removesuffix(".")
+        if phrase in ("refresh my character", "update my character from d&d beyond", "check my refresh"):
+            if self.associations is None:
+                raise Denied()
+            if phrase == "check my refresh":
+                result = await self.associations.status(actor, grant)
+            else:
+                result = await self.associations.preview(actor, grant, interaction_id)
+            if await authorize(self.authority, actor, "dm") != grant:
+                raise Denied()
+            return result
         # Resource-spending requests require a complete local match. No model receives encounter state.
         combat = local_combat(action) if self.gameplay is not None and self.planner is None else None
         if combat is not None:
@@ -183,6 +195,89 @@ async def defer_component(interaction):
         await interaction.response.defer(with_message=True, ephemeral=True)
 
 
+class RefreshView(disnake.ui.View):
+    """One private review. Disnake generates a random custom ID per button and view."""
+
+    def __init__(self, service, grant: Grant, review: Review):
+        super().__init__(timeout=120)
+        self.service = service
+        self.grant = grant
+        self.review = review
+        self.deadline = time.monotonic() + 120
+
+    async def reserve(self, button, interaction):
+        actor = Actor.from_interaction(interaction)
+        if (
+            actor != self.grant.actor
+            or interaction.data.custom_id != button.custom_id
+            or self.is_finished()
+            or time.monotonic() >= self.deadline
+        ):
+            raise Denied()
+        self.stop()
+        await defer_component(interaction)
+        if await self.service.dispatch(actor, "dm") != self.grant or time.monotonic() >= self.deadline:
+            raise Denied()
+        return actor
+
+    @disnake.ui.button(label="Confirm refresh", style=disnake.ButtonStyle.primary)
+    async def confirm(self, button, interaction):
+        try:
+            actor = await self.reserve(button, interaction)
+            delivery = await self.service.associations.confirm(actor, self.grant, interaction.id, self.review)
+        except Exception:
+            await private_reply(interaction, DENIAL)
+            return
+        version = self.review.after.sheet.beyond.version
+        sent = await private_reply(
+            interaction, f"Applied character v{version}. Damage and spent resources carried over."
+        )
+        try:
+            await self.service.associations.finish(actor, delivery, sent)
+        except Exception:
+            pass  # Ambiguous acknowledgement stays in sending for private reconciliation.
+
+    @disnake.ui.button(label="Cancel")
+    async def cancel(self, button, interaction):
+        try:
+            await self.reserve(button, interaction)
+        except Exception:
+            await private_reply(interaction, DENIAL)
+            return
+        await private_reply(interaction, "Review cancelled. Nothing applied.")
+
+    async def on_error(self, error, item, interaction):
+        await private_reply(interaction, DENIAL)
+
+
+async def private_review(interaction, service, grant, review):
+    old, new = review.before.sheet.beyond, review.after.sheet.beyond
+    playable = ", ".join(new.playable) or "none"
+    text = (
+        f"Private D&D Beyond update • {review.after.sheet.name} • v{old.version} → v{new.version}\n"
+        f"Approved for play under existing rules • {playable}\n"
+        f"Edition {new.rules.edition} • {new.rules.release_id} • Level cap {review.level_cap}\n"
+        "Other spells, attacks, actions and host-verified feats/features are reference only. "
+        "Native scripts, balances and rest resets are ignored. Unchanged fields omitted.\n"
+        + "\n".join(review.diff)
+        + "\nApply these changes? This review expires in two minutes."
+    )
+    # No confirmation control until all preceding pages were sent privately.
+    try:
+        while text:
+            if await service.dispatch(Actor.from_interaction(interaction), "dm") != grant:
+                raise Denied()
+            end = len(text) if len(text) <= 1900 else text.rfind("\n", 0, 1900)
+            if end <= 0:
+                raise Denied()
+            page, text = text[:end], text[end:].lstrip("\n")
+            options = {} if text else {"view": RefreshView(service, grant, review)}
+            if not await private_reply(interaction, page, allowed_mentions=disnake.AllowedMentions.none(), **options):
+                return
+    except Exception:
+        await private_reply(interaction, DENIAL)
+
+
 class SetupView(disnake.ui.View):
     def __init__(self, service, grant):
         super().__init__(timeout=120)
@@ -243,6 +338,8 @@ class ManagedCommands(commands.Cog):
             message = await self.service.dm(actor, grant, action, getattr(interaction, "id", None))
         except Exception:
             message = DENIAL
+        if isinstance(message, Review):
+            return await private_review(interaction, self.service, grant, message)
         if isinstance(message, Replies):
             service = self.service.gameplay
             claimed = False

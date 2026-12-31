@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M2.7 [private D&D Beyond refresh](docs/M2_REFRESH.md) applies host-reviewed offline Avrae exports after player confirmation.
 - M2.6 [outcome narration and delivery](docs/M2_NARRATION.md) shares observable combat and exploration outcomes in the campaign channel by default and sends mechanics privately to the actor.
 - M2.5 [headless combat](docs/M2_COMBAT.md) resolves synthetic Fireball and Spark Lance actions with private, recoverable results.
 - M2.4 [headless exploration](docs/M2_EXPLORATION.md) resolves synthetic bookshelf checks, saving throws and private discoveries.
@@ -121,7 +122,7 @@ Authorized players need no administrator privileges. Setup checks current operat
 
 ## Intended workflows (partially implemented)
 
-Players use `/avrae-dm action:<natural-language text>` for all gameplay. In headless tests, `/avrae-dm action:associate my character` associates a staged character. `/avrae-dm action:How many arrows do I have?` returns a private count without rolling. Player-initiated refresh (#42) will use the same command.
+Players use `/avrae-dm action:<natural-language text>` for all gameplay. In headless tests, `/avrae-dm action:associate my character` associates a staged character. `/avrae-dm action:How many arrows do I have?` returns a private count without rolling. For a bound D&D Beyond PC, [stage an authorized Avrae export](docs/M2_REFRESH.md) and use `/avrae-dm action:Refresh my character` for a private review.
 
 In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or required interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. Reactions will pause play with a public waiting notice and private choices through `/avrae-dm` or authorized components. NPCs will act independently.
 
