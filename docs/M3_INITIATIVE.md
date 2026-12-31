@@ -29,6 +29,19 @@ The actor gets the round or mechanical costs privately. Private policy, hidden
 actors and uncertain visibility suppress public delivery. No public fallback
 on failures. No player text, denial, grant ID, hidden target or cost in narration.
 
+A public attack or spell requires every linked view to identify the same
+visible target instance unambiguously. The engine checks before creating
+the party result and checks again at claim and immediately before sending.
+A peer losing visibility suppresses the party post while preserving the
+actor's private mechanics. A later visibility grant cannot publish a result
+that was private when committed.
+
+For Fireball, every linked PC needs a known distance to the same aim point.
+A missing or ambiguous match or unknown distance blocks the cast. At 20 feet
+or closer, any PC would require unsupported PC damage, so the engine stops
+before rolling or spending. These checks use the existing fixture distances.
+They do not infer a movement path or new positions.
+
 ## Provisioning and timing
 
 The trusted [fixture](../tests/selfhost/persistence.py) in `initiative_encounter`
@@ -67,10 +80,29 @@ for PCs, global active lookups, summary sends or upstream commits.
 
 [Store.play](../ai_dm/database/store.py) uses the existing v1 scoped combat
 document, campaign revision, interaction uniqueness, journal and outbox.
-No new collections, indexes, dependencies or deployment changes. An initiative
-write also matches the prior cursor and economy. One transaction commits
+An initiative write also matches the prior cursor and economy. One transaction commits
 the action, costs, HP, effects, remaining budgets and each permitted delivery.
 A conflict aborts that attempt. No external I/O or waiting inside the transaction.
+
+The registered callback starts the ephemeral Discord acknowledgement
+immediately and captures actor, route and interaction ID before yielding.
+It rejects inconsistent channel or guild IDs. In the single managed process,
+a per-channel lock orders initial combat authorization and reservation. The
+lock is released before waiting for acknowledgement to finish. The first
+authorized campaign revision pins turn and eligibility. The service checks
+identity and revision again before execution. A delayed end, brace or attack
+cannot acquire a later revision by waiting for another player.
+
+For each authenticated combat submission, `Store.reserve_combat` inserts
+a separate `dm_combat_submissions` record before gameplay. Its built-in
+unique `_id` holds scope and interaction ID. Other fields hold the actor,
+PC, revision and allowlisted action kind. No player text or Discord token
+is stored. A fresh combat execution requires that binding in `Store.play`.
+Rejected or interrupted attempts retain their reservation without changing
+game state, journal or outbox. A fresh decision needs a fresh interaction.
+Preserve this collection with campaign backups. There is no automatic expiry
+or backfill for earlier denials. Only the existing journal allows delivery
+recovery, including for older committed interactions.
 
 After restart, inspect `recorded` for `combat:<interaction>/resolve` and
 `outstanding` for the owned PC. Replay the same interaction and intent for
@@ -95,6 +127,8 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | --- | --- |
 | T13 / G05 economy | [InitiativeTests](../tests/unit/managed_initiative_test.py) checks three tied PCs, all four budgets, off-turn spending, wrong actors, missing authority, expiry, malformed state, explicit grants and one-PC wrap. |
 | T19 / G10 turns and effect timing | [InitiativeTests](../tests/unit/managed_initiative_test.py) checks Avrae advancement, ordered start and end expiry, round wrap, rejected zero HP and disabled native lookup. [initiative_checks](../tests/selfhost/persistence.py) verifies recorded expiry order, spent charges and slots across turns. |
+| Submission and replay | [submission_checks](../tests/selfhost/persistence.py) delays acknowledgement across a signal and a turn change, checks channel and identity mismatch, and replays denied IDs before and after restart. [ManagedCommandsTests](../tests/unit/managed_commands_test.py) checks that acknowledgement starts during a stalled lookup and while a second submission is waiting. |
+| Shared visibility and blast safety | [shared_view_checks](../tests/selfhost/persistence.py) covers hidden, unknown and different peer targets, revocation during narration and after claim, private result delivery, zero draws and unchanged state for unsupported PC overlap, and a legal cast at 21 feet. |
 | T36 and recovery | [initiative_checks](../tests/selfhost/persistence.py) invokes registered callbacks with mocked Discord and provider, deterministic dice, authenticated replica set and Redis, and a process restart. Covers three channels for one player, a peer's pending checkpoint across restart, subsequent confirmed refresh and cast, hidden actors, failed delivery, rollback, racing attack and turn change, duplicate and concurrent ends. |
 
 This slice covers 1–16 linked PCs and up to 32 timed events. NPC targets
