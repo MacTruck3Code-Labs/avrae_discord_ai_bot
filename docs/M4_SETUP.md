@@ -55,7 +55,8 @@ model output, release name or party ID can approve or activate content.
 Instructions use local phrases such as `show campaign status`, `configure campaign`,
 `change timeout` and `show adventures`. [M4.2 sourcebooks](M4_INGESTION.md) enables Library, Import status and declared
 attachments only for hosts of configured campaigns, plus a private local CLI.
-Adventures, items, spells, creatures, rules, backup and recovery remain unavailable.
+The catalog host can [inspect synthetic rule citations](M4_RULES.md#look-up-a-rule-privately) by instruction.
+Adventures, items, spells, creatures, rule editing, backup and recovery remain unavailable.
 No general language model, approval, activation, exclusion, rollback, adventure start,
 backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
