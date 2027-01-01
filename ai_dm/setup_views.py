@@ -4,7 +4,6 @@ import time
 from dataclasses import replace
 
 import disnake
-from pydantic import ValidationError
 
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
@@ -64,24 +63,42 @@ def _route(interaction, grant, number, deadline, custom_id):
         raise Denied()
 
 
-async def open_setup(interaction, service, grant, number, instruction, attachment):
-    status = await service.setup(grant.actor, grant)
+async def _verify_display(interaction, service, grant, number, prepared):
+    # Render first, then repeat the scoped read. A matching revision alone cannot validate a roster or timeout.
+    if service.configuration is not None:
+        if (
+            not isinstance(prepared, Status)
+            or await service.dispatch(grant.actor, "setup") != grant
+            or await service.configuration.status(grant.actor, grant) != prepared
+        ):
+            raise Denied()
+    elif not isinstance(prepared, str):
+        raise Denied()
     if not routed(interaction, grant.actor, number):
         raise Denied()
+
+
+def _menu(service, grant, status, instruction, attachment):
     if isinstance(status, str) and (instruction is not None or attachment is not None):
-        return await private_reply(interaction, status)
+        return status, {}
     if attachment is not None:
-        return await private_reply(interaction, "Attachments are unsupported. No file was read or imported.")
+        return "Attachments are unsupported. No file was read or imported.", {}
     phrase = (instruction or "").strip().casefold().removesuffix(".")
     if phrase in ("show campaign", "show campaign status", "check setup status"):
-        return await private_reply(interaction, _status(grant, status))
+        return _status(grant, status), {}
     for topic in TOPICS:
         if phrase in (topic.lower(), f"show {topic.lower()}"):
-            return await private_reply(interaction, f"{topic} — {UNAVAILABLE}")
+            return f"{topic} — {UNAVAILABLE}", {}
     if phrase not in ("", "create campaign", "create a campaign", "configure campaign", "change timeout"):
-        return await private_reply(interaction, "Unsupported instruction. Open /avrae-setup without options.")
-    view = SetupView(service, grant, status)
-    await private_reply(interaction, _status(grant, status), view=view)
+        return "Unsupported instruction. Open /avrae-setup without options.", {}
+    return _status(grant, status), {"view": SetupView(service, grant, status)}
+
+
+async def open_setup(interaction, service, grant, number, instruction, attachment):
+    status = await service.setup(grant.actor, grant)
+    message, options = _menu(service, grant, status, instruction, attachment)
+    await _verify_display(interaction, service, grant, number, status)
+    await private_reply(interaction, message, **options)
 
 
 class SetupView(disnake.ui.View):
@@ -156,22 +173,27 @@ class SetupView(disnake.ui.View):
         actor = Actor.from_interaction(interaction)
         status = await self.service.setup(actor, self.grant)
         self.check(interaction, number, key)
-        self.stop()
-        if operation == "edit":
-            if not status.editable:
-                raise Denied()
-            return await interaction.response.send_modal(modal=CampaignForm(self.service, self.grant, status))
         if self.review:
+            self.stop()
             confirm = operation == "confirm"
             await self.service.configuration.finish(actor, self.grant, number, self.review, confirm=confirm)
             updated = replace(self.grant, revision=self.grant.revision + int(confirm))
             if await self.service.dispatch(actor, "setup") != updated or not routed(interaction, actor, number):
                 raise Denied()
             message = f"Campaign settings saved at revision {updated.revision}." if confirm else "Review cancelled."
-        elif operation == "status":
-            message = _status(self.grant, status)
+            return await private_reply(interaction, message)
+
+        if operation == "edit":
+            if not status.editable:
+                raise Denied()
+            modal = CampaignForm(self.service, self.grant, status)
         else:
-            message = f"{operation} — {UNAVAILABLE}"
+            message = _status(self.grant, status) if operation == "status" else f"{operation} — {UNAVAILABLE}"
+        await _verify_display(interaction, self.service, self.grant, number, status)
+        self.check(interaction, number, key)
+        self.stop()
+        if operation == "edit":
+            return await interaction.response.send_modal(modal=modal)
         await private_reply(interaction, message)
 
     async def on_error(self, error, item, interaction):
@@ -229,17 +251,18 @@ class CampaignForm(disnake.ui.Modal):
             if await self.service.dispatch(actor, "setup") != self.grant:
                 raise Denied()
             _route(interaction, self.grant, number, self.deadline, self.custom_id)
-            review = await self.service.configuration.review(actor, self.grant, number, interaction.text_values)
-            if await self.service.dispatch(actor, "setup") != self.grant:
-                raise Denied()
-            _route(interaction, self.grant, number, self.deadline, self.custom_id)
+            try:
+                review = await self.service.configuration.review(actor, self.grant, number, interaction.text_values)
+            except ValueError:
+                return await private_reply(interaction, INVALID)
             message = (
                 f"{_header(self.grant)}\n**Current**\n{_summary(review.before)}\n"
                 f"**Proposed**\n{_settings(review.rules, review.settings)}\n"
                 "No permissions or content will be granted. Confirm within two minutes."
             )
-            await private_reply(interaction, message, view=SetupView(self.service, self.grant, review=review))
-        except (ValueError, ValidationError):
-            await private_reply(interaction, INVALID)
+            view = SetupView(self.service, self.grant, review=review)
+            await _verify_display(interaction, self.service, self.grant, number, review.before)
+            _route(interaction, self.grant, number, self.deadline, self.custom_id)
+            await private_reply(interaction, message, view=view)
         except Exception:
             await private_reply(interaction, DENIAL)

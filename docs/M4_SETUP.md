@@ -60,6 +60,20 @@ model, parser, import, approval, activation, exclusion, rollback, adventure star
 backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 
+## Private delivery and revocation
+
+Before sending a menu, campaign status or review, or presenting a prefilled form,
+the bot rechecks the actor's scoped grant and compares a fresh campaign read with
+the prepared display. A changed role or revision, different rules, roster, timeout,
+manifest or pending state, a failed read or a mismatched interaction withholds
+the display. The bot attempts only a generic ephemeral denial. Reopen setup to
+get a new view if access is still valid.
+
+The last read and Discord delivery are separate operations. A revocation after
+that read cannot reliably stop an in-flight send or recall a menu or form already
+shown. Opening a control or submitting a form requires fresh authorization again.
+Confirmation independently checks the durable state in its write transaction.
+
 ## Persistence and recovery
 
 [Migration v1](../ai_dm/database/schema.py) adds unique indexes to `dm_setup_audit`.
@@ -86,7 +100,7 @@ configuration. Reopen setup and review again if a change is still needed.
 
 | IDs | Automated checks | Limit |
 | --- | --- | --- |
-| T03, S01 | [Registration and private errors](../tests/unit/managed_commands_test.py), [model isolation](../tests/unit/managed_intent_test.py), [registered setup_checks](../tests/selfhost/persistence.py) | Mock Discord and providers, no live guild |
+| T03, S01 | [Registration and private errors](../tests/unit/managed_commands_test.py), [SetupDelivery tests for revocation, stale data, route changes and failed reads](../tests/unit/managed_setup_test.py), [model isolation](../tests/unit/managed_intent_test.py), [registered setup_checks](../tests/selfhost/persistence.py) | Mock Discord and providers, no live guild |
 | T23, S01 | [Policy tests](../tests/unit/managed_setup_test.py) and setup_checks exercise host reservation, scoped delegate, two channels with overlapping identities, forged, expired and revoked controls, pending changes, competing confirmations, rollback on duplicate audit ID, lost reply and restart | Setup only. No content approval service |
 | S05 | Explicit empty edition pin, invalid alternatives rejected, separate review and confirmation, no active content changes | Selective activation and exclusions remain later M4 work |
 | A01 | Private Adventures control reports unsupported, no template or start writes | Adventure import, review and chapter start remain future work |

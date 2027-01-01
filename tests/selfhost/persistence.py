@@ -4689,6 +4689,7 @@ async def setup_checks(bot, store, stage):
     """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
     from dataclasses import replace
     from itertools import count
+    from unittest.mock import patch
 
     from ai_dm.database.setup import SetupService
 
@@ -4835,6 +4836,28 @@ async def setup_checks(bot, store, stage):
 
         before = await row()
         delegate_label = "Change timeout"
+        # Withdraw persisted authority after the actual scoped read, without advancing the revision.
+        read_status = service.status
+
+        async def revoke_after_read(actor, grant):
+            prepared = await read_status(actor, grant)
+            await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles[:1]}})
+            return prepared
+
+        for screen in ("menu", "show campaign status", "Check setup status", delegate_label):
+            controls = (await menu(delegate))[1] if screen in ("Check setup status", delegate_label) else None
+            with patch.object(service, "status", revoke_after_read):
+                if controls is None:
+                    options = {} if screen == "menu" else {"instruction": screen}
+                    response = await menu(delegate, **options)
+                else:
+                    response = await press(controls, screen, delegate)
+            check.assertEqual(response, (DENIAL, None))
+            check.assertEqual((await row())["operators"], roles[:1])
+            await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+        check.assertEqual(await row(), before)
+        check.assertEqual(len(await receipts()), 1)
+        print("PASS T03/S01: revoked after read, no menu, status instruction, status button or timeout form")
         limited = await press((await menu(delegate))[1], delegate_label, delegate)
         check.assertEqual([field.custom_id for r in limited.components for field in r.children], ["timeout"])
         check.assertEqual(await submit(limited, fields, delegate), (DENIAL, None))
