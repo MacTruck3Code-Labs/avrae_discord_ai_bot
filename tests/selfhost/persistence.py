@@ -7035,6 +7035,172 @@ Text: test.
     print("PASS T21/T22/T23/S01/S03/S04: registered review, correction, closure, confirmation and retry", stage)
 
 
+STUDY = "I trace the workmanship on whichever of these is closest."
+
+
+def bridge_room(scope, index=0, dc=10):
+    """Only the trusted catalog and scene supply object identity, modifiers, DC and clue."""
+    from ai_dm.exploration import Scene
+
+    labels = ("Filigree Octant", "Gilded Nacre", "Veiled Reliquary")
+    subjects, rules = [], []
+    for i, label in enumerate(labels):
+        key = f"socket-{i}"
+        subjects.append(
+            dict(
+                target="object",
+                label=label,
+                instance_id=key,
+                distance=1 if i == index or i == 2 else 4,
+                eligible=True,
+                visible=i != 2,
+                discretionary_allowed=False,
+            )
+        )
+        rules.append(
+            dict(
+                rules=RULES,
+                definition_id=f"examine-{i}",
+                version="first",
+                source_id="folio",
+                locator="gallery",
+                layer="specific",
+                target="object",
+                instance_id=key,
+                max_distance=5,
+                timing="action",
+                interrupts=(),
+                resolution=dict(
+                    kind="check", skill="perception", dc=dict(value=dc, origin="approved", record_id="pinned-limit")
+                ),
+                title=f"Examine {label}",
+                page=i + 1,
+                source_revision="first",
+                visibility="player",
+                audit=None,
+            )
+        )
+    source = dict(
+        rules=RULES,
+        source_id="folio",
+        origin="synthetic",
+        revision="first",
+        compatible_with=RULES.edition,
+        excluded=False,
+        locators=("gallery",),
+    )
+    clue = dict(instance_id=subjects[index]["instance_id"], definition_id=rules[index]["definition_id"])
+    return Scene(
+        scene_id="gallery",
+        discovered=(),
+        facts=dict(
+            manifest=dict(scope=scope, host=HOST.user_id, rules=RULES, sources=[source], definitions=rules),
+            owner_id=PLAYER.user_id,
+            character_id="same",
+            subjects=subjects,
+            can_act=True,
+            turn="outside_combat",
+            action_available=True,
+            interrupts=(),
+        ),
+        clues=(
+            dict(
+                clue, visibility="owner", clue_id="secret", text=("Three etched waves.", "A hairline fracture.")[index]
+            ),
+            dict(clue, visibility="dm", text="Unseen watcher.", clue_id="warden"),
+        ),
+        effects=[dict(effect_id="lens", applies_to="perception", bonus=2, advantage=False, disadvantage=False)],
+    )
+
+
+def inspect_nearest(body):
+    """Scripted chat transport policy. Every selection depends on an earlier read."""
+    import json
+
+    def call(name, **args):
+        return dict(id=name, type="function", function=dict(name=name, arguments=json.dumps(args)))
+
+    data = {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
+    if not data:
+        calls = [call("location")]
+    elif "context" not in data:
+        page = data["location"]
+        nearest = min(page["entries"], key=lambda row: row["distance_ft"])
+        calls = [
+            call("context", location_ref=page["location_ref"], subject_ref=nearest["ref"]),
+            call("rules", mode="title", query=nearest["label"]),
+        ]
+    elif "legal_actions" not in data:
+        check.assertEqual(data["context"]["citation"], data["rules"]["entries"][0])
+        calls = [call("legal_actions")]
+    else:
+        calls = []
+    if calls:
+        message = dict(role="assistant", tool_calls=calls)
+    else:
+        chosen = next(
+            o for o in data["legal_actions"]["entries"] if o["target_ref"] == data["context"]["subject"]["ref"]
+        )
+        message = dict(
+            role="assistant", content=json.dumps(dict(choice=dict(kind="propose", action_ref=chosen["action_ref"])))
+        )
+    return json.dumps(
+        dict(
+            choices=[dict(index=0, message=message, finish_reason="tool_calls" if calls else "stop")],
+            usage=dict(prompt_tokens=30, completion_tokens=10, total_tokens=40),
+        )
+    )
+
+
+async def bridge_checks(bot, stage):
+    """Real transaction, simulated Discord and chat. Reopen the journal after the restart."""
+    from unittest.mock import patch
+    from ai_dm.integrations.provider import ChatCompletions
+
+    post = AsyncMock(side_effect=inspect_nearest)
+    store = await bind_store(bot, tool_provider=ChatCompletions("offline", post))
+    cog = bot.get_cog("ManagedCommands")
+    for index, dc in enumerate((10, 14)):
+        actor = Actor(PLAYER.guild_id, 7601 + index, PLAYER.user_id)
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=f"gallery-{index}")
+        if stage == "before":
+            scene = bridge_room(scope, index, dc)
+            campaign = Campaign(scope=scope, rules=RULES, operators=[dict(user_id=HOST.user_id, role="host")])
+            await store.provision(campaign, (local_pc(1),), scenes=(scene,), catalog_digest=scene.facts.manifest.digest)
+            await command(cog, actor, ASSOCIATED, "associate my character", 100)
+            for number in (101, 103):
+                inter = synthetic_interaction(cog, actor, number, action=STUDY)
+                await bot.get_slash_command("avrae-dm").invoke(inter)
+                inter.channel.send.assert_not_awaited()
+                review = inter.followup.send.await_args.kwargs
+                check.assertTrue(review["ephemeral"])
+                button = review["view"].children[0]
+                click = synthetic_interaction(cog, actor, number + 1)
+                click.data.custom_id = button.custom_id
+                with patch("d20.expression.random.randrange", side_effect=[10]) as dice:
+                    if number == 101:
+                        with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError):
+                            await button.callback(click)
+                        check.assertEqual(click.followup.send.await_args.args[0], DENIAL)
+                        check.assertEqual((await store.read(actor, scope)).revision, 1)
+                    else:
+                        await button.callback(click)
+                        check.assertIn("Perception 12.", click.followup.send.await_args.args[0])
+                    dice.assert_called_once()
+                    click.channel.send.assert_not_awaited()
+        previous = post.await_count
+        for number in (101, 103):
+            await command(cog, actor, DENIAL, STUDY, number)
+        check.assertEqual(previous, post.await_count)
+        check.assertIsNone(await store.recorded(actor, scope, Phase(action_id="explore:101", phase_id="resolve")))
+        entry = await store.recorded(actor, scope, Phase(action_id="explore:103", phase_id="resolve"))
+        check.assertEqual((entry.rolls[0].total, entry.definition.resolution.dc.value), (12, dc))
+        check.assertEqual(entry.discoveries, () if index else ("secret",))
+        check.assertEqual((await store.read(actor, scope)).revision, 2)
+        check.assertFalse(await store.outstanding(actor, scope))
+    print("PASS T10/T29: confirmed exact instance, rollback, replay and private discovery", stage)
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -7073,6 +7239,7 @@ async def verify(bot, stage):
     await reaction_checks(bot, store, stage)
     await sparring_checks(bot, store, stage)
     await patrol_checks(bot, store, stage)
+    await bridge_checks(bot, stage)
 
 
 async def verify_adventure(bot, stage):

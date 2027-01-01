@@ -130,7 +130,13 @@ def prepare(state, scene, request, number):
 
 def opponent(scene, pc, target):
     view = next(v for v in (scene, *scene.others) if v.facts.character_id == pc)
-    kind = "goblin" if any(t.instance_id == target for t in scene.targets) else "partner"
+    if any(t.instance_id == target for t in scene.targets):
+        named = next((s for s in view.facts.subjects if s.target == "npc" and s.instance_id == target), None)
+        if named:
+            return named
+        kind = "goblin"
+    else:
+        kind = "partner"
     matches = [s for s in view.facts.subjects if s.target == kind]
     if len(matches) == 1 and matches[0].instance_id == target:
         return matches[0]
@@ -138,7 +144,7 @@ def opponent(scene, pc, target):
 
 
 def visible_opponent(scene, pc, subject):
-    if subject.target == "goblin":
+    if subject.target in ("goblin", "npc"):
         grid = scene.grid
         return any(t.instance_id == subject.instance_id and t.hp and t.eligible for t in scene.targets) and (
             scene.board().line(grid.locate(pc), grid.locate(subject.instance_id)).sight

@@ -9,6 +9,7 @@ Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 contex
 See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
 
 
+- M5.AI.5 connects [private action confirmation to deterministic mechanics](docs/M5_MECHANICAL_EXECUTION.md) for scoped exploration, combat, charged gear and charted movement with an injected offline provider.
 - M5.AI.4 adds [private scene context](docs/M5_CAMPAIGN_CONTEXT.md) for visible subjects, earned clues, citations and shared terrain. World and broader memory readers remain unavailable.
 - M5.AI.3 adds an [opt-in offline action coordinator](docs/M5_ACTION_COORDINATOR.md) for private tool reads and player-confirmed combat proposals. The default bootstrap has no provider.
 - M5.1 adds [private synthetic adventure import and chapter selection](docs/M5_ADVENTURES.md). Use `/avrae-setup instruction:show adventures` to inspect the current start.

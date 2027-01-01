@@ -107,7 +107,7 @@ def propose(body, kind="propose"):
 ACTION = "Let the little raider be the epicentre of my blazing sphere!"
 
 
-class CoordinatorTests(GameplayFixture):
+class CoordinatorFixture(GameplayFixture):
     async def asyncSetUp(self):
         for table in (*vars(self.db), "dm_outbox", "dm_sourcebooks"):
             if table.startswith("dm_"):
@@ -115,6 +115,7 @@ class CoordinatorTests(GameplayFixture):
         self.cog = registered_cog(self)
         self.cog.bot.mdb = self.db
         self.posts = []
+        self.component_id = 300
         self.respond = propose
         self.open = patch.object(Store, "open", return_value=self.store)
         self.open.start()
@@ -144,7 +145,8 @@ class CoordinatorTests(GameplayFixture):
 
     async def click(self, view, actor=PLAYER, *, index=0, forged=False, fail=False):
         inter = interaction(actor)
-        inter.id = 301
+        self.component_id += 1
+        inter.id = self.component_id
         button = view.children[index]
         inter.data = SimpleNamespace(custom_id="different" if forged else button.custom_id)
         if fail:
@@ -159,6 +161,8 @@ class CoordinatorTests(GameplayFixture):
         self.assertFalse(self.db.dm_outbox.rows)
         self.assertEqual(self.db.dm_character_state.rows[0]["sheet"]["slots"]["3"], 1)
 
+
+class CoordinatorTests(CoordinatorFixture):
     async def test_question_and_spend_use_same_tools_but_only_confirmation_runs_avrae_once(self):
         self.add(combat_encounter(A).copy(update={"public_result": False}))
         self.respond = lambda body: propose(body, "preview")
@@ -238,8 +242,8 @@ class CoordinatorTests(GameplayFixture):
         self.assertIsNone(view)
         text, view = await self.submit("I'd like to learn what the red glass hides", actor=OTHER)
         self.assertIn("Crimson Lens", text)
-        self.assertIn("preview", text)
-        self.assertIsNone(view)
+        self.assertIn("Confirm this action", text)
+        self.assertIsNotNone(view)
         for secret in ("Veiled Reliquary", "internal-", "trellis"):
             self.assertNotIn(secret, json.dumps(self.posts))
         self.assert_idle()
@@ -312,7 +316,7 @@ class CoordinatorTests(GameplayFixture):
             self.assertEqual((await self.click(view)).followup.send.await_args.args[0], DENIAL)
             sheet["slots"]["3"] = 1
             self.assert_idle()
-        self.assertEqual(len(self.db.dm_combat_submissions.rows), 3)
+        self.assertEqual(len(self.db.dm_combat_submissions.rows), 6)
         before = len(self.posts)
         self.assertEqual(await self.submit(number=110), (DENIAL, None))
         self.assertEqual(len(self.posts), before)
@@ -324,7 +328,10 @@ class CoordinatorTests(GameplayFixture):
         _, expired = await self.submit(number=102)
         expired.deadline = 0
         await self.click(expired)
-        _, cancelled = await self.submit("Could I clear the field without hurting anyone?", number=103)
+        preview, controls = await self.submit("Could I clear the field without hurting anyone?", number=103)
+        self.assertIn("Nothing was spent", preview)
+        self.assertIsNone(controls)
+        _, cancelled = await self.submit(number=105)
         await self.click(cancelled, index=1)
         await self.click(cancelled)
         self.assert_idle()

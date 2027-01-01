@@ -339,7 +339,7 @@ class ActionView(disnake.ui.View):
                 raise Denied()
             if not confirm:
                 return await private_reply(interaction, "Action cancelled.")
-            result = await self.service.gameplay.confirm(actor, grant, candidate.attempt)
+            result = await self.service.gameplay.confirm(actor, grant, candidate, number, self.deadline)
             if not map_delivery.routed(interaction, actor, number):
                 raise Denied()
             if isinstance(result, Ticket):

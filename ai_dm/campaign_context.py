@@ -20,7 +20,7 @@ from ai_dm.database.models import (
     Rules,
     Scope,
 )
-from ai_dm.rules import Catalog, SceneObject, Subject
+from ai_dm.rules import Catalog, SceneNPC, SceneObject, Subject
 
 Scene = combat.Encounter | exploration.Scene
 
@@ -93,11 +93,11 @@ class Snapshot:
     memory: Memory | None = None
 
 
-def visible(scene: Scene) -> tuple[Subject | SceneObject, ...]:
+def visible(scene: Scene) -> tuple[Subject | SceneObject | SceneNPC, ...]:
     subjects = (s for s in scene.facts.subjects if s.visible is True)
     if isinstance(scene, exploration.Scene):
         return tuple(subjects)
-    allowed = {("goblin", t.instance_id) for t in scene.targets}
+    allowed = {(kind, t.instance_id) for t in scene.targets for kind in ("goblin", "npc")}
     if scene.turns:
         allowed.update(("partner", s.character_id) for s in scene.turns.order if s.visible is True)
     board = scene.board()

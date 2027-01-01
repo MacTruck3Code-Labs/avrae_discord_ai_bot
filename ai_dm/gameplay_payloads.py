@@ -24,6 +24,10 @@ class Page(ToolPayload):
     offset: Offset = 0
 
 
+class Actions(Page):
+    group: Literal["actions", "movement"] = "actions"
+
+
 class Search(Page):
     mode: Literal["id", "title"]
     query: Identifier | RuleTitle
@@ -206,10 +210,11 @@ class Memory(Result):
 
 
 class Option(Proposal):
-    kind: Literal["explore", "cast", "attack"]
+    kind: Literal["explore", "cast", "attack", "item", "move"]
     label: Label
     target_ref: Ref
     target_label: Label
+    item_ref: Ref | None = None
 
 
 class LegalActions(Listing):

@@ -80,7 +80,7 @@ class Definition(Record):
     layer: Layer
     approval_id: Identifier | None = None
     ruling_id: Identifier | None = None
-    target: Target | Literal["object"]
+    target: Target | Literal["object", "npc"]
     instance_id: Identifier | None = None
     max_distance: conint(strict=True, ge=1, le=1000)
     timing: Literal["free", "action"]
@@ -97,6 +97,8 @@ class Definition(Record):
         result = values["resolution"]
         if values["target"] == "object" and not isinstance(result, (Check, Save, NoRoll)):
             raise ValueError("Only exploration rules apply to scene objects")
+        if values["target"] == "npc" and not isinstance(result, (Cast, Attack)):
+            raise ValueError("Only combat effects apply to NPCs")
         if layer == "discretionary":
             if values["ruling_id"] is None or values["instance_id"] is None:
                 raise ValueError("Missing recorded ruling")
@@ -223,7 +225,7 @@ def verify_catalog(campaign: CampaignState, manifest: Manifest) -> None:
 
 
 class _SubjectFacts(Record):
-    target: Target | Literal["object"]
+    target: Target | Literal["object", "npc"]
     instance_id: Identifier
     eligible: StrictBool
     distance: conint(strict=True, ge=0) | None
@@ -248,8 +250,15 @@ class SceneObject(_SubjectFacts):
     label: Label
 
 
+class SceneNPC(_SubjectFacts):
+    """A player-facing encounter subject, separate from the server-only defensive stats."""
+
+    target: Literal["npc"]
+    label: Label
+
+
 def select(
-    manifest: Manifest, subject: Subject | SceneObject, spell_id: str | None, attack_id: str | None = None
+    manifest: Manifest, subject: Subject | SceneObject | SceneNPC, spell_id: str | None, attack_id: str | None = None
 ) -> Definition | None:
     """Only applicable candidates compete. A tie at the winning layer never falls through."""
     candidates = [

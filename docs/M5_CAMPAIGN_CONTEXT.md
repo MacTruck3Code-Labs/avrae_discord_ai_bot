@@ -38,7 +38,7 @@ exchange and rechecks any used party chart. The coordinator replays the
 selected read for equality before rendering. The registered callback checks
 the grant, snapshot and interaction route again before private delivery.
 An edit or lost authority invalidates the exchange. Start a fresh read.
-The action-v2 prompt treats all retrieved fields as data. Only a fixed
+The action-v3 prompt treats all retrieved fields as data. Only a fixed
 server rendering is sent, with mentions disabled and no channel fallback.
 
 ## Missing integrations and handoff

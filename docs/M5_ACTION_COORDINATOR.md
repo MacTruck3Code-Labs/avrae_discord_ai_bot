@@ -32,7 +32,7 @@ connect a provider or Discord without separate operator approval.
   gets a private prompt to submit a more specific action. Equal visible
   labels always require clarification, even across pages. A model choice
   alone cannot establish which instance the player meant.
-* A supported combat proposal shows the action, target and cost privately.
+* A supported action proposal shows the action, target and cost privately.
   Check these before pressing **Confirm action**. Cancel, ignore or let
   the control expire after two minutes if the proposal is wrong, including
   when a question was misclassified. A review cannot roll or spend on its
@@ -48,7 +48,7 @@ connect a provider or Discord without separate operator approval.
 [ActionCoordinator](../ai_dm/coordinator.py) binds a fresh
 [GameplayTools](M5_GAMEPLAY_TOOLS.md) to the interaction, current grant,
 linked character, idle campaign and release. It rejects journaled and
-reserved combat IDs. The [action-v2 prompt](../ai_dm/prompts.py) receives
+reserved combat IDs. The [action-v3 prompt](../ai_dm/prompts.py) receives
 up to 512 printable characters. The [provider](M5_TOOL_PROVIDER.md) uses
 its default cumulative budgets, including four rounds, eight tool calls,
 eight seconds and 16,384 total tokens, with 1,024 completion tokens for
@@ -63,8 +63,8 @@ The server retains the full preflight attempt outside the wire response.
 Transport checks the actor, channel, grant and control again on click.
 
 The [gameplay service](../ai_dm/gameplay.py) reserves the original slash
-interaction. [Store.play](../ai_dm/database/store.py) compares the full
-fresh combat attempt, including instance, definition, geometry, costs and
+interaction and confirmation ID together. [Store.play](../ai_dm/database/store.py) compares the full
+fresh attempt, including instance, definition, geometry, costs and
 affected targets, to the confirmed one inside the execution transaction.
 Existing mechanics own interruptions, dice, revision checks, journal and
 outbox. Model and Discord I/O stay outside transactions. Existing delivery
@@ -78,18 +78,11 @@ but the same submission cannot spend twice.
 
 ## Handoff and evidence
 
-The combat bridge accepts registry-issued Fireball, Spark Lance and
-eligible imported burst proposals against the legacy unambiguous goblin
-target. Existing preflight restrictions still apply. The registered
-confirmation test demonstrates Fireball. The new path does not generalize
-targeting or add model-selected movement, item use or turn changes.
-Generic instance execution and exploration rolls remain for #76.
-`Candidate.request` preserves `ExploreInstance` with the exact scoped
-instance and definition through preflight. A new named object gets a
-preview only. There is no conversion to a bookshelf or door command.
-Adventure selection is setup data. No playable adventure instance or
-general history service is assumed. [Campaign context](M5_CAMPAIGN_CONTEXT.md) adds scoped scene reads and
-a final snapshot check at delivery. No new narration layer.
+The [mechanical execution bridge](M5_MECHANICAL_EXECUTION.md) now
+executes reviewed exact-instance checks, aimed attacks, supported spells,
+charged item actions and charted movement. It uses the existing rule,
+cost, reaction and delivery services. Named objects and NPCs need a
+verified scene and catalog. No new narration layer.
 
 [Callback tests](../tests/unit/managed_coordinator_test.py) cover portions
 of G01–G03, G06, G09, A04 and O02. They invoke the registered command,
