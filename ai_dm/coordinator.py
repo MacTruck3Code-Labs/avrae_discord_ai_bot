@@ -17,9 +17,12 @@ if TYPE_CHECKING:
     from ai_dm.database.store import Store
 
 
+CallId = constr(strict=True, regex=r"^[a-zA-Z0-9_-]{1,128}$")
+
+
 class Read(ToolPayload):
     kind: Literal["read"]
-    call_id: constr(strict=True, regex=r"^[a-zA-Z0-9_-]{1,128}$")
+    call_id: CallId
     count: Literal["arrows", "torches"] | None = None
 
 
