@@ -7,7 +7,7 @@ Follow the [milestone workflow](../AGENTS.md#milestone-workflow) for each phase.
 
 1. Branch from the latest `release/mN` tip and send the feature PR back to that branch. Use only `Refs #<issue>` and leave the issue open. Implementation workers never merge.
 2. The coordinator may merge into the matching release branch without owner approval after tests, green `test`, `build` and `selfhost` checks, review and independent verification for high-risk work.
-3. Test the combined release against the phase acceptance criteria. Open one PR from that phase branch to `main` with results and issue references. Clarence’s approval of the current release and passing checks are required before the coordinator enables GitHub native auto-merge.
+3. Test the combined release against the phase acceptance criteria. Open one PR from that phase branch to `main` with results and issue references. The coordinator verifies release readiness, completed review, passing required checks and active protection on `main` requiring Clarence’s approval of the current PR head and all required checks. If enforcement is missing or uncertain, hold the release. Never bypass protection. Mark the release PR ready for review, queue GitHub native auto-merge, then ask Clarence to approve. GitHub may merge only with Clarence’s approval of the current head and passing required checks.
 4. Confirm the release PR merged and its changes reached `main` before closing included issues or advancing to the next phase.
 
 ## M0 — Assessment and architecture documentation
