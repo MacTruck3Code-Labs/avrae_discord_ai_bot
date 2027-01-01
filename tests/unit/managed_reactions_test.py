@@ -186,3 +186,43 @@ class Reactions(IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ValidationError):
             Encounter.parse_obj(raw)
+
+    def test_only_grid_end_turn_receipts_cross_the_2024_boundary(self):
+        from ai_dm.combat import TurnEntry, prepare_turn
+        from ai_dm.database.models import Cost
+        from ai_dm.intent import local_move, local_turn
+
+        scene = reaction_scene(A, "2024")
+        players = tuple(create(scene).players.values())
+        end = local_turn("I end my turn.")
+        receipt, _ = prepare_turn(players[0], scene, end, 500, players)
+        receipt.validate_scene(scene)
+        with self.assertRaises(ValidationError):
+            TurnEntry.parse_obj({**receipt.dict(), "grid_bound": False})
+        for text, cost, path in (
+            ("I give the signal.", Cost(resource_id="bonus", amount=1), ()),
+            ("I move 5 feet north.", Cost(resource_id="movement", amount=5), ((2, 6), (2, 5))),
+        ):
+            request = local_turn(text) or local_move(text)
+            self.assertIs(prepare_turn(players[0], scene, request, 501, players), Block.EFFECT)
+            with self.assertRaises(ValidationError):
+                TurnEntry.parse_obj(
+                    {**receipt.dict(), "request": request, "costs": (cost,), "path": path, "expired": ()}
+                )
+        with self.assertRaises(Denied):
+            receipt.validate_scene(reaction_scene(A, "2014"))
+
+    def test_counterspell_is_specific_to_each_observer_and_current_caster(self):
+        for edition in ("2014", "2024"):
+            raw = reaction_scene(A, edition, nested=True).dict()
+            raw["others"][1]["facts"]["subjects"][1]["visible"] = False
+            scene = Encounter.parse_obj(raw)
+            engine = create(scene)
+            self.assertEqual(engine.eligible(), ("friend", "watcher"))
+            choose(engine, "counterspell")
+            self.assertFalse(engine.eligible())
+            self.assertFalse(scene.for_player(4, "friend").observable_actor())
+            self.assertTrue(scene.observable_actor())
+            raw["others"][1]["facts"]["subjects"][1]["visible"] = None
+            with self.assertRaises(Denied), patch(DICE, side_effect=AssertionError):
+                create(Encounter.parse_obj(raw), LANCE)

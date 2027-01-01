@@ -74,6 +74,31 @@ including the triggering action.
   for a nested cast on the same turn. [Counterspell](https://www.dndbeyond.com/spells/2619072-counterspell)
   and [spellcasting rules](https://www.dndbeyond.com/sources/dnd/br-2024/spells)
 
+## Who can see a cast
+
+For each casting window, check the current caster, including the caster
+of Shield or of another Counterspell. The observer needs a visible caster
+seat and a direct line within 60 feet. A subject for that PC in the
+observer's view can restrict this further. An explicit hidden subject
+prevents that observer from responding even across open ground. Other
+eligible PCs keep their own decisions. The legal base action can still
+resolve privately. An absent PC subject leaves the seat and grid checks
+in force. An explicit unknown visibility or a conflicting subject type
+for a linked PC blocks the reaction profile before costs or rolls.
+
+Public waits, outcomes and turn notices require shared actor visibility
+in addition to the applicable target checks. A private or unknown PC
+view also suppresses map tokens. Reopening an offer after restart
+rechecks the same facts. A changed view invalidates outstanding controls
+and queued dispatch. If a checkpoint created by an earlier build has
+incompatible eligibility, stop and reconcile it privately without
+reissuing the action or treating the mismatch as a decline.
+
+The 2024 turn receipt accepts only a grid-bound end turn in this profile.
+In either edition an open decision blocks advancement. On the next PC's
+turn start their reaction resets and their Shield expires. This leaves
+spent charges and slots unchanged.
+
 ## Persistence and recovery
 
 [Transactions](../ai_dm/database/interrupts.py) use the existing v1 indexes.
@@ -126,6 +151,16 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | T16, G06 | [reaction_checks](../tests/selfhost/persistence.py) invokes registered slash callbacks and scheduled private button callbacks with mocked Discord and provider, verifies a single neutral notice, private overrides, forged and wrong-owner/channel controls, operator revocation, suppressed maps and late disclosure revocation. |
 | T17, G09 | The same checks reuse owners and IDs across six campaigns, race independent views after restart, reject replays, inject final-write rollback and delivery failure, exercise explicit skip and configured expiry, and verify the exact attack, saved costs and HP. |
 | T36 | A reviewed v19 refresh and stale confirmation are blocked by the pending attack. Refresh remains blocked inside the nested Shield window and after process restart. A fresh confirmation after resolution preserves expenditure and the active Shield. |
+
+[observer_checks](../tests/selfhost/persistence.py) adds twelve registered
+callback cases across both editions for immediate Fireball and nested
+Shield casts, each with visible, hidden and unknown observer facts.
+These T14/T16/T17 regressions cover fresh and post-restart turns, stale
+controls, revocation between projection and private send or between claim
+and public send, opening map disclosure, incoming Shield expiry and
+reaction reset. [Receipt tests](../tests/unit/managed_reactions_test.py)
+reject 2024 movement, drill and non-grid receipts and verify that a
+Counterspell against another Counterspell uses the new caster's identity.
 
 ADRs 0001–0004 are unchanged. These synthetic headless checks cover only
 the named actions and windows. No general PvP targeting, Magic Missile,
