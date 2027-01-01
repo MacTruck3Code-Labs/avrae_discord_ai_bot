@@ -29,16 +29,20 @@ MECHANICS = {
 }
 
 
+def _fact(value: int | None) -> str:
+    return "?" if value is None else str(value)
+
+
 def _line(report, row, choice=None, trial=None):
     title = row.name if row.name and re.fullmatch(r"[A-Za-z][A-Za-z0-9 ]{0,63}", row.name) else "(see private CLI)"
     problem = report.problems[row.section - 1]
-    facts = " ".join(f"{k}={v if v is not None else '?'}" for k, v in row.facts.dict(exclude={"kind"}).items())
+    facts = " ".join(f"{k}={_fact(v)}" for k, v in row.facts.dict(exclude={"kind"}).items())
     text = f"#{row.section} p{row.page or '-'}/L{row.line or '-'} {row.facts.kind} `{title}` {facts}"
     if row.dependencies:
         ids = {r.candidate_id: r.section for r in report.rows}
         text += " needs " + ",".join(str(ids[d]) for d in row.dependencies)
     if problem:
-        text += f" · {problem}"
+        text += " · rejected: extraction conflict" if problem == "rejected: conflict" else f" · {problem}"
         if row.warnings:
             text += " · " + ", ".join(row.warnings[:3])
             if len(row.warnings) > 3:
@@ -59,15 +63,16 @@ def render(review: Review) -> str:
     lines = [
         f"Private · synthetic {job.declaration.edition} · job `{request.job_id}` · revision {prepared.revision}",
         f"Owner only · local-processing · source SHA-256 `{job.sha256}`",
-        f"{len(report.rows)} records · {counts['validated']} validated · {counts['rejected']} rejected"
-        f" · {counts['unsupported']} unsupported · {counts['unselected']} unselected"
-        f" · {sum(r.status == 'conflict' for r in report.rows)} conflicts",
+        f"Job totals · {len(report.rows)} records · {counts['validated']} validated · {counts['rejected']} rejected"
+        f" · {counts['unsupported']} unsupported · {counts['unselected']} unselected",
+        f"Rejected rows with conflicts · extraction {report.problems.count('rejected: conflict')}"
+        f" · profile {report.problems.count('rejected: profile conflict')}",
     ]
     if prepared.correction:
         change = prepared.correction
         lines.append(_line(report, report.rows[change.edit.section - 1]))
         lines.append(
-            f"Correct {change.edit.field} from {getattr(change.before.facts, change.edit.field)}"
+            f"Correct {change.edit.field} from {_fact(getattr(change.before.facts, change.edit.field))}"
             f" to {change.edit.value} in a new revision. Review again before approval."
         )
     elif request.choices:
