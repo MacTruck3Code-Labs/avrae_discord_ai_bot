@@ -57,7 +57,11 @@ def _render(data: wire.Result) -> str:
     """Only render fields from the owner's validated projection, never the assistant transcript."""
     if isinstance(data, wire.Spellbook):
         slots = [f"Level {s.level} slots {s.remaining}/{s.maximum}" for s in data.slots]
-        spells = [s.name for s in data.entries]
+        spells = []
+        for spell in data.entries:
+            level = spell.level if spell.level is not None else "unknown"
+            preparation = "prepared" if spell.prepared else "not prepared"
+            spells.append(f"{spell.name} • level {level} • {preparation}")
         if data.status == "unavailable":
             spells.append("Spell names unavailable")
         lines = slots + spells
@@ -68,23 +72,33 @@ def _render(data: wire.Result) -> str:
     elif isinstance(data, wire.Combat):
         if data.own_turn is None:
             return UNAVAILABLE
+        round_label = f"Round {data.round_number}" if data.round_number is not None else "Round unknown"
         if not data.own_turn:
-            return "It isn’t your turn."
+            return f"{round_label}. It isn’t your turn."
         status = {True: "available", False: "spent", None: "unknown"}
         movement = "unknown" if data.movement_ft is None else f"{data.movement_ft} ft remaining"
         return (
-            f"Your turn. Action {status[data.action_remaining]}. "
+            f"{round_label}. Your turn. Action {status[data.action_remaining]}. "
             f"Bonus action {status[data.bonus_remaining]}. Movement {movement}."
         )
     elif isinstance(data, wire.Inventory):
-        lines = [f"{item.kind.capitalize()} × {item.quantity}" for item in data.entries]
+        lines = []
+        for item in data.entries:
+            line = f"{item.kind.capitalize()} × {item.quantity}"
+            if item.kind == "gear":
+                equipment = "equipped" if item.equipped else "unequipped"
+                line += f" • {equipment} • charges remaining {item.charges}"
+            lines.append(line)
     elif isinstance(data, wire.Location):
-        lines = [s.label if s.distance_ft is None else f"{s.label} ({s.distance_ft} ft)" for s in data.entries]
+        lines = [
+            f"{s.label} (distance unknown)" if s.distance_ft is None else f"{s.label} ({s.distance_ft} ft)"
+            for s in data.entries
+        ]
     elif isinstance(data, wire.Positions):
         lines = [f"{p.label} {p.cell}" for p in data.entries]
     elif isinstance(data, wire.Rules):
         lines = [
-            f"{r.title} ({r.definition_id}, {r.version}) • {data.edition} • "
+            f"{r.title} ({r.definition_id}, {r.version}) • {r.layer} rule • {data.edition} • "
             f"{r.source_id} {r.source_revision}, page {r.page}"
             for r in data.entries
         ]
@@ -93,7 +107,10 @@ def _render(data: wire.Result) -> str:
     elif isinstance(data, wire.History):
         lines = [c.text for c in data.entries]
     elif isinstance(data, wire.LegalActions):
-        lines = [f"Preview • {o.label} — {o.target_label}" for o in data.entries]
+        lines = []
+        for option in data.entries:
+            action = option.label if option.kind == "explore" else f"{option.kind.capitalize()} • {option.label}"
+            lines.append(f"Preview • {action} — {option.target_label}")
     else:
         raise Denied()
     if data.next_offset is not None:

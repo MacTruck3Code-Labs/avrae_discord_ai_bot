@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ai_dm.commands import DENIAL, DM_PENDING, verify_managed_registration
+from ai_dm.database.models import Character
 from ai_dm.database.store import Store
 from ai_dm.integrations.provider import ChatCompletions
 from ai_dm.integrations.tool_calls import ToolLimits
@@ -20,6 +21,7 @@ from tests.selfhost.persistence import (
     PEER,
     PLAYER,
     RULES,
+    beyond_pc,
     combat_encounter,
     imported_fixture,
     initiative_encounter,
@@ -82,10 +84,13 @@ def results(body):
     return {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
 
 
-def combat_read(body):
-    if not results(body):
-        return batch(chat_call("combat"))
-    return final("read", call_id="combat")
+def answer_from(tool):
+    def respond(body):
+        if not results(body):
+            return batch(chat_call(tool))
+        return final("read", call_id=tool)
+
+    return respond
 
 
 def propose(body, kind="propose"):
@@ -365,6 +370,7 @@ class CoordinatorTests(GameplayFixture):
             text, view = await self.submit(action, actor=actor)
             self.assertIsNone(view)
             self.assertIn(f"Examine {label}", text)
+            self.assertIn("specific rule", text)
             self.assertIn("folio r1", text)
             self.assertNotIn("trellis", json.dumps(self.posts))
             self.assertNotIn("Veiled", json.dumps(self.posts))
@@ -435,36 +441,113 @@ class CoordinatorTests(GameplayFixture):
 
     async def test_movement_and_bonus_questions_report_current_budgets(self):
         self.add(initiative_encounter(A))
-        self.respond = combat_read
+        self.respond = answer_from("combat")
         self.assertEqual(
             await self.submit("How much farther can I get this turn?"),
-            ("Your turn. Action available. Bonus action available. Movement 20 ft remaining.", None),
+            ("Round 1. Your turn. Action available. Bonus action available. Movement 20 ft remaining.", None),
         )
-        self.db.dm_combat_state.rows[0]["turns"].update(action=False, bonus=False, movement=0)
+        self.db.dm_combat_state.rows[0]["turns"].update(action=False, bonus=False, movement=0, round_num=4, events=())
         self.assertEqual(
             await self.submit("Did I already use my bonus action?", number=102),
-            ("Your turn. Action spent. Bonus action spent. Movement 0 ft remaining.", None),
+            ("Round 4. Your turn. Action spent. Bonus action spent. Movement 0 ft remaining.", None),
         )
         self.assert_idle()
 
     async def test_partial_combat_read_keeps_unknown_budgets_distinct_from_spent(self):
         self.add(combat_encounter(A))
-        self.respond = combat_read
+        self.respond = answer_from("combat")
         self.assertEqual(
             await self.submit("Can I still move or use a bonus action?"),
-            ("Your turn. Action available. Bonus action unknown. Movement unknown.", None),
+            ("Round unknown. Your turn. Action available. Bonus action unknown. Movement unknown.", None),
         )
         self.assert_idle()
 
     async def test_off_turn_read_hides_active_seat_budgets_from_player_and_model(self):
         self.add(initiative_encounter(A))
-        self.respond = combat_read
+        self.respond = answer_from("combat")
         self.assertEqual(
             await self.submit("How much movement and bonus action time do I have?", actor=PEER),
-            ("It isn’t your turn.", None),
+            ("Round 1. It isn’t your turn.", None),
         )
         data = results(self.posts[-1])["combat"]
         self.assertIs(data["own_turn"], False)
         for field in ("movement_ft", "action_remaining", "bonus_remaining"):
             self.assertIsNone(data[field])
+        self.assert_idle()
+
+    async def test_private_gear_read_shows_equipment_and_remaining_charges(self):
+        self.add()
+        for key, equipped, charges, actor in (("a", True, 3, PLAYER), ("b", False, 0, PLAYER), ("c", True, 17, PEER)):
+            item = Item(
+                scope=A,
+                rules=RULES,
+                owner_id=actor.user_id,
+                character_id="same" if actor == PLAYER else "friend",
+                instance_id=f"private-{key}",
+                definition_id="internal-pin",
+                version="v1",
+                kind="gear",
+                quantity=1,
+                slot="hand",
+                equipped=equipped,
+                offered=False,
+                max_charges=20,
+                charges=charges,
+            )
+            self.db.dm_inventory.rows.append(item.dict())
+        self.respond = answer_from("inventory")
+        before = deepcopy(self.db.dm_inventory.rows)
+        question = "Which gear is equipped and how many charges remain?"
+        self.assertEqual(
+            await self.submit(question),
+            ("Gear × 1 • equipped • charges remaining 3\nGear × 1 • unequipped • charges remaining 0", None),
+        )
+        data = results(self.posts[-1])["inventory"]
+        self.assertEqual([item["charges"] for item in data["entries"]], [3, 0])
+        for hidden in ("private-", "internal-pin", "friend"):
+            self.assertNotIn(hidden, json.dumps(self.posts))
+        await self.submit(question, number=102, fail=True)
+        self.assertEqual(before, self.db.dm_inventory.rows)
+        self.assert_idle()
+
+    async def test_private_spellbook_distinguishes_zero_and_unknown_levels_and_preparation(self):
+        row = beyond_pc().dict()
+        row["staged"]["beyond"]["spells"] = [
+            dict(name="Paper Wing", strict=False, prepared=True, level=0),
+            dict(name="Silver Mist", strict=False, prepared=False, level=2),
+            dict(name="Ebon Tracery", strict=False, prepared=True),
+        ]
+        self.add(pc=Character.parse_obj(row))
+        self.respond = answer_from("spellbook")
+        text, view = await self.submit("Which spells are prepared and what levels are they?")
+        self.assertIsNone(view)
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "Level 1 slots 1/4",
+                "Level 2 slots 0/3",
+                "Paper Wing • level 0 • prepared",
+                "Silver Mist • level 2 • not prepared",
+                "Ebon Tracery • level unknown • prepared",
+            ],
+        )
+        self.assertNotIn("beyond-123", json.dumps(self.posts))
+        self.assertFalse(self.db.dm_action_journal.rows)
+
+    async def test_legal_action_read_describes_types_without_references(self):
+        self.add(combat_encounter(A))
+        self.respond = answer_from("legal_actions")
+        text, view = await self.submit("What are my options here?")
+        self.assertIsNone(view)
+        self.assertEqual(
+            text.splitlines(), ["Preview • Cast • Fireball — goblin", "Preview • Attack • Spark Lance — goblin"]
+        )
+        self.assert_idle()
+
+    async def test_location_read_reports_unknown_distance_without_hidden_subjects(self):
+        self.add(object_scene(A, ("Paper Lens", "Iron Orb"), (None, 0)))
+        self.respond = answer_from("location")
+        text, view = await self.submit("How far away are the things I can see?")
+        self.assertIsNone(view)
+        self.assertEqual(text.splitlines(), ["Paper Lens (distance unknown)", "Iron Orb (0 ft)"])
         self.assert_idle()
