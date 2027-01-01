@@ -6,14 +6,14 @@ from pydantic import Field, StrictBool, ValidationError, conint, root_validator,
 
 from ai_dm.automation import Approved, Conduit
 from ai_dm.database.models import Character, Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
-from ai_dm.initiative import Effects, Patrol, Round, Timed, Turns, authorize_turn, end_turn, spend
-from ai_dm.intent import CombatAction, Drill, EndTurn, Invocation, Move
+from ai_dm.initiative import Effects, Patrol, Round, Tactics, Timed, Turns, authorize_turn, end_turn, spend
+from ai_dm.intent import AimedAction, AimedInvocation, CombatAction, Drill, EndTurn, Invocation, Move
 from ai_dm.narration import Fact
 from ai_dm.party_map import Chart
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.spatial import BONUS, Board, Cell, Grid, Line, distance, steps
-from ai_dm.rules import Attack, Cast, CitedDefinition, Definition, Subject, select
+from ai_dm.rules import Attack, Cast, CitedDefinition, Definition, SceneNPC, Subject, select
 
 
 class Target(Record):
@@ -54,7 +54,11 @@ class View(Record):
                 return subject.visible if subject.target == "partner" else None
         return True
 
-    def match(self, aim: Subject) -> Subject | None:
+    def match(self, aim: Subject | SceneNPC) -> Subject | SceneNPC | None:
+        if isinstance(aim, SceneNPC):
+            return next(
+                (s for s in self.facts.subjects if isinstance(s, SceneNPC) and s.instance_id == aim.instance_id), None
+            )
         candidates = [s for s in self.facts.subjects if s.target == aim.target]
         if len(candidates) == 1 and candidates[0].instance_id == aim.instance_id:
             return candidates[0]
@@ -105,7 +109,7 @@ class Encounter(View):
                 return self.copy(update={**{key: getattr(view, key) for key in View.__fields__}, "others": others})
         raise Denied()
 
-    def shared_target(self, aim: Subject) -> bool:
+    def shared_target(self, aim: Subject | SceneNPC) -> bool:
         # The party sentence names the target. Knowing the same label or another goblin is insufficient.
         board = self.board()
         for view in (self, *self.others):
@@ -196,11 +200,11 @@ class Geometry(Record):
 class Attempt(Entry):
     encounter_id: Identifier
     public_result: StrictBool = False
-    request: Invocation | CombatAction
+    request: AimedInvocation | AimedAction | Invocation | CombatAction
     grant: Timed | None = None
     round_num: Round | None = None
     definition: CitedDefinition | Definition
-    subject: Subject
+    subject: Subject | SceneNPC
     affected: tuple[Target, ...]
     geometry: Geometry | None = None
     dc_or_bonus: conint(strict=True, ge=-10, le=40)
@@ -224,6 +228,10 @@ class CombatEntry(Attempt):
         casting = bool(values["request"].spell_id)
         if (
             not supported(values["definition"], values["request"])
+            or (
+                isinstance(values["request"], (AimedAction, AimedInvocation))
+                and values["request"].instance_id != values["subject"].instance_id
+            )
             or not targets
             or len(targets) != len(impacts)
             or len(rolls) != len(faces)
@@ -352,6 +360,8 @@ class CombatEntry(Attempt):
 
 def supported(rule: Definition, request: CombatAction) -> bool:
     effect = rule.resolution
+    if request.target == "npc" and not isinstance(request, (AimedAction, AimedInvocation)):
+        return False
     if rule.target != request.target:
         return False
     if isinstance(request, Invocation):
@@ -371,7 +381,7 @@ def supported(rule: Definition, request: CombatAction) -> bool:
     if rule.interrupts == ("pre_cast",):
         return (
             isinstance(effect, Cast)
-            and request.target == "goblin"
+            and request.target in ("goblin", "npc")
             and effect.spell_id == request.spell_id
             and effect.level == 3
             and rule.max_distance == 150
@@ -387,7 +397,7 @@ def supported(rule: Definition, request: CombatAction) -> bool:
             and rule.max_distance == 60
             and len(effect.counter) <= 120
         )
-    if rule.rules.edition != "2014" or rule.interrupts or request.target != "goblin":
+    if rule.rules.edition != "2014" or rule.interrupts or request.target not in ("goblin", "npc"):
         return False
     if isinstance(effect, Cast):
         return (
@@ -416,7 +426,9 @@ def costs(rule: Definition, grant: Timed | None = None) -> tuple[Cost, ...]:
     return (Cost(resource_id=grant.event_id if grant else "action", amount=1), Cost(resource_id=resource, amount=1))
 
 
-def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Cast | Attack, center_target: Target):
+def spatial_targets(
+    encounter: Encounter, board: Board, aim: Subject | SceneNPC, effect: Cast | Attack, center_target: Target
+):
     grid = board.grid
     origin, center = grid.locate(encounter.facts.character_id), grid.locate(aim.instance_id)
     shot = board.line(origin, center)
@@ -497,6 +509,13 @@ def prepare(
     window = None
     if encounter.turns and encounter.turns.reactions:
         if request.spell_id:
+            profile = encounter.turns.reactions
+            if (
+                state.rules.edition == "2024"
+                and isinstance(profile, Tactics)
+                and facts.character_id in profile.slot_users
+            ):
+                return Block.TIMING
             window = "pre_cast"
         elif request.target == "partner":
             window = "hit"

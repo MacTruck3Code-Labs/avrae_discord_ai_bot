@@ -4,10 +4,10 @@ import time
 
 from pymongo import ReturnDocument
 
-from ai_dm import combat, reactions, tactics
+from ai_dm import mechanics, reactions, tactics
 from ai_dm.rules import verify_catalog
 from ai_dm.sparring import Sparring
-from ai_dm.intent import EndTurn, Invocation, Move, Stance
+from ai_dm.intent import EndTurn, Invocation, Stance
 from ai_dm.initiative import Patrol
 from ai_dm.patrol import PatrolEngine
 from ai_dm.party_map import PartyMap
@@ -53,29 +53,34 @@ def _engine(scene, roster, root, *, settled=False):
     return cls(scene, roster, root, settled=settled)
 
 
-async def begin(store, campaign, state, scene, request, number: int, session) -> Ticket | Block:
+async def begin(
+    store, campaign, state, scene, request, number: int, session, *, review=None, deadline=None
+) -> Ticket | Block:
     if scene.turns.active.character_id != state.character.character_id:
         return Block.TIMING
     roster = await store._roster(state, scene.turns, session)
-    if isinstance(request, (Move, Stance, EndTurn)):
+    if isinstance(request, (Stance, EndTurn)):
         root = tactics.prepare(state, scene, request, number)
     else:
-        partners = {s.instance_id for s in scene.facts.subjects if s.target == "partner"}
-        partner = next((s.character for s in roster if s.character.character_id in partners), None)
-        root = combat.prepare(state, scene, request, number, partner=partner)
+        root = mechanics.prepare_interrupt(state, scene, request, number, roster)
     if isinstance(root, Block):
         return root
     engine = _engine(scene, roster, root)
+    payment = None
     if isinstance(request, Invocation) and request.attack_id:
         payment = await automation.payment(store._db, campaign, engine, session)
         if not payment:
             return Block.PREREQUISITE
         engine.balances = (payment,)
-    entry = await _advance(store, campaign, engine, number, None, session)
+    if review:
+        review.verify(state, scene, root, roster=roster, payment=payment)
+    entry = await _advance(store, campaign, engine, number, None, session, deadline=deadline)
     return reactions.project(entry, root.character_id, root.actor_id, False)
 
 
-async def _advance(store, campaign, engine: Coordinator, number: int, response: Response | None, session) -> Journal:
+async def _advance(
+    store, campaign, engine: Coordinator, number: int, response: Response | None, session, *, deadline=None
+) -> Journal:
     """Claim the revision and interaction before the first draw, including continuation saves."""
     db, scope = store._db, campaign.scope
     if campaign.settings:
@@ -101,6 +106,7 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
     if campaign.catalog_digest:
         reservation["root"] = engine.root.dict()
     reserved = await db.dm_action_journal.insert_one(reservation, session=session)
+    mechanics.check_deadline(deadline)
     old = engine.players.copy()
     if response:
         engine.respond(response)

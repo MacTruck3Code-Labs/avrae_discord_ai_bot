@@ -5,7 +5,17 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, conint, constr, root_validator
 
-from ai_dm.database.models import CampaignState, DiscordId, Identifier, Record, ReleaseDigest, Rules, Scope
+from ai_dm.database.models import (
+    AdventureLabel,
+    CampaignState,
+    DiscordId,
+    Identifier,
+    Label,
+    Record,
+    ReleaseDigest,
+    Rules,
+    Scope,
+)
 from ai_dm.permissions import Denied, OperatorRole
 
 Layer = Literal["house", "specific", "general", "supplement", "discretionary"]
@@ -80,7 +90,7 @@ class Definition(Record):
     layer: Layer
     approval_id: Identifier | None = None
     ruling_id: Identifier | None = None
-    target: Target
+    target: Target | Literal["object", "npc"]
     instance_id: Identifier | None = None
     max_distance: conint(strict=True, ge=1, le=1000)
     timing: Literal["free", "action"]
@@ -95,6 +105,10 @@ class Definition(Record):
         if layer == "specific" and values["instance_id"] is None:
             raise ValueError("Specific rule needs an instance")
         result = values["resolution"]
+        if values["target"] == "object" and not isinstance(result, (Check, Save, NoRoll)):
+            raise ValueError("Only exploration rules apply to scene objects")
+        if values["target"] == "npc" and not isinstance(result, (Cast, Attack)):
+            raise ValueError("Only combat effects apply to NPCs")
         if layer == "discretionary":
             if values["ruling_id"] is None or values["instance_id"] is None:
                 raise ValueError("Missing recorded ruling")
@@ -220,10 +234,8 @@ def verify_catalog(campaign: CampaignState, manifest: Manifest) -> None:
         raise Denied()
 
 
-class Subject(Record):
-    """Already filtered to known, disclosable candidates by the trusted fixture."""
-
-    target: Target
+class _SubjectFacts(Record):
+    target: Target | Literal["object", "npc"]
     instance_id: Identifier
     eligible: StrictBool
     distance: conint(strict=True, ge=0) | None
@@ -231,8 +243,32 @@ class Subject(Record):
     discretionary_allowed: StrictBool
 
 
+class Subject(_SubjectFacts):
+    """Legacy fixtures use the closed target kind as their player-facing label."""
+
+    target: Target
+
+    @property
+    def label(self) -> str:
+        return self.target
+
+
+class SceneObject(_SubjectFacts):
+    """Trusted exploration facts. The player label is independent of instance and rule identity."""
+
+    target: Literal["object"]
+    label: Label | AdventureLabel
+
+
+class SceneNPC(_SubjectFacts):
+    """A player-facing encounter subject, separate from the server-only defensive stats."""
+
+    target: Literal["npc"]
+    label: Label
+
+
 def select(
-    manifest: Manifest, subject: Subject, spell_id: str | None, attack_id: str | None = None
+    manifest: Manifest, subject: Subject | SceneObject | SceneNPC, spell_id: str | None, attack_id: str | None = None
 ) -> Definition | None:
     """Only applicable candidates compete. A tie at the winning layer never falls through."""
     candidates = [

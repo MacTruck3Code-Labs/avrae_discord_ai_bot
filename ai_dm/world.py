@@ -4,10 +4,12 @@ from typing import Literal
 
 from pydantic import Field, StrictInt, conint, root_validator
 
-from ai_dm.adventure import Check, Graph
+from ai_dm import exploration
+from ai_dm.adventure import Check, Feature, Graph
 from ai_dm.database.models import (
     AdventureId,
     AdventureStart,
+    Cost,
     Entry,
     Identifier,
     Phase,
@@ -19,6 +21,7 @@ from ai_dm.database.models import (
 from ai_dm.inventory import Item
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
+from ai_dm.rules import CitedDefinition, SceneObject
 from ai_dm.spatial import Board
 
 Action = Literal["begin", "look", "open", "cross", "search", "offer", "wait"]
@@ -27,8 +30,6 @@ PHRASES = {
     "look around": "look",
     "open the door": "open",
     "go through the door": "cross",
-    "search the desk": "search",
-    "inspect the desk": "search",
     "leave a ration as a peace offering": "offer",
     "wait ten minutes": "wait",
 }
@@ -46,6 +47,33 @@ def parse(text: str) -> Action | None:
     if not text.isascii() or len(text) > 128:
         return None
     return PHRASES.get(text.strip().lower().removeprefix("i ").removesuffix("."))
+
+
+def local_target(text: str) -> str | None:
+    """Offline compatibility only. The whole remainder must equal one approved target."""
+    if not text.isascii() or len(text) > 140:
+        return None
+    phrase = text.strip().casefold().removeprefix("i ").removesuffix(".")
+    for prefix in ("search the ", "inspect the "):
+        if phrase.startswith(prefix):
+            return phrase.removeprefix(prefix) or None
+    return None
+
+
+class Operation(Record):
+    """Internal binding for a server-issued room option. Never accepted as a provider payload."""
+
+    action: Literal["open", "cross", "wait", "offer"]
+    location: AdventureId
+    version: ReleaseDigest
+
+
+ROOM_OPTIONS = {
+    "open": ("Open door", "One minute"),
+    "cross": ("Move the party through the door", "One minute"),
+    "wait": ("Wait", "Ten minutes"),
+    "offer": ("Leave a peace offering", "One ration and one minute"),
+}
 
 
 class Discovery(Record):
@@ -107,6 +135,12 @@ class World(Record):
     def exits(self, graph: Graph):
         return tuple(edge for edge in graph.edges if edge.source == self.location)
 
+    def observed(self, graph: Graph, character: str) -> tuple[Feature, ...]:
+        room = self.room(graph)
+        origin = room.spawns[self.characters.index(character)]
+        board = Board(room.grid(()), set())
+        return tuple(f for f in room.terrain if f.visibility == "party" and board.line(origin, f.cell).direct)
+
     def describe(self, graph: Graph, character: str, *, fired: tuple[str, ...] | None = None) -> str:
         """Bound disclosure to current party terrain and this character's earned secrets."""
         room = self.room(graph)
@@ -124,7 +158,7 @@ class World(Record):
             for secret in graph.secrets
             if secret.id in earned and (fired is None or secret.trigger in fired)
         )
-        lines.extend(f"{t.label} ({t.kind}, {t.cell})" for t in room.terrain if t.visibility == "party")
+        lines.extend(f"{t.label} ({t.kind}, {t.cell})" for t in self.observed(graph, character))
         text = "\n".join(lines)
         if len(text) > 1750:
             return text[:1750].rsplit("\n", 1)[0] + "\nAdditional details omitted."
@@ -137,6 +171,8 @@ class Attempt(Entry):
     check: Check | None = Field(...)
     modifier: StrictInt | None = Field(...)
     original: Item | None = Field(...)
+    definition: CitedDefinition | None = None
+    subject: SceneObject | None = None
 
 
 class WorldEntry(Attempt):
@@ -144,6 +180,7 @@ class WorldEntry(Attempt):
     minutes: Revision
     fired: tuple[AdventureId, ...]
     world_digest: ReleaseDigest
+    faces: tuple[StrictInt, ...] = ()
 
     @root_validator(skip_on_failure=True)
     def evidence(cls, v):
@@ -162,6 +199,26 @@ class WorldEntry(Attempt):
             or (check and (rolls[0].roll_id != check.skill or not 1 <= rolls[0].total - v["modifier"] <= 20))
         ):
             raise ValueError("Invalid world checkpoint")
+        definition, subject = v["definition"], v["subject"]
+        if check:
+            if (
+                not definition
+                or not subject
+                or definition.rules != v["rules"]
+                or definition.instance_id != subject.instance_id
+                or definition.target != subject.target
+                or definition.visibility != "player"
+                or definition.timing != "free"
+                or definition.resolution.kind != "check"
+                or definition.resolution.skill != check.skill
+                or definition.resolution.dc.value != check.dc
+                or definition.resolution.dc.record_id != check.id
+                or check.location != v["location"]
+                or v["faces"] != (rolls[0].total - v["modifier"],)
+            ):
+                raise ValueError("Unbound check")
+        elif definition or subject or v["faces"]:
+            raise ValueError("Unexpected check")
         item = v["original"]
         if bool(item) != (v["action"] == "offer") or len(costs) != int(bool(item)):
             raise ValueError("Unexpected world cost")
@@ -190,12 +247,20 @@ class WorldEntry(Attempt):
         return message + "\n" + world.describe(graph, self.character_id, fired=self.fired)
 
 
-def prepare(state: PlayerState, graph: Graph, world: World, action: Action, interaction_id: int) -> Attempt | str:
+def prepare(
+    state: PlayerState,
+    graph: Graph,
+    world: World,
+    action: Action,
+    interaction_id: int,
+    *,
+    inspection: exploration.Attempt | None = None,
+    check: Check | None = None,
+    ration: Item | None = None,
+) -> Attempt | str:
     """Resolve unambiguous local targets and immutable DC before reserving dice."""
-    from ai_dm.integrations.avrae import Detached
-
     pc = state.character
-    check = modifier = None
+
     if action == "look":
         return world.describe(graph, pc.character_id)
     if action in ("open", "cross"):
@@ -213,20 +278,26 @@ def prepare(state: PlayerState, graph: Graph, world: World, action: Action, inte
                 raise Denied()
     if action == "offer" and any(d.location == world.location for d in world.deviations):
         return "A peace offering has already been left here."
-    if action == "search":
-        room = world.room(graph)
-        checks = [c for c in graph.checks if c.location == room.id and c.target.lower() == "desk"]
-        desks = [t for t in room.terrain if t.visibility == "party" and "desk" in t.label.lower().split()]
-        if len(checks) != 1 or len(desks) != 1:
-            return "I need a single visible desk and an applicable check here."
-        check = checks[0]
-        if check.id in world.searched:
-            return "The desk has already been searched successfully."
-        origin = room.spawns[world.characters.index(pc.character_id)]
-        # A visual inspection from the assigned spawn, never a reach, movement or item grant.
-        if not Board(room.grid(()), set()).line(origin, desks[0].cell).direct:
+    if action == "offer":
+        if not ration or ration.rules != state.rules or ration.character_id != pc.character_id:
             raise Denied()
-        modifier = Detached(state).check_modifier(check.skill)
+    else:
+        ration = None
+    if action == "search" and (
+        not inspection
+        or not check
+        or inspection.costs
+        or inspection.effects
+        or inspection.scene_id != world.location
+        or check.location != world.location
+        or check.id in world.searched
+        or check not in graph.checks
+        or inspection.definition.resolution.kind != "check"
+        or inspection.definition.resolution.skill != check.skill
+        or inspection.definition.resolution.dc.value != check.dc
+        or inspection.definition.resolution.dc.record_id != check.id
+    ):
+        raise Denied()
     return Attempt(
         scope=state.scope,
         rules=state.rules,
@@ -239,12 +310,14 @@ def prepare(state: PlayerState, graph: Graph, world: World, action: Action, inte
         waiting=False,
         hp=pc.hp,
         rolls=(),
-        costs=(),
+        costs=(Cost(resource_id=ration.instance_id, amount=1),) if ration else (),
         start=world.start,
         action=action,
         check=check,
-        modifier=modifier,
-        original=None,
+        modifier=inspection.modifier if inspection else None,
+        subject=inspection.subject if inspection else None,
+        definition=inspection.definition if inspection else None,
+        original=ration,
     )
 
 

@@ -1,6 +1,18 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+## M5 AI orchestration target (proposed; not implemented evidence)
+
+Ordinary `/avrae-dm action:<natural-language text>` requests must reach a bounded LLM coordinator, not require a local phrase match. The model iteratively requests typed, authorized campaign and Avrae tools, clarifies ambiguity, proposes actions, and narrates committed results. Server-derived identity, campaign scope, edition, revision and audience remain authoritative. Deterministic services validate legality, roll dice, spend resources and commit state/journal/outbox atomically. No arbitrary database queries, executable model output, raw Avrae flags or model-selected credentials. Filter data before model exposure and again before delivery; separate NPC/DM knowledge from player narration. Pending player reactions suspend execution until authorized choice or deterministic timeout; never let the model choose for a player. Private delivery failure must not become public disclosure.
+
+Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 context, #76 execution, #77 narration, #78 reactions, #79 NPC decisions, #80 delivery, #81 acceptance. #66 remains the operator-approved real-model gate; #33/#34 require integrated evidence. Preserve existing offline fixtures and deterministic services; no live calls or deployment without separate authorization. Human approval and merge required.
+
+See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
+
+
 - M5.2 adds [persistent synthetic adventure play](docs/M5_WORLD.md). Selected players use `/avrae-dm action:Begin the adventure` to start or resume.
+- M5.AI.5 connects [private action confirmation to deterministic mechanics](docs/M5_MECHANICAL_EXECUTION.md) for scoped exploration, combat, charged gear and charted movement with an injected offline provider.
+- M5.AI.4 adds [private scene context](docs/M5_CAMPAIGN_CONTEXT.md) for visible subjects, earned clues, citations and shared terrain. See M5.2 for saved visits. Broader memory remains separate.
+- M5.AI.3 adds an [opt-in offline action coordinator](docs/M5_ACTION_COORDINATOR.md) for private tool reads and player-confirmed combat proposals. The default bootstrap has no provider.
 - M5.1 adds [private synthetic adventure import and chapter selection](docs/M5_ADVENTURES.md). Use `/avrae-setup instruction:show adventures` to inspect the current start.
 - M4.7 adds [immutable synthetic releases and rollback](docs/M4_RELEASES.md). Hosts can inspect the current selection with `/avrae-setup instruction:releases synthetic`.
 - M4.6 adds [private host review and approval](docs/M4_REVIEW.md) for extracted synthetic jobs. Approval leaves all content inactive.

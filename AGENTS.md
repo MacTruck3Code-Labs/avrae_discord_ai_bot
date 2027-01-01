@@ -1,5 +1,14 @@
 # Agent instructions — Discord AI Dungeon Master
 
+## M5 AI orchestration target (proposed; not implemented evidence)
+
+Ordinary `/avrae-dm action:<natural-language text>` requests must reach a bounded LLM coordinator, not require a local phrase match. The model iteratively requests typed, authorized campaign and Avrae tools, clarifies ambiguity, proposes actions, and narrates committed results. Server-derived identity, campaign scope, edition, revision and audience remain authoritative. Deterministic services validate legality, roll dice, spend resources and commit state/journal/outbox atomically. No arbitrary database queries, executable model output, raw Avrae flags or model-selected credentials. Filter data before model exposure and again before delivery; separate NPC/DM knowledge from player narration. Pending player reactions suspend execution until authorized choice or deterministic timeout; never let the model choose for a player. Private delivery failure must not become public disclosure.
+
+Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 context, #76 execution, #77 narration, #78 reactions, #79 NPC decisions, #80 delivery, #81 acceptance. #66 remains the operator-approved real-model gate; #33/#34 require integrated evidence. Preserve existing offline fixtures and deterministic services; no live calls or deployment without separate authorization. Human approval and merge required.
+
+See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
+
+
 ## Mission and change control
 Build a self-hosted D&D DM on this Avrae fork. The operator approves content and campaign rules; the LLM interprets, proposes discretionary rulings/NPC choices and narrates; deterministic services validate, execute and record. Read README, docs/REPOSITORY_ASSESSMENT.md, docs/IMPLEMENTATION_PLAN.md and docs/decisions before editing. V1 requirements derive from handoff revision 1.1 (2026-12-30); its acceptance IDs in the plan are binding, with the owner’s post-M1 standalone commands (#43) superseding all earlier naming guidance. M0 is documentation only. Never approve PRs, bypass checks, push directly to main or a release branch, tag releases, deploy, or invoke privileged workflows. External service calls require separate authorization. Do not assume permissions or acquire paid services/content. Escalate consequential changes to edition, ownership, security, licensed content, service costs or dependencies via ADR and human review.
 

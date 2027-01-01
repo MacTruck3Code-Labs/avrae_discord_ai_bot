@@ -2,7 +2,10 @@
 
 Refs #25. This headless workflow saves the exact approved template, starting
 chapter, entry location and ordered party for a campaign. It creates no world
-instance, characters, encounter, items, map or gameplay events. See [M5.2 play and recovery](M5_WORLD.md) for starting a saved world through `/avrae-dm`. Administration stays private in setup.
+instance, characters, encounter, items, map or gameplay events. The
+`/avrae-dm` command cannot administer adventures. Selection alone supplies
+no [player context](M5_CAMPAIGN_CONTEXT.md).
+See [M5.2 play and recovery](M5_WORLD.md) for starting a saved world through `/avrae-dm`.
 
 ## Operator walkthrough
 

@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Extra, conint, constr, parse_obj_as, validator
 
 from ai_dm import prompts
+from ai_dm.database.models import Identifier
 from ai_dm.integrations.provider import Provider, Request, TransientError, document
 from ai_dm.permissions import Grant
 
@@ -226,6 +227,18 @@ def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
             if match:
                 return Invocation(kind=kind, key=invocation_key(match[1]), target=target)
     return Unsupported(kind="unsupported")
+
+
+class AimedAction(CombatAction):
+    """Only constructed from a scoped, visible encounter subject by the server."""
+
+    target: Literal["goblin", "npc", "partner"]
+    instance_id: Identifier
+
+
+class AimedInvocation(Invocation):
+    target: Literal["goblin", "npc", "partner"]
+    instance_id: Identifier
 
 
 class Leg(Proposal):

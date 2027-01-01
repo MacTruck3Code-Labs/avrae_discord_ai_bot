@@ -197,9 +197,19 @@ async def installed(db, campaign, grant, session):
     active = campaign.settings.manifest
     if active == "empty" or active.host != grant.actor.user_id:
         raise Denied()
+    return await active_projection(db, campaign, session)
+
+
+async def active_projection(db, campaign, session):
+    """Internal only. Read the campaign's exact books without impersonating the approving host."""
+    active = campaign.settings.manifest
+    if active == "empty":
+        current = releases.project(campaign.scope, campaign.adventure.owner_id, campaign.rules.edition, ())
+        verify_catalog(campaign, current.catalog)
+        return current
     choices = []
     for book in active.books:
-        publication = await published_version(db, campaign, grant.actor.user_id, book.version, session)
+        publication = await published_version(db, campaign, active.host, book.version, session)
         if not publication:
             raise Denied()
         choices.append((publication.approval, book.exclude))

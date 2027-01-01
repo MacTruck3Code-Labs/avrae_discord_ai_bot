@@ -4,12 +4,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field, conint, constr, root_validator, validator
+from pydantic import Field, conint, root_validator, validator
 
-from ai_dm.database.models import AdventureId, Record
+from ai_dm.database.models import AdventureId, AdventureLabel, Record
 from ai_dm.spatial import Cell, Grid, Piece, Terrain
 
-Label = constr(strict=True, regex=r"^[A-Za-z][A-Za-z0-9 '.!?,-]{0,119}\Z")
+Label = AdventureLabel
 
 
 class Node(Record):
