@@ -247,3 +247,74 @@ class EffectsTests(IsolatedAsyncioTestCase):
                 fixture(item)
         with self.assertRaises(ValidationError):
             fixture(event("fire", 1, amount=1), event("heal", 1, amount=1))
+
+
+class DeliveryTests(IsolatedAsyncioTestCase):
+    def test_length_edges_and_lossless_results(self):
+        from types import SimpleNamespace
+        from ai_dm.commands import _private_pages, _party_pages
+        from ai_dm.reactions import Ticket
+
+        prompt = "Choose Shield?"
+        for size in (1999, 2000, 2001):
+            detail = "x" * (size - len(prompt) - 1)
+            ticket = Ticket.construct(summary=prompt, history=(detail,))
+            pages = _private_pages(ticket)
+            self.assertEqual(" ".join(pages), ticket.message)
+            self.assertEqual(len(pages), 1 + int(size > 2000))
+            if size > 2000:
+                self.assertEqual(pages[0], prompt)
+            view = SimpleNamespace(description=lambda: detail)
+            public = _party_pages("A goblin hits.", view)
+            self.assertEqual(len(public), 1 + int(size > 2000))
+            self.assertEqual(" ".join(public), "A goblin hits. " + detail)
+        self.assertEqual(_party_pages("A. " * 666 + "B. C.", None), ["A. " * 666 + "B.", "C."])
+
+    async def test_public_rechecks_before_final_map_and_marks_partial_sends_uncertain(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from ai_dm.commands import decision_reply
+        from ai_dm.reactions import Ticket
+        from tests.selfhost.persistence import PLAYER, synthetic_interaction
+
+        message = "A goblin moves. " * 110 + "A goblin misses."
+        legend = "L" * 300
+        board = SimpleNamespace(description=lambda: legend)
+        for mode in ("sent", "stale", "failure", "private_failure"):
+            inter = synthetic_interaction(SimpleNamespace(bot=None), PLAYER, 201, fail=mode == "private_failure")
+            ticket = Ticket.construct(summary="Private", history=(), movement=True)
+            decisions = SimpleNamespace(
+                dispatch=AsyncMock(side_effect=[True, "claim", board, message, None if mode == "stale" else message]),
+                finish=AsyncMock(),
+            )
+            service = SimpleNamespace(gameplay=SimpleNamespace(decisions=decisions))
+            if mode == "failure":
+                inter.channel.send.side_effect = [None, TimeoutError()]
+            with patch("ai_dm.map_delivery.attachment", return_value={"file": "map"}):
+                await decision_reply(inter, service, PLAYER, 201, ticket)
+            calls = inter.channel.send.await_args_list
+            if mode == "private_failure":
+                decisions.finish.assert_not_awaited()
+                self.assertFalse(calls)
+                continue
+            decisions.finish.assert_awaited_once_with("claim", mode == "sent")
+            self.assertEqual(calls[0].args, (message,))
+            self.assertNotIn("file", calls[0].kwargs)
+            if mode == "stale":
+                self.assertEqual(len(calls), 1)
+            else:
+                self.assertEqual(calls[1].args, (legend,))
+                self.assertEqual(calls[1].kwargs["file"], "map")
+
+    async def test_attack_consequence_precedes_incoming_tick(self):
+        for edition in ("2014", "2024"):
+            scene = fixture(event("fire", 1, "friend", "start", amount=15), edition=edition, aware=True)
+            players = list(roster(scene))
+            players[0] = players[0].copy(update={"character": players[0].character.copy(update={"hp": 1})})
+            with patch(DICE, side_effect=[14, 1, 19]):
+                engine = resume(await run(scene, players=tuple(players)))
+            self.assertEqual(
+                party(journal(engine), engine.scene),
+                "A party member ends their turn. A goblin's attack hits. A party member falls unconscious."
+                " A party member falls unconscious. A party member regains consciousness.",
+            )

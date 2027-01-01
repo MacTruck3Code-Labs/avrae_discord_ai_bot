@@ -77,7 +77,22 @@ consciousness can reach the originating party channel. Raw inputs, exact stats,
 rolls, conditions, expenditures and private outcomes stay out of that post.
 Private policy suppresses the party post. The owner can retrieve private mechanics
 at the current revision. A changed map can accompany a settled move only.
-Expired controls require a fresh check. Reconcile ambiguous sends separately.
+Expired controls require a fresh check.
+
+When a private receipt exceeds 2,000 characters, the first ephemeral message
+contains the summary and any controls. Additional ephemeral messages contain
+the owner's roll history in order. Each page requires a fresh authorization and
+revision check. A failed private send stops delivery before the party post.
+Use `Check my reaction` again for the current revision. It reads committed results
+without rolling or spending again. A later revision supersedes the old receipt.
+
+A pause reveals only the need for a decision. Once settled, narration places
+end effects before patrol actions, each hit's visible consequence immediately
+after the hit, and incoming effects and recovery last. Long public posts split
+between sentences, with the map and legend together on the last page. Each
+additional page rechecks visibility. A partial public send leaves the delivery
+uncertain for operator reconciliation. The bot cannot recall a page already
+delivered and does not automatically repeat a partial post.
 
 This is a closed synthetic rules profile. It omits arbitrary automation, general
 spell concentration, optional replacements of temporary HP, damage to downed
@@ -90,8 +105,10 @@ choices and live Discord validation. The two standalone commands are unchanged.
 | --- | --- |
 | T12 / G10 | [EffectsTests](../tests/unit/managed_effects_test.py#L47) checks detached automation with a 27-point blast, save then defenses (26, 0, 6), temporary absorption, timed defenses, native bonuses, attack disadvantage, counter consumption and immunity. |
 | T19 / G10 | [Concentration and death](../tests/unit/managed_effects_test.py#L86) compares the two edition DCs, multiple sources, hold cleanup, ordered ticks and expiry, natural faces, stabilization, massive damage, healing, incapacitation and hidden outcomes. |
-| T12 / T19 / G09 / G10 | [effects_checks](../tests/selfhost/persistence.py#L4228) drives registered slash and component callbacks. Campaigns 401 and 402 pause after an end tick, Shield and nested Counterspell. The cases verify expired views, cross-scope denial, pin drift, injected late duplicate-key rollback, a single concurrent winner, prior rolls and costs, private override, death rolls and owner handoff. Campaign 404 checks one counter across restart and vulnerability after Shield decline. |
-| T36 / T37 / G09 | [Campaign 403](../tests/selfhost/persistence.py#L4319) blocks unsupported timing before the outgoing tick, previews a refresh, rejects stale and pending updates, resumes an opportunity decision after restart, checks the terminal map and confirms a fresh refresh preserving damage, depleted temporary HP and active focus. |
+| T12 / T19 / G09 / G10 | [effects_checks](../tests/selfhost/persistence.py#L4229) drives registered slash and component callbacks. Campaigns 401 and 402 pause after an end tick, Shield and nested Counterspell. The cases verify expired views, cross-scope denial, pin drift, injected late duplicate-key rollback, a single concurrent winner, prior rolls and costs, private override, death rolls and owner handoff. Campaign 404 checks one counter across restart and vulnerability after Shield decline. |
+| T36 / T37 / G09 | [Campaign 403](../tests/selfhost/persistence.py#L4320) blocks unsupported timing before the outgoing tick, previews a refresh, rejects stale and pending updates, resumes an opportunity decision after restart, checks the terminal map and confirms a fresh refresh preserving damage, depleted temporary HP and active focus. |
+| T19 / G09 | [Registered delivery checks](../tests/selfhost/persistence.py#L4460) exercise both editions with 32 hazards, 65 recorded rolls, Shield, interrupted private delivery, expired controls, a changed visibility pin and retry after restart. The mixed case orders falls and recovery around a patrol move and attack while keeping the incoming owner's natural 20 private. |
+| G09 / G10 | [DeliveryTests](../tests/unit/managed_effects_test.py#L252) checks 1,999, 2,000 and 2,001 characters, stale and partial public delivery, map placement and a hit before an incoming pulse. |
 
 Run with Python 3.10 and the [disposable authenticated services](M1_PERSISTENCE.md#reproduction-and-evidence).
 Use synthetic fixtures with mocked Discord and providers only.
