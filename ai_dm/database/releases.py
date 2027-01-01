@@ -123,6 +123,24 @@ async def _publication(db, campaign, grant, version, session):
     return release
 
 
+async def installed(db, campaign, grant, session):
+    """Reconstitute the exact active projection from immutable publications. No latest lookup."""
+    active = campaign.settings.manifest
+    if active == "empty" or active.host != grant.actor.user_id:
+        raise Denied()
+    choices = []
+    for book in active.books:
+        publication = await _publication(db, campaign, grant, book.version, session)
+        if not publication:
+            raise Denied()
+        choices.append((publication.approval, book.exclude))
+    current = releases.project(campaign.scope, active.host, active.edition, tuple(choices))
+    if current.manifest != active:
+        raise Denied()
+    verify_catalog(campaign, current.catalog)
+    return current
+
+
 def _sentries(automation):
     return tuple(r for r in automation.enabled if isinstance(r.effect, Sentry)) if automation else ()
 
