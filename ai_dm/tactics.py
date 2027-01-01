@@ -5,8 +5,8 @@ from typing import Literal
 from pydantic import StrictBool
 
 from ai_dm.database.models import Entry, Identifier, Phase, Quantity, Record
-from ai_dm.initiative import Feet, Round, Tactics, authorize_turn, spend
-from ai_dm.intent import Move, Stance
+from ai_dm.initiative import Feet, Patrol, Round, Tactics, Timed, authorize_turn, spend
+from ai_dm.intent import EndTurn, Move, Stance
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from ai_dm.spatial import Cell, Line, distance
@@ -15,7 +15,7 @@ from ai_dm.spatial import Cell, Line, distance
 class Maneuver(Entry):
     encounter_id: Identifier
     round_num: Round
-    request: Move | Stance
+    request: Move | Stance | EndTurn
     public_result: StrictBool
     path: tuple[Cell, ...]
     budget: Feet
@@ -31,10 +31,28 @@ class Strike(Record):
     roll_index: Quantity
 
 
+class DirectedStrike(Strike):
+    timing: Literal["exit", "enter", "release", "disengage", "attack"]
+    target: Identifier
+
+
 class Progress(Record):
     completed: Quantity = 0
     spent: Feet = 0
-    strikes: tuple[Strike, ...] = ()
+    strikes: tuple[DirectedStrike | Strike, ...] = ()
+
+
+class Activation(Record):
+    npc: Identifier
+    path: tuple[Cell, ...] = ()
+    spent: Feet = 0
+    attacked: StrictBool = False
+    move_index: Quantity = 0
+
+
+class PatrolProgress(Progress):
+    activations: tuple[Activation, ...]
+    expired: tuple[Timed, ...] = ()
 
 
 def prepare(state, scene, request, number):
@@ -50,17 +68,20 @@ def prepare(state, scene, request, number):
     facts = scene.facts
     if facts.character_id != key or facts.owner_id != pc.owner_id:
         raise Denied()
-    if not facts.can_act or not pc.hp or pc.sheet.fails == 3:
+    if not pc.hp or pc.sheet.fails == 3 or (not facts.can_act and not isinstance(request, EndTurn)):
         return Block.PREREQUISITE
     if scene.blocked() or any(t.effects for t in scene.targets):
         return Block.INTERRUPT
     duelist = profile.duelist(key)
     path = ()
-    if isinstance(request, Move):
+    if isinstance(request, EndTurn):
+        if not isinstance(profile, Patrol):
+            return Block.TIMING
+    elif isinstance(request, Move):
         route = board.route(key, request, turns.movement)
         if isinstance(route, Block):
             return route
-        if route.triggers and not (duelist.exempt or profile.disengaged):
+        if route.triggers and not (isinstance(profile, Patrol) or duelist.exempt or profile.disengaged):
             return Block.INTERRUPT  # No NPC policy. Never silently pass an unsupported window.
         path = route.cells
     else:
@@ -68,12 +89,7 @@ def prepare(state, scene, request, number):
             return Block.TIMING
         if request.kind != "disengage":
             partner = opponent(scene, key, duelist.opponent)
-            if (
-                not partner
-                or not partner.eligible
-                or not partner.visible
-                or not next(s.visible for s in turns.order if s.character_id == duelist.opponent)
-            ):
+            if not partner or not partner.eligible or not partner.visible or not visible_opponent(scene, key, partner):
                 return Block.TARGET
             if request.kind == "ready_melee" and not duelist.reach:
                 return Block.PREREQUISITE
@@ -109,29 +125,51 @@ def prepare(state, scene, request, number):
 
 def opponent(scene, pc, target):
     view = next(v for v in (scene, *scene.others) if v.facts.character_id == pc)
-    matches = [s for s in view.facts.subjects if s.target == "partner"]
+    kind = "goblin" if any(t.instance_id == target for t in scene.targets) else "partner"
+    matches = [s for s in view.facts.subjects if s.target == kind]
     if len(matches) == 1 and matches[0].instance_id == target:
         return matches[0]
     return None
+
+
+def visible_opponent(scene, pc, subject):
+    if subject.target == "goblin":
+        grid = scene.grid
+        return any(t.instance_id == subject.instance_id and t.hp and t.eligible for t in scene.targets) and (
+            scene.board().line(grid.locate(pc), grid.locate(subject.instance_id)).sight
+        )
+    return any(s.visible and s.character_id == subject.instance_id for s in scene.turns.order)
 
 
 def candidates(scene, players, root, progress, window):
     """Exit precedes displacement. Entry and the visible step are separate post-step events."""
     turns, grid = scene.turns, scene.grid
     profile = turns.reactions
-    mover = root.character_id
-    step = progress.completed
+    mover = window.caster
     cell = grid.locate(mover)
-    if (root.path and cell != root.path[step]) or turns.movement != root.budget - progress.spent:
-        raise Denied()
-    if not players[mover].character.hp or not turns.active.visible:
-        return
-    if window.kind == "disengage" and (root.request.kind != "disengage" or not profile.disengaged):
-        raise Denied()
-    if window.kind != "release" and profile.duelist(mover).exempt:
-        return
-    if window.kind in ("exit", "enter") and profile.disengaged:
-        return
+    if isinstance(root.request, EndTurn):
+        activation = progress.activations[-1]
+        path, step = activation.path, int(bool(activation.spent))
+        if activation.npc != mover or cell != path[step]:
+            raise Denied()
+        if not any(t.instance_id == mover and t.hp and t.eligible for t in scene.targets):
+            return
+    else:
+        path, step = root.path, progress.completed
+        if (
+            mover != root.character_id
+            or (path and cell != path[step])
+            or turns.movement != root.budget - progress.spent
+        ):
+            raise Denied()
+        if not players[mover].character.hp or not turns.active.visible:
+            return
+        if window.kind == "disengage" and (root.request.kind != "disengage" or not profile.disengaged):
+            raise Denied()
+        if window.kind != "release" and profile.duelist(mover).exempt:
+            return
+        if window.kind in ("exit", "enter") and profile.disengaged:
+            return
     board = scene.board()
     for d in profile.duelists:
         pc = d.pc
@@ -140,7 +178,7 @@ def candidates(scene, players, root, progress, window):
             continue
         view = scene.for_player(actor.owner_id, pc)
         target = opponent(view, pc, mover)
-        if not target:
+        if target is None or target.visible is None:
             raise Denied()
         origin = grid.locate(pc)
         line = board.line(origin, cell)
@@ -161,11 +199,25 @@ def candidates(scene, players, root, progress, window):
             if not d.guard_disengage or line.feet > min(5, d.reach):
                 continue
         elif window.kind == "exit":
-            if not line.feet <= d.reach < distance(origin, root.path[step + 1]):
+            if not line.feet <= d.reach < distance(origin, path[step + 1]):
                 continue
-        elif not d.guard_entry or not line.feet <= d.reach < distance(origin, root.path[step - 1]):
+        elif not d.guard_entry or not line.feet <= d.reach < distance(origin, path[step - 1]):
             continue
         yield pc
+
+
+def shared(scene, key, path=()):
+    for seat in scene.turns.order:
+        if seat.character_id == key:
+            return scene.for_player(seat.owner_id, key).observable_actor(path)
+    matches = [s for s in scene.facts.subjects if s.instance_id == key and s.target == "goblin"]
+    if len(matches) != 1 or not scene.shared_target(matches[0]):
+        return False
+    return all(
+        scene.board().line(scene.grid.locate(seat.character_id), cell).sight
+        for seat in scene.turns.order
+        for cell in path
+    )
 
 
 def public(entry, scene):
@@ -173,24 +225,43 @@ def public(entry, scene):
     progress = entry.progress
     if not root.public_result or not scene.observable_actor(root.path[: progress.completed + 1]):
         return None
+    patrol = isinstance(progress, PatrolProgress)
+    if patrol:
+        for turn in progress.activations:
+            if turn.spent and not shared(scene, turn.npc, turn.path):
+                return None
+        if entry.waiting and entry.stack[-1].caster not in {s.character_id for s in scene.turns.order}:
+            if not shared(scene, entry.stack[-1].caster):
+                return None
+    for strike in progress.strikes:
+        if not strike.shared or not shared(scene, strike.pc):
+            return None
+        if isinstance(strike, DirectedStrike) and not shared(scene, strike.target):
+            return None
     if entry.waiting:
         return "Play is paused for a decision. Check privately with `/avrae-dm action:Check my reaction`."
     if entry.outcome == "ready":
         return "A party member readies a spell." if root.request.kind == "ready_arc" else "A party member stands ready."
     if entry.outcome == "countered":
         return "A party member begins casting. The spell dissipates."
-    if entry.outcome == "disengaged":
+    if patrol:
+        text = "A party member ends their turn." if entry.outcome == "ended" else "Turn progression stops."
+    elif entry.outcome == "disengaged":
         text = "A party member disengages."
     else:
         text = "A party member moves." if progress.completed else "A party member starts to move."
+    events = []
     for strike, impact in zip(progress.strikes, entry.impacts, strict=True):
-        view = scene.for_player(next(s.owner_id for s in scene.turns.order if s.character_id == strike.pc), strike.pc)
-        if not strike.shared or not view.observable_actor():
-            return None
-        attack = "readied attack" if strike.timing == "release" else "opportunity attack"
+        attack = {"release": "readied attack", "attack": "attack"}.get(strike.timing, "opportunity attack")
         result = "misses" if impact.outcome == "miss" else "hits"
-        text += f" The {attack} {result}."
-    if entry.outcome == "stopped":
+        actor = "A goblin's" if any(t.instance_id == strike.pc for t in scene.targets) else "The"
+        events.append(f" {actor} {attack} {result}.")
+    if patrol:
+        for turn in reversed(progress.activations):
+            if turn.spent:
+                events.insert(turn.move_index, " A goblin moves.")
+    text += "".join(events)
+    if entry.outcome == "stopped" and not patrol:
         text += " The movement stops."
     return text
 
@@ -198,14 +269,27 @@ def public(entry, scene):
 def map_change(entry, scene):
     from ai_dm.party_map import project
 
-    if not isinstance(entry.root, Maneuver) or entry.waiting or not entry.progress.completed:
+    if not isinstance(entry.root, Maneuver) or entry.waiting:
         return None
-    prior = scene.grid.moved(entry.root.character_id, entry.root.path[0])
+    if isinstance(entry.progress, PatrolProgress):
+        prior = scene.grid
+        for turn in reversed(entry.progress.activations):
+            if turn.spent:
+                prior = prior.moved(turn.npc, turn.path[0])
+    elif entry.progress.completed:
+        prior = scene.grid.moved(entry.root.character_id, entry.root.path[0])
+    else:
+        return None
     current = project(scene)
     return current if current != project(scene.copy(update={"grid": prior})) else None
 
 
 def summary(entry):
+    if isinstance(entry.progress, PatrolProgress):
+        if entry.outcome == "ended":
+            return f"You ended your turn in round {entry.root.round_num}."
+        if entry.outcome == "stopped":
+            return "Turn progression stopped."
     return {
         "waiting": "Waiting for a decision. Use `/avrae-dm action:Check my reaction` for the outcome.",
         "ready": "Ready until your next turn starts."

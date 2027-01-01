@@ -530,7 +530,11 @@ class Store:
                 fighting
                 and scene.turns
                 and scene.turns.reactions
-                and (isinstance(request, CombatAction) or (tactical and isinstance(request, (Move, Stance))))
+                and (
+                    isinstance(request, CombatAction)
+                    or (tactical and isinstance(request, (Move, Stance)))
+                    or (isinstance(request, EndTurn) and isinstance(scene.turns.reactions, initiative.Patrol))
+                )
             ):
                 return await interrupts.begin(self, campaign, state, scene, request, interaction_id, session)
             if isinstance(request, (EndTurn, Drill, Move)):
@@ -589,9 +593,11 @@ class Store:
                 await self._db.dm_outbox.insert_one(party.dict(), session=session)
         return _summaries(entry, scene, replayed=False)
 
-    async def _roster(self, state: PlayerState, turns: initiative.Turns, session) -> tuple[PlayerState, ...]:
+    async def _roster(
+        self, state: PlayerState, turns: initiative.Turns, session, *, settled=False
+    ) -> tuple[PlayerState, ...]:
         # Preserve only linked local PC data, in the approved order. No native/global character lookup.
-        if initiative.authorize_turn(state, turns) != turns.active:
+        if initiative.authorize_turn(state, turns) != turns.active and not settled:
             raise Denied()
         bindings = [{"owner_id": seat.owner_id, "character_id": seat.character_id} for seat in turns.order]
         rows = self._db.dm_character_state.find({**state.scope.query(), "$or": bindings}, {"_id": 0}, session=session)

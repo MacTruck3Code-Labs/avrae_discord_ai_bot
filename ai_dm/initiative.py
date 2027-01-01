@@ -83,6 +83,9 @@ class Tactics(Reactions):
     def ready(self, pc):
         return next((h for h in self.held if h.pc == pc), None)
 
+    def opponents(self, ids):
+        return set(ids)
+
     def validate_turn(self, ids, current, number, rules):
         if (
             tuple(d.pc for d in self.duelists) != tuple(ids)
@@ -94,7 +97,7 @@ class Tactics(Reactions):
         for d in self.duelists:
             if d.guard_disengage and rules.edition != "2024":
                 raise ValueError("Unapproved trigger for this edition")
-            if d.opponent is not None and (d.opponent == d.pc or d.opponent not in ids):
+            if d.opponent is not None and (d.opponent == d.pc or d.opponent not in self.opponents(ids)):
                 raise ValueError("Invalid opponent")
         for h in self.held:
             spell = h.effect == "ready_arc"
@@ -107,6 +110,37 @@ class Tactics(Reactions):
                 or h.costs != (("action", "slot:1") if spell else ("action",))
             ):
                 raise ValueError("Invalid held action or stale expiry")
+
+
+class Order(Record):
+    """One synthetic combatant, its initiative anchor and its own observation grant."""
+
+    npc: Identifier
+    after: Identifier
+    opponent: Identifier
+    aware: StrictBool
+    goal: Literal["press", "guard", "withdraw"]
+    tactic: Literal["aggressive", "cautious"]
+    speed: conint(strict=True, ge=0, le=10, multiple_of=5)
+
+
+class Patrol(Tactics):
+    profile: Literal["patrol-v1"]
+    orders: tuple[Order, ...]
+
+    def opponents(self, ids):
+        return set(ids).union(o.npc for o in self.orders)
+
+    def validate_turn(self, ids, current, number, rules):
+        names = {o.npc for o in self.orders}
+        if (
+            not 1 <= len(self.orders) <= 4
+            or len(names) != len(self.orders)
+            or names.intersection(ids)
+            or any(o.after not in ids or o.opponent not in ids for o in self.orders)
+        ):
+            raise ValueError("Invalid NPC initiative")
+        super().validate_turn(ids, current, number, rules)
 
 
 class Turns(Record):
@@ -122,7 +156,7 @@ class Turns(Record):
     movement: Feet
     reacted: tuple[Identifier, ...]
     events: tuple[Timed, ...]
-    reactions: Tactics | Reactions | None = None
+    reactions: Patrol | Tactics | Reactions | None = None
 
     @property
     def active(self) -> Seat:

@@ -6,7 +6,9 @@ from pymongo import ReturnDocument
 
 from ai_dm import combat, reactions, tactics
 from ai_dm.sparring import Sparring
-from ai_dm.intent import Move, Stance
+from ai_dm.intent import EndTurn, Move, Stance
+from ai_dm.initiative import Patrol
+from ai_dm.patrol import PatrolEngine
 from ai_dm.party_map import PartyMap
 from ai_dm.database.models import Delivery, Phase, PlayerState
 from ai_dm.database.schema import Conflict, transaction
@@ -28,11 +30,18 @@ def _number(number: int) -> None:
         raise Denied()
 
 
+def _engine(scene, roster, root, *, settled=False):
+    cls = Coordinator
+    if isinstance(root, tactics.Maneuver):
+        cls = PatrolEngine if isinstance(scene.turns.reactions, Patrol) else Sparring
+    return cls(scene, roster, root, settled=settled)
+
+
 async def begin(store, campaign, state, scene, request, number: int, session) -> Ticket | Block:
     if scene.turns.active.character_id != state.character.character_id:
         return Block.TIMING
     roster = await store._roster(state, scene.turns, session)
-    if isinstance(request, (Move, Stance)):
+    if isinstance(request, (Move, Stance, EndTurn)):
         root = tactics.prepare(state, scene, request, number)
     else:
         partners = {s.instance_id for s in scene.facts.subjects if s.target == "partner"}
@@ -40,7 +49,7 @@ async def begin(store, campaign, state, scene, request, number: int, session) ->
         root = combat.prepare(state, scene, request, number, partner=partner)
     if isinstance(root, Block):
         return root
-    engine = (Sparring if isinstance(root, tactics.Maneuver) else Coordinator)(scene, roster, root)
+    engine = _engine(scene, roster, root)
     entry = await _advance(store, campaign, engine, number, None, session)
     return reactions.project(entry, root.character_id, root.actor_id, False)
 
@@ -165,8 +174,9 @@ class Decisions:
         state = PlayerState(
             scope=scope, rules=campaign.rules, revision=campaign.revision, character=source, pending=None
         )
-        roster = await self.store._roster(state, scene.turns, session)
-        engine = (Sparring if isinstance(root, tactics.Maneuver) else Coordinator)(scene, roster, root)
+        settled = entry.outcome == "ended" and not entry.waiting
+        roster = await self.store._roster(state, scene.turns, session, settled=settled)
+        engine = _engine(scene, roster, root, settled=settled)
         engine.restore(entry)
         if not operator and grant.character_id not in engine.players:
             raise Denied()
