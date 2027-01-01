@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M4.3 [private candidate extraction](docs/M4_EXTRACTION.md) lets hosts inspect labelled staged records, conflicts and missing values through the local CLI.
 - M4.2 [private sourcebook staging](docs/M4_INGESTION.md) supports bounded prose, paged JSON, manual entries and descriptive Pack items. The [text PDF profile](docs/M4_INGESTION.md#text-pdf-profile) uses an isolated Linux worker.
 - M4.1 [private campaign setup](docs/M4_SETUP.md) lets a preauthorized host create a campaign and delegates review or change its reaction timeout.
 - M3.6 [effects and death saves](docs/M3_EFFECTS.md) resolves conditions, damage, concentration and turn effects in opted-in headless patrols.
@@ -32,7 +33,7 @@
 | Campaign persistence | Scoped PC snapshots, checkpoint journal and outbox |
 | Player reactions | Headless Shield, Counterspell, Ready and opportunity attacks in provisioned 2014 and 2024 grids |
 | NPC autonomy | Headless synthetic patrols with private player interrupts |
-| Sourcebook review | Planned |
+| Sourcebook review | Private candidate inspection via CLI. Approval and activation planned |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
 V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.

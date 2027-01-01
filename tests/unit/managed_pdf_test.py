@@ -129,3 +129,30 @@ os._exit(1)
 
             with patch.object(subprocess, "run", failed), self.assertRaises(ValueError):
                 inspect_source(b"ignored", "pdf")
+
+
+class ExtractText(unittest.TestCase):
+    def test_confined_extraction_and_rejection(self):
+        for compressed in (True, False):
+            self.assertEqual(pdf_intake.extract(synthetic_pdf(compressed=compressed)), ("Glass tide 1", "Glass tide 2"))
+        for options in (dict(action=True), dict(encrypted=True), dict(blank=True), dict(letters=65537)):
+            with self.assertRaisesRegex(ValueError, "^PDF extraction unavailable$"):
+                pdf_intake.extract(synthetic_pdf(**options))
+
+    def test_bounded_frames(self):
+        frame = b"\x00\x00\x00\x01a"
+        for reply in (
+            b"",
+            b"\x00\x01" + frame[:-1],
+            b"\x00\x01" + frame * 2,
+            b"\x00\x02" + frame,
+            b"\x00\x01" + frame[:-1] + b"\xff",
+            b"\x00\x11" + (b"\x00\x01\x00\x00" + b"x" * 65536) * 17,
+        ):
+            with self.assertRaises(ValueError):
+                pdf_intake._decode(reply)
+
+    def test_failing_pipe_kills_and_reaps_worker(self):
+        with patch.object(pdf_intake, "_exchange", side_effect=TimeoutError) as exchange, self.assertRaises(ValueError):
+            pdf_intake.extract(b"untrusted")
+        self.assertIsNotNone(exchange.call_args.args[0].returncode)

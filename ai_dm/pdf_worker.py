@@ -42,7 +42,7 @@ def confine():
     """Linux x86-64 classic BPF. Default deny, including paths, sockets, process creation and other ABIs."""
     if len(os.listdir("/proc/self/task")) != 1:
         raise RuntimeError()
-    # Only stdin (pipe), stdout (bounded anonymous file) and stderr (/dev/null) survive startup.
+    # Only stdin (pipe), stdout (bounded anonymous file or pipe) and stderr (/dev/null) survive startup.
     for fd in os.listdir("/proc/self/fd"):
         if int(fd) > 2:
             os.closerange(int(fd), int(fd) + 1)
@@ -171,7 +171,7 @@ def check_operations(operations):
     require(not in_text and depth == 0)
 
 
-def inspect_pdf(raw: bytes) -> int:
+def inspect_pdf(raw: bytes) -> list[bytes]:
     import pypdf
     from pypdf.generic import ArrayObject, NumberObject, StreamObject
 
@@ -193,6 +193,7 @@ def inspect_pdf(raw: bytes) -> int:
     require(isinstance(count, NumberObject) and 1 <= count <= MAX_PAGES and len(reader.pages) == count)
     remaining = 8 * MIB
     output = MIB
+    pages = []
     for page in reader.pages:
         contents = page["/Contents"]
         for item in contents if isinstance(contents, ArrayObject) else (contents,):
@@ -204,11 +205,13 @@ def inspect_pdf(raw: bytes) -> int:
             remaining -= size
         check_operations(page.get_contents().operations)
         text = page.extract_text()
-        size = len(text.encode("utf-8"))
+        encoded = text.encode("utf-8")
+        size = len(encoded)
         require(text.strip() and size <= min(output, 65536))
         output -= size
+        pages.append(encoded)
     require(not streams)
-    return int(count)
+    return pages
 
 
 def main():
@@ -226,7 +229,12 @@ def main():
     confine()
     data = sys.stdin.buffer.read(32 * MIB + 1)
     require(0 < len(data) <= 32 * MIB)
-    require(os.write(1, inspect_pdf(data).to_bytes(2, "big")) == 2)
+    pages = inspect_pdf(data)
+    require(os.write(1, len(pages).to_bytes(2, "big")) == 2)
+    if sys.argv[1:] == ["--extract"]:
+        for page in pages:
+            frame = len(page).to_bytes(4, "big") + page
+            require(os.write(1, frame) == len(frame))
 
 
 if __name__ == "__main__":

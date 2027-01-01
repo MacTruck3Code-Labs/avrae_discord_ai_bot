@@ -158,6 +158,7 @@ def native(mongod, redis_server):
                 raise AssertionError("App user unexpectedly has admin privileges")
             except OperationFailure:
                 pass
+            first_report = None
             for index in range(2):
                 bot = start([sys.executable, "-c", code], f"bot-{index}", env)
                 wait_for(ready, 40)
@@ -206,7 +207,7 @@ def native(mongod, redis_server):
                 from tests.selfhost.persistence import synthetic_pdf
 
                 # First delivery through the CLI has its own bytes. Replay after restarting all services.
-                pdf = synthetic_pdf(pages=3)
+                pdf = synthetic_pdf(pages=3, labelled=True)
                 target = {"scope.channel_id": 61002, "owner_id": 5, "origin": "cli"}
                 active = scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002})
                 previous = scoped.avrae.dm_sourcebooks.find_one(target)
@@ -239,6 +240,51 @@ def native(mongod, redis_server):
                     "PASS: PDF CLI, rejected blank input, preserved compressed original and page references",
                     stage,
                     flush=True,
+                )
+                # Real module, stdin and private stdout. Read the pre-restart snapshot before retrying.
+                extract_cli = cli.replace("ai_dm.stage_source", "ai_dm.extract_source")
+                request = dict(**record["declaration"], scope=record["scope"], host_id=5, job_id=record["_id"])
+
+                def invoke(operation, **changes):
+                    return subprocess.run(
+                        [sys.executable, "-c", extract_cli],
+                        input=json.dumps({**request, "operation": operation, **changes}).encode(),
+                        env=env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+
+                denied = invoke("extract", host_id=6)
+                assert denied.returncode and not denied.stdout and denied.stderr.startswith(b"No private report.")
+                if index:
+                    assert invoke("status").stdout == first_report
+                report = invoke("extract")
+                assert not report.returncode and not report.stderr and b"silver drop" not in report.stdout
+                records = json.loads(report.stdout)["records"]
+                assert [r["page"] for r in records] == [1, 2, 3]
+                assert all(r["status"] == "candidate" for r in records)
+                assert [r["facts"]["charges"] for r in records] == [0, 1, 2]
+                if not index:
+                    first_report = report.stdout
+                assert report.stdout == first_report == invoke("search", term="glass").stdout
+                assert scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002}) == active
+                print("PASS T20/T21: private module CLI, three PDF pages, refusal and stable search", stage, flush=True)
+
+                # Pack names and descriptions are separate inputs to the private term index.
+                pack = scoped.avrae.dm_sourcebooks.find_one(
+                    {"scope.channel_id": 61001, "owner_id": 5, "declaration.format": "pack"}
+                )
+                request = dict(**pack["declaration"], scope=pack["scope"], host_id=5, job_id=pack["_id"])
+                replay = invoke("extract")
+                assert replay.returncode == 0 and len(json.loads(replay.stdout)["records"]) == 1
+                for term in ("mist", "ridge", "leaf"):
+                    match = invoke("search", term=term)
+                    assert match.returncode == 0 and match.stdout == replay.stdout
+                assert json.loads(invoke("search", term="mis").stdout)["records"] == []
+                wrong_scope = invoke("search", term="mist", scope=record["scope"], edition="2024")
+                assert wrong_scope.returncode and not wrong_scope.stdout
+                print(
+                    "PASS T20: whole tokens in Pack names and descriptions, scoped search and replay", stage, flush=True
                 )
                 stop(bot)
                 if bot.returncode != 0:
