@@ -153,6 +153,7 @@ class ContentView(disnake.ui.View):
         def check():
             if (
                 not routed(interaction, grant.actor, number)
+                or number == review.interaction
                 or interaction.data.custom_id != key
                 or time.monotonic() >= review.deadline
                 or self.is_finished()
