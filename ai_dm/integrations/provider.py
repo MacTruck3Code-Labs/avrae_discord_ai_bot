@@ -220,10 +220,11 @@ def _check_metadata(response: dict, choice: dict) -> None:
 def _usage(usage: dict) -> tuple[int, int]:
     required = {"prompt_tokens", "completion_tokens", "total_tokens"}
     details = {
-        "prompt_tokens_details": {"audio_tokens", "cached_tokens"},
+        "prompt_tokens_details": {"audio_tokens", "cached_tokens", "cache_write_tokens", "image_tokens", "text_tokens"},
         "completion_tokens_details": {
             "audio_tokens",
             "reasoning_tokens",
+            "text_tokens",
             "accepted_prediction_tokens",
             "rejected_prediction_tokens",
         },

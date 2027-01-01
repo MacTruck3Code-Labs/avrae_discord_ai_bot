@@ -71,8 +71,9 @@ reused result bindings. Every round requires positive integer
 `usage.prompt_tokens`, `completion_tokens` and their sum `total_tokens`.
 Missing or inconsistent usage aborts before any further lookup or response.
 Optional `prompt_tokens_details` and `completion_tokens_details` objects
-accept nonnegative integer counts. Both allow `audio_tokens`. Prompt details
-also allow `cached_tokens`. Completion details also allow `reasoning_tokens`,
+accept nonnegative integer counts. Both allow `audio_tokens` and `text_tokens`.
+Prompt details also allow `cached_tokens`, `cache_write_tokens` and `image_tokens`.
+Completion details also allow `reasoning_tokens`,
 `accepted_prediction_tokens` and `rejected_prediction_tokens`. Unknown fields
 fail validation. Only the three required counters determine token budgets.
 The provider discards breakdowns without logging or adding them to history.
@@ -94,6 +95,10 @@ model token usage is checked when the reply arrives. The adapter also
 limits each envelope to 16,384 bytes, each argument document and final
 proposal to 4,096 bytes, and each result to 8,192 bytes. Up to 32 definitions
 can be offered. One deadline covers the entire exchange.
+
+For #66, verify that the operator’s pinned runtime accepts `tools`,
+`tool_choice="auto"` and a final JSON schema `response_format` together
+before drawing conclusions about model behavior.
 
 A future approved transport must enforce model-specific prompt and token
 limits before inference, cap bytes while reading, honor cancellation and

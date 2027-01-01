@@ -414,9 +414,16 @@ class ToolProviderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_usage_details_do_not_change_history_or_token_budgets(self):
         details = dict(
-            prompt_tokens_details={"cached_tokens": 7, "audio_tokens": 0},
+            prompt_tokens_details={
+                "cached_tokens": 7,
+                "audio_tokens": 0,
+                "cache_write_tokens": 2,
+                "image_tokens": 3,
+                "text_tokens": 17,
+            },
             completion_tokens_details={
                 "reasoning_tokens": 2,
+                "text_tokens": 8,
                 "audio_tokens": 0,
                 "accepted_prediction_tokens": 1,
                 "rejected_prediction_tokens": 0,
@@ -453,6 +460,11 @@ class ToolProviderTests(unittest.IsolatedAsyncioTestCase):
             dict(usage, completion_tokens_details={"reasoning_tokens": -1}),
             dict(usage, prompt_tokens_details={"cached_tokens": False}),
             dict(usage, prompt_tokens_details={"cached_tokens": 1.5}),
+            dict(usage, prompt_tokens_details={"cache_write_tokens": -1}),
+            dict(usage, prompt_tokens_details={"image_tokens": True}),
+            dict(usage, prompt_tokens_details={"text_tokens": 1.5}),
+            dict(usage, completion_tokens_details={"text_tokens": "8"}),
+            dict(usage, completion_tokens_details={"image_tokens": 1}),
         ):
             post = AsyncMock(return_value=response({"tool_calls": [call()]}, usage=invalid))
             with self.subTest(usage=invalid), self.assertRaises(ToolError):
