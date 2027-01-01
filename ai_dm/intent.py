@@ -229,3 +229,21 @@ def local_move(action: str) -> Move | Unsupported | None:
             return Unsupported(kind="unsupported")
         legs.append(Leg(direction=match[2], feet=int(match[1])))
     return Move(kind="move", path=legs)
+
+
+class Stance(Proposal):
+    """Only complete local requests can commit an action or cast a held spell."""
+
+    kind: Literal["ready_melee", "ready_arc", "disengage"]
+
+
+def local_stance(action: str) -> Stance | Unsupported | None:
+    phrase = action.strip().lower().removeprefix("i ").removesuffix(".")
+    if not re.match(r"(?:ready|disengage)\b", phrase):
+        return None
+    kind = {
+        "ready a melee attack when my sparring partner takes a step": "ready_melee",
+        "ready arc bolt when my sparring partner takes a step": "ready_arc",
+        "disengage": "disengage",
+    }.get(phrase)
+    return Stance(kind=kind) if kind and action.isascii() else Unsupported(kind="unsupported")

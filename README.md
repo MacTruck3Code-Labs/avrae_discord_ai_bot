@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M3.4 [Ready and opportunity attacks](docs/M3_READY.md) adds private decisions for voluntary movement and visible steps in synthetic sparring encounters.
 - M3.3 [player reactions](docs/M3_REACTIONS.md) pause supported casts and hits. Use `/avrae-dm action:Check my reaction` for private choices and recovery.
 - M3.2a [local battle maps](docs/M3_MAPS.md) accompany visible movement in opted-in encounters. Use `/avrae-dm action:Show the battle map` for a private copy.
 - M3.2 [movement and targeting](docs/M3_SPATIAL.md) derives distance, cover and area targets from a provisioned 2014 grid. Try `/avrae-dm action:I move 15 feet northeast.`
@@ -25,7 +26,7 @@
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
 | /avrae-dm and /avrae-setup | Headless registration and permission contract; deny without current persisted authority |
 | Campaign persistence | Scoped PC snapshots, checkpoint journal and outbox |
-| Player reactions | Headless Shield and Counterspell in provisioned 2014 and 2024 grids |
+| Player reactions | Headless Shield, Counterspell, Ready and opportunity attacks in provisioned 2014 and 2024 grids |
 | NPC autonomy and sourcebook review | Planned, not operational |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 

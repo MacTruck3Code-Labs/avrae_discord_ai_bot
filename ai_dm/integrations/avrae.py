@@ -292,6 +292,22 @@ class Detached:
             raise Unsupported()
         return await self._graph(attempt)
 
+    def sparring_attack(self, spell: bool) -> tuple[Roll, int]:
+        # The closed profile grants a proficient finesse weapon or an Intelligence spell attack.
+        face = d20.roll("1d20").total
+        stats = self._char.stats
+        bonus = stats.prof_bonus + stats.get_mod("int" if spell else "dex")
+        return Roll(roll_id="attack", total=face + bonus), face
+
+    def sparring_damage(self, critical: bool, attacker: "Detached", spell: bool) -> tuple[Roll, tuple[int, ...]]:
+        result = d20.roll("2d8" if critical else "1d8")
+        bonus = 0 if spell else attacker._char.stats.get_mod("dex")
+        amount = max(0, result.total + bonus)
+        self._char.modify_hp(-amount)
+        return Roll(roll_id="arc" if spell else "melee", total=amount), tuple(
+            d.number for d in d20.utils.leftmost(result.expr).values
+        )
+
     def lance_damage(self, critical: bool) -> tuple[Roll, tuple[int, ...]]:
         result = d20.roll("2d8" if critical else "1d8")
         self._char.modify_hp(-result.total)

@@ -1,4 +1,4 @@
-"""Closed 2014 ground grid. Only scoped encounter state supplies terrain and creatures."""
+"""Closed ground grid for edition-pinned encounters. Only scoped encounter state supplies terrain and creatures."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -190,6 +190,9 @@ class Board:
                     pending.append(b)
         return area
 
+    def step_cost(self, cell: Cell) -> int:
+        return 10 if self.terrain.get(cell) == "rough" else 5
+
     def route(self, actor: str, move: Move, budget: int) -> Route | Block:
         cells = [self.grid.locate(actor)]
         cost = 0
@@ -198,7 +201,7 @@ class Board:
             a = cells[-1]
             if not self._open(a, b, IMPASSABLE) or self.occupied.get(b) not in (None, actor):
                 return Block.PREREQUISITE
-            step = 10 if self.terrain.get(b) == "rough" else 5
+            step = self.step_cost(b)
             if cost + step > budget:
                 return Block.TIMING
             for enemy, origin in self.enemies:

@@ -21,11 +21,13 @@ from ai_dm.intent import (
     Explore,
     Inventory,
     Move,
+    Stance,
     interpret,
     local_combat,
     local_exploration,
     local_inventory,
     local_move,
+    local_stance,
     local_turn,
 )
 from ai_dm.narration import Fact, Narration
@@ -80,7 +82,7 @@ class CommandService:
 
     def combat_request(self, action: str):
         if self.gameplay is not None and self.planner is None:
-            return local_combat(action) or local_turn(action) or local_move(action)
+            return local_combat(action) or local_turn(action) or local_move(action) or local_stance(action)
         return None
 
     async def dm(self, actor, expected, action, interaction_id=None):
@@ -112,7 +114,7 @@ class CommandService:
         if combat is not None:
             if isinstance(combat, Clarify):
                 return "Where do you want to aim?"
-            if not isinstance(combat, (CombatAction, EndTurn, Drill, Move)):
+            if not isinstance(combat, (CombatAction, EndTurn, Drill, Move, Stance)):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
             if isinstance(decision, (Replies, Ticket)):
@@ -300,9 +302,14 @@ async def decision_reply(interaction, service, actor, number, ticket):
     try:
         delivery = await decisions.dispatch(actor, ticket, public=True, claim=True)
         if delivery:
+            options = {}
+            view = await decisions.dispatch(actor, ticket, public=True, board=True) if ticket.movement else None
+            if view:
+                options = await map_delivery.attachment(view)
             message = await decisions.dispatch(actor, ticket, public=True)
             if message and map_delivery.routed(interaction, actor, number):
-                await interaction.channel.send(message, allowed_mentions=disnake.AllowedMentions.none())
+                content = message + (" " + view.description() if view else "")
+                await interaction.channel.send(content, allowed_mentions=disnake.AllowedMentions.none(), **options)
                 sent = True
     except Exception:
         pass
@@ -455,7 +462,7 @@ class ManagedCommands(commands.Cog):
             actor = Actor.from_interaction(interaction)
             number = getattr(interaction, "id", None)
             request = self.service.combat_request(action)
-            if isinstance(request, (CombatAction, EndTurn, Drill, Move)):
+            if isinstance(request, (CombatAction, EndTurn, Drill, Move, Stance)):
                 # A later signal/end cannot overtake an earlier callback's initial authority read.
                 key = actor.guild_id, actor.channel_id
                 async with self._admissions.setdefault(key, asyncio.Lock()):

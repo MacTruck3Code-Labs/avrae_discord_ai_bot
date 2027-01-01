@@ -4,7 +4,10 @@ import time
 
 from pymongo import ReturnDocument
 
-from ai_dm import combat, reactions
+from ai_dm import combat, reactions, tactics
+from ai_dm.sparring import Sparring
+from ai_dm.intent import Move, Stance
+from ai_dm.party_map import PartyMap
 from ai_dm.database.models import Delivery, Phase, PlayerState
 from ai_dm.database.schema import Conflict, transaction
 from ai_dm.permissions import Actor, Denied, Grant, authorize
@@ -29,12 +32,15 @@ async def begin(store, campaign, state, scene, request, number: int, session) ->
     if scene.turns.active.character_id != state.character.character_id:
         return Block.TIMING
     roster = await store._roster(state, scene.turns, session)
-    partners = {s.instance_id for s in scene.facts.subjects if s.target == "partner"}
-    partner = next((s.character for s in roster if s.character.character_id in partners), None)
-    root = combat.prepare(state, scene, request, number, partner=partner)
+    if isinstance(request, (Move, Stance)):
+        root = tactics.prepare(state, scene, request, number)
+    else:
+        partners = {s.instance_id for s in scene.facts.subjects if s.target == "partner"}
+        partner = next((s.character for s in roster if s.character.character_id in partners), None)
+        root = combat.prepare(state, scene, request, number, partner=partner)
     if isinstance(root, Block):
         return root
-    engine = Coordinator(scene, roster, root)
+    engine = (Sparring if isinstance(root, tactics.Maneuver) else Coordinator)(scene, roster, root)
     entry = await _advance(store, campaign, engine, number, None, session)
     return reactions.project(entry, root.character_id, root.actor_id, False)
 
@@ -91,7 +97,7 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
             {f"facts.manifest.{k}": v for k, v in scope.query().items()},
             before,
             engine.scene.turns,
-            {"targets": [t.dict() for t in engine.scene.targets]},
+            {"targets": [t.dict() for t in engine.scene.targets], "grid": engine.scene.grid.dict()},
             session,
         )
     written = await db.dm_action_journal.replace_one({"_id": reserved.inserted_id}, entry.dict(), session=session)
@@ -160,7 +166,7 @@ class Decisions:
             scope=scope, rules=campaign.rules, revision=campaign.revision, character=source, pending=None
         )
         roster = await self.store._roster(state, scene.turns, session)
-        engine = Coordinator(scene, roster, root)
+        engine = (Sparring if isinstance(root, tactics.Maneuver) else Coordinator)(scene, roster, root)
         engine.restore(entry)
         if not operator and grant.character_id not in engine.players:
             raise Denied()
@@ -205,8 +211,8 @@ class Decisions:
             return reactions.project(result, grant.character_id, actor.user_id, operator)
 
     async def dispatch(
-        self, actor: Actor, ticket: Ticket, *, public: bool = False, claim: bool = False
-    ) -> Grant | Delivery | str | None:
+        self, actor: Actor, ticket: Ticket, *, public: bool = False, claim: bool = False, board: bool = False
+    ) -> Grant | Delivery | str | PartyMap | None:
         """Reproject at the live revision both on claim and immediately before Discord I/O."""
         grant = await authorize(self.store.authority, actor, "setup" if ticket.operator else "dm")
         if grant.revision != ticket.revision:
@@ -249,7 +255,7 @@ class Decisions:
                 public_result=True,
             ):
                 raise Denied()
-            return text
+            return tactics.map_change(entry, engine.scene) if board else text
 
     async def finish(self, delivery: Delivery, sent: bool) -> None:
         if not delivery.public_result or not delivery.phase.phase_id.startswith("notice:"):

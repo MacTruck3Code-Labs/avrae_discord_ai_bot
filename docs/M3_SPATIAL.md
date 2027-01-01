@@ -1,5 +1,7 @@
 # M3.2 · Ground movement and targeting (#13)
 
+[M3.4](M3_READY.md) extends this baseline with opt-in sparring, Ready and opportunity attacks in both editions.
+
 In a provisioned headless encounter, use `/avrae-dm action:I move 15 feet northeast.`
 or `/avrae-dm action:Walk 5 feet north, then 10 feet west.` Choose one
 to twelve legs in five-foot increments, using feet or ft and the eight compass
