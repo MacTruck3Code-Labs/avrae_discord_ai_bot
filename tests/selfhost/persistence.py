@@ -3362,7 +3362,7 @@ async def reaction_checks(bot, store, stage):
         check.assertIsNone((await db.dm_campaigns.find_one(scope.query()))["pending"])
     model.complete.assert_not_awaited()
     print(
-        "PASS T14/T16/T17/T36: registered human decisions, scoped restart, edition windows, nested costs, skip and timeout",
+        "PASS T14/T16/T17/T36: registered decisions, scoped restart, edition windows, nested costs, skip and timeout",
         stage,
     )
 
