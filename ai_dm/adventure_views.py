@@ -9,6 +9,7 @@ from ai_dm.map_delivery import routed
 from ai_dm.permissions import Denied
 from ai_dm.private import private_reply
 
+PAGE_SIZE = 6
 BUTTONS = {"review": "Approve template", "activate": "Activate template", "clear": "Clear selection"}
 HELP = (
     "Attach synthetic adventure-v1 JSON with `stage EDITION adventure SOURCE_REF local-processing RIGHTS_REF`. "
@@ -65,11 +66,13 @@ def render(review: Review) -> str:
             f"{len(graph.secrets)} secrets · {len(graph.rewards)} rewards",
         ])
         entries = report.problems or report.links
-        offset = (request.page - 1) * 6
+        offset = (request.page - 1) * PAGE_SIZE
+        end = offset + PAGE_SIZE
+        pages = (len(entries) + PAGE_SIZE - 1) // PAGE_SIZE
         if offset >= len(entries):
             raise Denied()
-        lines.append(f"Dependencies · page {request.page}/{(len(entries)+5)//6} · `review adventure JOB page N`")
-        lines.extend(entries[offset : offset + 6])
+        lines.append(f"Dependencies · page {request.page}/{pages} · `review adventure JOB page N`")
+        lines.extend(entries[offset:end])
         if report.problems:
             lines.append(f"Blocked · {len(entries)} problems. Correct the original and stage a new job.")
         elif plan.approval:
