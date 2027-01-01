@@ -201,8 +201,45 @@ def native(mongod, redis_server):
                 )
                 assert result.returncode == 0 and result.stdout == b"Staged privately. No gameplay change.\n"
                 assert not result.stderr
-                assert scoped.avrae.dm_sourcebooks.count_documents({"owner_id": 5, "scope.channel_id": 61001}) == 5
+                assert scoped.avrae.dm_sourcebooks.count_documents({"owner_id": 5, "scope.channel_id": 61001}) == 6
                 print("PASS: large stdin CLI entry point and private acknowledgement", stage, flush=True)
+                from tests.selfhost.persistence import synthetic_pdf
+
+                # First delivery through the CLI has its own bytes. Replay after restarting all services.
+                pdf = synthetic_pdf(pages=3)
+                target = {"scope.channel_id": 61002, "owner_id": 5, "origin": "cli"}
+                active = scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002})
+                previous = scoped.avrae.dm_sourcebooks.find_one(target)
+                assert bool(previous) == bool(index)
+                header.update(
+                    scope=dict(header["scope"], channel_id=61002, campaign_id="south"), edition="2024", format="pdf"
+                )
+                for data, accepted in ((synthetic_pdf(blank=True), False), (pdf, True)):
+                    header["sha256"] = hashlib.sha256(data).hexdigest()
+                    response = subprocess.run(
+                        [sys.executable, "-c", cli],
+                        input=json.dumps(header).encode() + b"\n" + data,
+                        env=env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if accepted:
+                        assert response.returncode == 0 and not response.stderr
+                        assert response.stdout == b"Staged privately. No gameplay change.\n"
+                    else:
+                        assert response.returncode and not response.stdout
+                        assert response.stderr.startswith(b"No staging acknowledgement.")
+                        assert scoped.avrae.dm_sourcebooks.find_one(target) == previous
+                assert active and scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002}) == active
+                record = scoped.avrae.dm_sourcebooks.find_one(target)
+                assert scoped.avrae.dm_sourcebooks.count_documents(target) == 1
+                assert not index or previous == record
+                assert record["pages"] == [1, 2, 3] and (volume / record["object_key"]).read_bytes() == pdf
+                print(
+                    "PASS: PDF CLI, rejected blank input, preserved compressed original and page references",
+                    stage,
+                    flush=True,
+                )
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")

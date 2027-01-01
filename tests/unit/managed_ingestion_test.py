@@ -111,7 +111,7 @@ class Upload(unittest.IsolatedAsyncioTestCase):
         )
         for text in (
             "stage",
-            "stage 2014 pdf sample local-processing fixture",
+            "stage 2014 zip sample local-processing fixture",
             "stage 2014 txt sample no fixture",
             "stage 2014 txt ../path local-processing x",
         ):
