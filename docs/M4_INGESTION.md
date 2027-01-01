@@ -75,6 +75,7 @@ These formats are inert and deliberately narrow.
 
 | Format | CLI limit | Accepted content |
 | --- | --- | --- |
+| pdf | 32 MiB | [Text PDF profile](#text-pdf-profile), .pdf with application/pdf, 1–256 pages |
 | txt, md | 32 MiB | Plain prose or Markdown prose, up to 2,048 nonempty pages delimited by form feeds. References start at 1. Discord uses .txt with text/plain or .md with text/markdown or text/plain |
 | manual | 16 KiB | One manually authored prose entry on stdin, one page |
 | json | 1 MiB | .json with application/json, e.g. `{"pages":[{"page":9,"text":"High tide."}]}`. Up to 2,048 strictly increasing page numbers from 1 to 999999 |
@@ -85,9 +86,40 @@ unique keys and closed fields. Prose excludes controls, active markup, code
 fences, alias syntax and common script forms. This rejects some legitimate
 prose and cannot recognize every program disguised as text. The bytes must
 always be treated as untrusted data. Nothing executes, renders or resolves
-references. No archives, OCR, PDFs, generic homebrew, typed spell or item
-normalization, review, approval, release or activation. Text PDF support awaits
-[a parser decision](decisions/0005-pdf-intake.md).
+references. No archives, OCR, generic homebrew, typed spell or item
+normalization, review, approval, release or activation.
+
+## Text PDF profile
+
+Attach `tides.pdf` with `stage 2014 pdf tides local-processing host-record`
+or set the private CLI header format to `pdf` and pipe the original PDF
+after the header. Calculate the digest over the entire PDF. The Discord
+limit remains 1 MiB. As with other formats, use only authorized material.
+
+[ADR 0005](decisions/0005-pdf-intake.md) pins pypdf 7.4.2. PDF intake requires
+Linux x86-64, /proc and permission to install a further seccomp filter.
+A fresh interpreter with no application credentials or network access runs
+the parser. If it cannot establish the restrictions, intake fails. Do not
+disable the sandbox to make a file work.
+
+Use simple text-only documents with standard Type 1 fonts, a classic
+cross-reference table, plain or Flate-compressed streams and extractable
+text on every page. The worker permits text, placement, graphics state and
+color operators. Even valid documents with other operators, resource
+layouts, annotations, forms, links, embedded fonts, files, actions, images,
+object streams, additional filters or incremental updates can be rejected.
+Encrypted files, including those opening with an empty password, and
+image-only or blank pages are unsupported. This is a conservative ingestion
+profile. It cannot establish general validity or safe rendering.
+
+The worker limits cross-reference entries to 4,096, object visits to 65,536,
+operations per page to 20,000 and graphics state depth to 64. It caps
+each expanded stream at 2 MiB and document expansion and referenced content
+at 8 MiB each. Extracted UTF-8 text must fit 64 KiB per page and 1 MiB
+overall. The worker has 256 MiB address space, four CPU seconds and an
+eight-second parent deadline. Only the page count returns. The job records
+one-based physical page references. It omits printed labels and extracted
+text. Keep originals private even after successful inspection.
 
 ## Durability and recovery
 
@@ -122,11 +154,13 @@ and all references. No automatic deletion, repair or tested restore yet.
 
 | Acceptance | Checks |
 | --- | --- |
+| T20, S02 PDF | [Worker tests](../tests/unit/managed_pdf_test.py) cover raw and compressed text, image-only and encrypted files, actions, embedded payloads, malformed input, bounds, denial of file and socket access, memory exhaustion, CPU termination and wall timeout |
+| T20, T22, S04, O01 PDF | [Registered setup](../tests/selfhost/persistence.py) uses mocked HTTP and two channels. [CLI restart](../tests/selfhost/native_smoke.py) submits a distinct three-page original through the module entry point and checks exact bytes, unchanged campaign, duplicate identity and rejection before and after restart |
 | T20, S02 intake | [Format and volume cases](../tests/unit/managed_ingestion_test.py) include Pack.from_dict parity, bounds, malformed pages, script, archive and PDF rejection, and a mocked bounded HTTP stream |
 | T20, T22, S01, S04 staging | [Registered setup_checks](../tests/selfhost/persistence.py) exercise controls, duplicate races, channel and owner isolation, revocation, rights, failed writes, conflict and unchanged active campaign |
 | T22, O01 restart | [Native smoke](../tests/selfhost/native_smoke.py) exercises the module entry point with synthetic stdin and local bootstrap paths, restarts the bot, authenticated replica set and empty Redis, and repeats scoped checks |
 
 Run the [M4 setup commands](M4_SETUP.md#evidence) and
-`python -m unittest tests.unit.managed_ingestion_test`. The PR records local
-results. PDF, T25 typed definitions, duplicate approval and T32 backup restore
+`python -m unittest tests.unit.managed_ingestion_test tests.unit.managed_pdf_test`. The PR records local
+results. T25 typed definitions, duplicate approval and T32 backup restore
 remain unverified. No live guild, private book or real login is required.

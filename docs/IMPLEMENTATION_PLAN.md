@@ -44,7 +44,7 @@ the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases
 
 ## M4 — Campaign setup and sourcebook ingestion
 
-[M4.2 evidence](M4_INGESTION.md#evidence) covers T20 and T22 staging and the intake and restart portions of S01, S02, S04 and O01. Text PDFs await [a parser decision](decisions/0005-pdf-intake.md).
+[M4.2 evidence](M4_INGESTION.md#evidence) covers T20 and T22 staging and the intake and restart portions of S01, S02, S04 and O01. [ADR 0005](decisions/0005-pdf-intake.md) covers the approved local text PDF reader and its limits.
 
 [M4.1 evidence](M4_SETUP.md#evidence) covers private campaign creation, configuration, confirmation and denial for T03, T23 and setup portions of S01, S05 and A01.
 
