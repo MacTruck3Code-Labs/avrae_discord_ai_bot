@@ -3787,6 +3787,375 @@ async def sparring_checks(bot, store, stage):
     print("PASS T15/T17/T36: sparring checkpoints, private decisions, map endpoints and committed costs", stage)
 
 
+def imported_package(scope, edition):
+    """T21. Real intake and extraction of one synthetic job, no lookup or trust in descriptive text."""
+    from datetime import datetime
+    from ai_dm.automation import Package
+    from ai_dm.database.extraction import _prepare
+    from ai_dm.database.library import Job
+    from ai_dm.ingestion import Declaration, inspect_source
+    from ai_dm.source_volume import object_key
+
+    raw = b"""# Spell: Reed Flare
+Id: flare
+Level: 3
+Range-ft: 150
+Text: The reeds glow.
+# Item: Reed Rod
+Id: rod
+Charges: 2
+Text: A river stone.
+# Creature: Reed Goblin
+Id: watcher
+HP: 47
+AC: 15
+Text: Watches the crossing.
+# Spell: River Veil
+Level: 3
+Range-ft: 150
+Automation: unknown
+Text: No automation.
+"""
+    declaration = Declaration(
+        edition=edition, format="md", source_ref="river", rights="local-processing", rights_ref="synthetic"
+    )
+    info = inspect_source(raw, "md")
+    job = Job(
+        scope=scope,
+        owner_id=HOST.user_id,
+        revision=0,
+        declaration=declaration,
+        origin="cli",
+        interaction_id=None,
+        sha256=info.sha256,
+        object_key=object_key(scope, HOST.user_id, info.sha256),
+        size=info.size,
+        pages=info.pages,
+        created=datetime(2026, 12, 30),
+        retention="host-managed",
+        visibility="owner",
+        state="staged",
+    )
+    report, _ = _prepare("a" * 32, job, raw)
+    spell, gear, creature, unknown = report["records"]
+    check.assertEqual(unknown["status"], "unsupported")
+    # Separate authored decisions. Neither extraction nor a name selects a graph.
+    burst = dict(
+        kind="burst", target="aim", window="pre_cast", effect="fireball-v1" if edition == "2014" else "fireball-2024-v1"
+    )
+    conduit = dict(
+        kind="conduit",
+        target="friend",
+        window="hit",
+        effect="lightning-d8-v1",
+        counter="Spark",
+        slot="hand",
+        attunement=True,
+        restore=2,
+        recharge=dict(event_id="spring", kind="marker", character_id="same", round_num=2, boundary="start", priority=1),
+    )
+    sentry = dict(
+        kind="sentry",
+        effect="patrol-finesse-v1",
+        dex_save=3,
+        resist=(),
+        reach=5,
+        order=dict(npc="aim", after="same", opponent="same", aware=True, speed=10, goal="press", tactic="aggressive"),
+        affinity=dict(
+            event_id="mist",
+            character_id="same",
+            round_num=2,
+            boundary="start",
+            priority=2,
+            kind="resist",
+            element="piercing",
+        ),
+        hazard=dict(
+            event_id="snare", character_id="friend", round_num=1, boundary="start", priority=1, kind="hazard", amount=3
+        ),
+    )
+    return Package(
+        scope=scope,
+        rules=dict(edition=edition, release_id=RULES.release_id),
+        encounter_id="meadow",
+        source_ref=declaration.source_ref,
+        host=job.owner_id,
+        job_id=report["job_id"],
+        sha256=report["sha256"],
+        binding=report["binding"],
+        parser=report["version"],
+        recipes=[dict(candidate=r, effect=e) for r, e in ((spell, burst), (gear, conduit), (creature, sentry))],
+    )
+
+
+# Only these exact scoped packages stand in for separate approval and activation in the headless fixture.
+IMPORT_PINS = {
+    701: "237ddf49ebdb6bfd7278132144aa7b28320674cd87bb06e428ff6e3364512f47",
+    702: "f9f2a823f55e61200295bcfe2931bc70aed53205a705f4a4d05862d5a15d8463",
+    703: "279f0c2446e2694eb15578ae6e0e269add427b6e290b6344e05f54db78850faa",
+    704: "7a526896afde059787e046e29c0b51ba67921b7a14c77a6b8359e1e7b6e10de7",
+}
+
+
+def imported_fixture(channel):
+    from ai_dm.automation import Approved
+    from ai_dm.combat import Encounter
+
+    scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"reed-{channel}")
+    edition = "2014" if channel % 2 else "2024"
+    package = imported_package(scope, edition)
+    pin = IMPORT_PINS[channel]
+    active = Approved(package=package, approved_digest=pin, active_digest=pin, origin="synthetic-fixture-v1")
+    spell, gear, creature = package.recipes
+    raw = patrol(scope, edition).dict()
+    raw["automation"] = active
+    raw["facts"]["prepared"] = (spell.key,)
+    raw["known_attacks"] = (gear.key,)
+    raw["others"][0]["facts"]["prepared"] = ("counterspell", "shield")
+    raw["others"][0]["facts"]["subjects"][1]["instance_id"] = "friend"
+    raw["grid"]["pieces"][1]["cell"] = (1, 9)
+    raw["grid"]["pieces"][2]["cell"] = (8 if channel <= 702 else 4, 6)
+    raw["targets"] = (creature.creature(),)
+    raw["turns"]["reactions"].update(profile="effects-v1", orders=(creature.effect.order,))
+    raw["turns"]["events"] = (*gear.events, *creature.events)
+    scene = Encounter.parse_obj(raw)
+    loot = Item(
+        scope=scope,
+        character_id="same",
+        owner_id=PLAYER.user_id,
+        rules=package.rules,
+        instance_id="rod",
+        definition_id=gear.candidate.candidate_id,
+        version=pin,
+        kind="gear",
+        quantity=1,
+        slot=gear.effect.slot,
+        attunable=True,
+        max_charges=gear.candidate.facts.charges,
+        charges=2,
+    )
+    return scene, loot
+
+
+async def imported_checks(bot, store, stage, invoke):
+    """T21/T25/T14/T16/S07. Same server, owners, instance, interaction and release IDs."""
+    from unittest.mock import patch
+
+    from ai_dm.commands import UNSUPPORTED_EFFECT
+    from ai_dm.stage_refresh import stage as stage_candidate
+
+    db = bot.mdb
+    dice = "d20.expression.random.randrange"
+    end = "I end my turn."
+    for channel in IMPORT_PINS:
+        scene, gear = imported_fixture(channel)
+        scope, rules = gear.scope, gear.rules
+        actor, peer = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4))
+        refresh = Actor(scope.guild_id, channel, 7) if channel == 703 else None
+        spell = channel <= 702
+        action = "I cast Reed Flare at the goblin." if spell else "I use my Reed Rod on my sparring partner."
+        key = {"facts.manifest.scope": scope.dict()}
+
+        async def latest():
+            return await db.dm_action_journal.find_one(
+                {**scope.query(), "version": "reactions-v1"}, sort=[("revision", -1)]
+            )
+
+        async def charges():
+            return (await db.dm_inventory.find_one(scope.query()))["charges"]
+
+        async def snapshot():
+            return [
+                await db[name].find_one(query)
+                for name, query in (
+                    ("dm_campaigns", scope.query()),
+                    ("dm_combat_state", key),
+                    ("dm_inventory", scope.query()),
+                    ("dm_character_state", gear.query()),
+                )
+            ] + [await latest()]
+
+        async def invalid(who, number, text, expected):
+            before = await snapshot()
+            with patch(dice, side_effect=AssertionError) as draws:
+                reply, view, post = await invoke(who, number, text)
+                check.assertEqual(reply, expected)
+                check.assertIsNone(view)
+                post.assert_not_awaited()
+                draws.assert_not_called()
+            check.assertEqual(await snapshot(), before)
+
+        if stage == "before":
+            pc = local_pc(1).dict()
+            pc["staged"].update(slots={"1": 1, "3": 2}, max_slots={"1": 1, "3": 2})
+            party = tuple(
+                Character.parse_obj({**pc, "owner_id": s.owner_id, "character_id": s.character_id})
+                for s in scene.turns.order
+            )
+            if refresh:
+                party += (beyond_pc().copy(update={"owner_id": refresh.user_id, "character_id": "reserve"}),)
+            campaign = Campaign(scope=scope, rules=rules, operators=[dict(user_id=HOST.user_id, role="host")])
+            await store.provision(campaign, party, encounter=scene, loot=(gear,))
+            for i, who in enumerate((actor, peer)):
+                check.assertEqual((await invoke(who, 1600 + i, "associate my character"))[0], ASSOCIATED)
+            if refresh:
+                check.assertEqual((await invoke(refresh, 1590, "associate my character"))[0], ASSOCIATED)
+                export = await beyond_export()
+                export["owner"] = str(refresh.user_id)
+                stream = beyond_input(scope, export, owner_id=refresh.user_id, character_id="reserve")
+                await stage_candidate(store, HOST.user_id, stream)
+                check.assertIsNotNone((await invoke(refresh, 1591, "Refresh my character"))[1])
+            await invalid(actor, 1602, "I cast River Veil at the goblin.", UNSUPPORTED_EFFECT)
+            await invalid(actor, 1603, "I use my Reed Rod on my sparring partner. -i", UNSUPPORTED_EFFECT)
+            await invalid(peer, 1604, action, BLOCKED)
+            if not spell:
+                for i, kind in enumerate(("claim", "equip", "attune")):
+                    await invalid(actor, 1610 + i, action, BLOCKED)
+                    state = await store.read(actor, scope)
+                    await store.change_inventory(
+                        actor,
+                        Request(
+                            scope=scope,
+                            rules=rules,
+                            revision=state.revision,
+                            character_id=gear.character_id,
+                            owner_id=gear.owner_id,
+                            interaction_id=1620 + i,
+                            change=dict(kind=kind, instance_id=gear.instance_id),
+                        ),
+                    )
+                for i, (field, value) in enumerate((
+                    ("charges", 0),
+                    ("version", "stale"),
+                    ("slot", "back"),
+                    ("definition_id", "other"),
+                    ("max_charges", 3),
+                    ("owner_id", 4),
+                )):
+                    await db.dm_inventory.update_one(scope.query(), {"$set": {field: value}})
+                    await invalid(actor, 1630 + i, action, BLOCKED)
+                    await db.dm_inventory.update_one(scope.query(), {"$set": {field: getattr(gear, field)}})
+                await db.dm_character_state.update_one(gear.query(), {"$set": {"sheet.counters.0.value": 0}})
+                await invalid(actor, 1636, action, BLOCKED)
+                await db.dm_character_state.update_one(gear.query(), {"$set": {"sheet.counters.0.value": 1}})
+                # Inject a failure after the draw and inventory write. No part of the spend can escape.
+                before = await snapshot()
+                with patch(dice, return_value=9) as draws, patch(
+                    "motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError
+                ):
+                    check.assertEqual((await invoke(actor, 1640, action))[0], DENIAL)
+                    draws.assert_called_once()
+                check.assertEqual(await snapshot(), before)
+            with patch(dice, side_effect=[] if spell else [9]) as draws:
+                text, view, post = await invoke(actor, 1650, action)
+                check.assertIn("Waiting for a decision", text)
+                check.assertIsNone(view)
+                check.assertEqual(
+                    post.await_args.args[0],
+                    "Play is paused for a decision. Check privately with `/avrae-dm action:Check my reaction`.",
+                )
+                check.assertEqual(draws.call_count, 0 if spell else 1)
+            await invalid(actor, 1650, action, DENIAL)
+            await invalid(actor, 1651, end, DENIAL)
+            check.assertEqual((await invoke(actor, 1652))[1], None)
+        if refresh:
+            await invalid(refresh, 1592, "Refresh my character", DENIAL)
+        pending = await latest()
+        check.assertTrue(pending["waiting"])
+        check.assertEqual(pending["automation"]["active_digest"], IMPORT_PINS[channel])
+        check.assertEqual(pending["root"]["definition"]["version"], IMPORT_PINS[channel])
+        check.assertEqual(pending["eligible"], ["friend"])
+        check.assertEqual(await charges(), 2 if spell else 1)
+        owner = (await store.read(actor, scope)).character
+        check.assertEqual(owner.sheet.counters[0].value, int(spell))
+        check.assertEqual(owner.sheet.slots["3"], 1 if channel == 701 else 2)
+        choice = "Counterspell" if spell else "Shield"
+        control = (await invoke(peer, 1653))[1]
+        check.assertEqual([child.label for child in control.children], [choice, "Decline"])
+        check.assertEqual((await invoke(actor, 1654, view=control))[0], DENIAL)
+        foreign = Actor(scope.guild_id, 701 if channel != 701 else 702, peer.user_id)
+        check.assertEqual((await invoke(foreign, 1655, view=control))[0], DENIAL)
+        if stage == "before":
+            continue
+        if not spell:
+            await db.dm_inventory.update_one(scope.query(), {"$set": {"charges": 2}})
+            check.assertEqual((await invoke(peer, 1656))[0], DENIAL)
+            await db.dm_inventory.update_one(scope.query(), {"$set": {"charges": 1}})
+        await db.dm_combat_state.update_one(key, {"$set": {"automation.active_digest": "0" * 64}})
+        check.assertEqual((await invoke(peer, 1657))[0], DENIAL)
+        await db.dm_combat_state.update_one(key, {"$set": {"automation.active_digest": IMPORT_PINS[channel]}})
+        check.assertEqual(await latest(), pending)
+        fresh = (await invoke(peer, 1658))[1]
+        stale = (await invoke(peer, 1659))[1]
+        values = {701: [2] * 8 + [4], 702: [0], 703: [], 704: [5]}[channel]
+        dispatch = store.decisions.dispatch
+
+        async def revoke(*args, **kwargs):
+            result = await dispatch(*args, **kwargs)
+            if result and kwargs.get("claim") and channel == 704:
+                await db.dm_combat_state.update_one(key, {"$set": {"public_result": False}})
+            return result
+
+        with patch(dice, side_effect=values) as draws, patch.object(store.decisions, "dispatch", side_effect=revoke):
+            reply, _, post = await invoke(peer, 1660, view=fresh, index=int(channel in (701, 704)))
+            check.assertNotEqual(reply, DENIAL)
+            check.assertEqual(draws.call_count, len(values))
+            check.assertEqual((await invoke(peer, 1661, view=stale))[0], DENIAL)
+        if channel == 704:
+            post.assert_not_awaited()
+            await db.dm_combat_state.update_one(key, {"$set": {"public_result": True}})
+            check.assertEqual(
+                (await db.dm_outbox.find_one({**scope.query(), "status": "uncertain"}))["public_result"], True
+            )
+        else:
+            check.assertIn({701: "burst of flame", 702: "dissipates", 703: "misses"}[channel], post.await_args.args[0])
+        result = await latest()
+        check.assertEqual(result["outcome"], {701: "blast", 702: "countered", 703: "miss", 704: "hit"}[channel])
+        check.assertEqual(result["rolls"][: len(pending["rolls"])], pending["rolls"])
+        check.assertEqual(result["costs"][: len(pending["costs"])], pending["costs"])
+        text, _, post = await invoke(actor, 1662)
+        post.assert_not_awaited()
+        check.assertNotEqual(text, DENIAL)
+        await invalid(actor, 1650, action, DENIAL)
+        await invalid(actor, 1663, action, BLOCKED)
+        if spell:
+            current = await db.dm_combat_state.find_one(key)
+            check.assertEqual(current["targets"][0]["hp"], 23 if channel == 701 else 47)
+            check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1 if channel == 701 else 2)
+            check.assertEqual((await store.read(peer, scope)).character.sheet.slots["3"], 2 if channel == 701 else 1)
+            continue
+        check.assertIn("Charges remaining 1/2", text)
+        check.assertEqual((await store.read(peer, scope)).character.hp, 16 if channel == 703 else 10)
+        with patch(dice, side_effect=[12, 3, 2]) as draws:
+            _, _, post = await invoke(actor, 1664, end)
+            check.assertEqual(draws.call_count, 3)
+            map_bytes(post)
+        turn = await latest()
+        check.assertEqual([t["roll"]["roll_id"] for t in turn["rolls"]], ["attack", "melee", "perception"])
+        check.assertEqual(turn["rolls"][-1]["dc"], 12)
+        check.assertEqual((await store.read(actor, scope)).character.hp, 13)
+        check.assertEqual(turn["impacts"][0]["damage"], 3)
+        check.assertIn("Perception roll", (await invoke(peer, 1665))[0])
+        check.assertEqual(await charges(), 1)
+        check.assertIn("ended", (await invoke(peer, 1666, end))[0])
+        check.assertEqual(await charges(), 2)
+        event = (await latest())["balances"][0]
+        check.assertEqual(
+            (event["event"]["event_id"], event["before"]["charges"], event["after"]["charges"]), ("spring", 1, 2)
+        )
+        check.assertIn("Recharged", (await invoke(actor, 1667))[0])
+        await invalid(peer, 1666, end, DENIAL)
+        # The sentry has closed to melee range. No normal ranged roll against the partner is legal.
+        await invalid(actor, 1668, action, UNSUPPORTED_EFFECT)
+        check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 0)
+        if refresh:
+            original = await snapshot()
+            preview = (await invoke(refresh, 1670, "Refresh my character"))[1]
+            check.assertIn("Applied character v2", (await invoke(refresh, 1671, view=preview))[0])
+            check.assertEqual((await snapshot())[1:], original[1:])
+    print("PASS T21/T25/T14/T16/S07: approved imported spell, gear, patrol, private reactions and recharge", stage)
+
+
 async def patrol_checks(bot, store, stage):
     """T18 / G08 / scoped T30. Real registrations, transaction, replay and restart."""
     from unittest.mock import patch
@@ -3942,6 +4311,7 @@ async def patrol_checks(bot, store, stage):
             preview = (await invoke(actor, 1123, "Refresh my character"))[1]
             check.assertIn("Applied character v2", (await invoke(actor, 1124, view=preview))[0])
             check.assertEqual((await live())["turns"], state["turns"])
+    await imported_checks(bot, store, stage, invoke)
     await patrol_observer_checks(bot, store, stage, invoke)
     await patrol_collision_checks(bot, store, stage, invoke)
     await effects_checks(bot, store, stage, invoke)
