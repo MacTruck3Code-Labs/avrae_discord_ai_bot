@@ -87,12 +87,12 @@ publish synthetic JOB 1=burst/8d6/pre_cast 2=conduit/1d8/hit 3=general/1d20/acti
 Creation and activation alone leave a new campaign without PCs, equipment
 or an encounter. **There is no general operator enrollment, encounter or
 item grant command.** To exercise the playable example use the disposable
-native probe below. Its [registered scenario](../tests/selfhost/persistence.py#L5949)
+native probe below. Its [registered scenario](../tests/selfhost/persistence.py#L5975)
 performs the steps above in channels 63001 and 63002, then a
 [trusted fixture](../tests/selfhost/persistence.py#L5896) reads the active
 publication back. It uses the same insert-only checks as campaign bootstrap
 to supply local PC ownership, preparation, training, a patrol, grid, schedule
-and gear offer. It stages a reserve Beyond owner in 63001. No release, approval
+and loot offers. It stages a reserve Beyond owner in 63001. No release, approval
 or campaign pin comes from that fixture.
 
 The owners use `/avrae-dm action:associate my character`. The harness separately
@@ -112,6 +112,35 @@ until its original compatible manifest is restored and the owner reviews
 again. A gear instance retains its original activation and package version.
 Only an enabled matching recipe can spend or recharge it. Generic inventory
 updates cannot change a historical pin.
+
+### Checking a mixed pack
+
+Ask `/avrae-dm action:How many arrows do I have?` or
+`/avrae-dm action:Count my torches` before and after a switch. The private
+answer includes owned stacks inside nested containers. Unclaimed offers,
+other owners and other channels are excluded. No roll or journal entry is
+needed. The [inventory reader](../ai_dm/database/inventory.py) checks each
+distinct earlier rules pin against the same campaign's activation history,
+including a recorded transition from the initial empty manifest. Missing
+history or an invalid container graph blocks the read. Keep the audit with
+the inventory and investigate those records together. Never rewrite a pin
+or reissue an item to recover a count.
+
+The [mixed-pack probe](../tests/selfhost/persistence.py#L6075) uses the
+existing internal inventory service to claim, pack, transfer and consume
+ordinary items alongside the equipped rod. After those operations the first
+owner has 12 arrows and 3 torches in channel 63001, and 17 arrows and 5
+torches in 63002. The second owner has 2 arrows and no torches in each.
+The harness checks those values through restart, exclusions and rollback.
+There is no general container browser or player inventory editor.
+
+The [charge checks](../ai_dm/database/automation.py) separately require the
+original published package and an enabled matching conduit both when acquired
+and now. Excluding only the spell keeps the rod usable. Excluding the rod or
+switching to a different package with the same rod name leaves it in the
+pack without permission to spend or recharge. In 63002 the first shot leaves
+one charge, the scheduled turn restores one and a second shot leaves one.
+Retries and rollback preserve that last balance and the consumed turn.
 
 ## Authority, limits and recovery
 
@@ -159,7 +188,8 @@ updates cannot change a historical pin.
 
 | Criteria | Reproducible checks |
 | --- | --- |
-| T22, S04 | [Registered setup](../tests/selfhost/persistence.py#L5949) covers duplicate staging, missing approval and publication, stale originals, superseded corrections, lost replies, duplicate controls and failure of the final audit insert. [Earlier review tests](M4_REVIEW.md#evidence) cover rights drift and extraction consistency. |
+| T08, G02, T24, T25, S07, S08 | [Mixed packs](#checking-a-mixed-pack) cover private counts, multiple owners, compatible payment and recharge, restart, duplicate actions and two rollbacks. [Unit regressions](../tests/unit/managed_releases_test.py) reject invalid scope, missing audit, orphaned contents and recharge under excluded or incompatible recipes. |
+| T22, S04 | [Registered setup](../tests/selfhost/persistence.py#L5975) covers duplicate staging, missing approval and publication, stale originals, superseded corrections, lost replies, duplicate controls and failure of the final audit insert. [Earlier review tests](M4_REVIEW.md#evidence) cover rights drift and extraction consistency. |
 | T23, S05 | [Release policy](../tests/unit/managed_releases_test.py) and the same probe check host ownership, forged and cross-channel controls, undelivered and copied reviews, exclusion closure, two enabled books, concurrent confirmations and pending locks. |
 | T24, S06, S08 | Both editions use identical names, player and instance IDs. The probe verifies independent versions, blocked superseded rollback, protected references, explicit retention, empty rollback, original bytes and unchanged journals, budgets and balances. |
 | T14, T16, T25, S07, T36, T37 | The same registered path covers private choices, blast and miss, exact costs, scheduled recharge, map delivery, refresh denial and recovery. [Existing reactions](M3_REACTIONS.md#evidence), [maps](M3_MAPS.md#t37-evidence) and [import scenarios](M4_AUTOMATION.md#evidence) include visibility changes and revocation. |

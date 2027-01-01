@@ -5914,7 +5914,8 @@ async def playable_fixture(store, service, host, *, spell):
         raw["others"][0]["facts"]["prepared"] = ("counterspell", "shield")
         raw["others"][0]["facts"]["subjects"][1]["instance_id"] = "friend"
         raw["grid"]["pieces"][1]["cell"] = (1, 9)
-        raw["grid"]["pieces"][2]["cell"] = (8 if spell else 4, 6)
+        # Keep the patrol outside melee reach through round two so the next ranged attack stays legal.
+        raw["grid"]["pieces"][2]["cell"] = (8, 6)
         raw["turns"]["reactions"]["profile"] = "effects-v1"
         raw["turns"].update(rules=rules, events=rod.events)
         scene = Encounter.parse_obj(raw)
@@ -5943,7 +5944,32 @@ async def playable_fixture(store, service, host, *, spell):
             max_charges=rod.candidate.facts.charges,
             charges=2,
         )
-        await store._insert_play_state(campaign, party, (item,), (), scene, session)
+
+        def ordinary(key, kind, quantity=1):
+            return Item(
+                scope=scope,
+                character_id=item.character_id,
+                owner_id=item.owner_id,
+                rules=rules,
+                instance_id=key,
+                definition_id=kind,
+                version="synthetic-v1",
+                kind=kind,
+                quantity=quantity,
+            )
+
+        loot = (
+            item,
+            ordinary("pack", "container"),
+            ordinary("quiver", "container"),
+            ordinary("stack", "arrows", 12 if spell else 17),
+            ordinary("loose", "arrows", 3),
+            ordinary("unclaimed", "arrows", 47),
+            ordinary("light", "torches", 4 if spell else 6),
+            ordinary("compass", "gear"),
+            ordinary("ration", "consumable"),
+        )
+        await store._insert_play_state(campaign, party, loot, (), scene, session)
 
 
 async def release_checks(bot, store, stage, menu, press, submit, extract, numbers):
@@ -6007,6 +6033,9 @@ Text: Silver rain.
                 "shield",
                 "counterspell",
                 "inventory",
+                "arrow",
+                "torch",
+                "quiver",
                 "ember wake",
                 "silt",
                 "friend",
@@ -6023,6 +6052,7 @@ Text: Silver rain.
         scope = Scope(guild_id=host.guild_id, channel_id=channel, campaign_id=f"marsh-{channel}")
         key = scope.query()
         scene_key = {"facts.manifest.scope": scope.dict()}
+        shot = "I use my Hollow Reed on my sparring partner."
 
         async def setup(instruction):
             return await menu(host, instruction=instruction)
@@ -6037,13 +6067,43 @@ Text: Silver rain.
             return await db.dm_action_journal.find(key).sort("committed_revision", 1).to_list(None)
 
         async def gear():
-            return await db.dm_inventory.find_one(key)
+            return await db.dm_inventory.find_one({**key, "instance_id": "rod"})
+
+        async def inventory():
+            return await db.dm_inventory.find(key).sort("instance_id", 1).to_list(None)
+
+        async def check_pack():
+            before = await state()
+            pack = {i["instance_id"]: i for i in before[2]}
+            check.assertEqual(pack["stack"]["container_id"], "quiver")
+            check.assertEqual(pack["quiver"]["container_id"], "pack")
+            check.assertEqual(pack["light"]["container_id"], "pack")
+            check.assertEqual(pack["ration"]["container_id"], "pack")
+            check.assertEqual(pack["compass"]["kind"], "gear")
+            check.assertTrue(pack["unclaimed"]["offered"])
+            claim = next(
+                row["original"] for row in before[3] if row.get("change") == {"kind": "claim", "instance_id": "rod"}
+            )
+            check.assertTrue(all(i["rules"] == claim["rules"] for i in pack.values()))
+            check.assertEqual(pack["rod"]["version"], claim["version"])
+            check.assertTrue(all(i["version"] == "synthetic-v1" for key, i in pack.items() if key != "rod"))
+            with patch(dice, side_effect=AssertionError) as draws:
+                for who, arrows, torches in ((actor, 12 if spell else 17, 3 if spell else 5), (peer, 2, 0)):
+                    for phrase, answer in (
+                        ("How many arrows do I have?", f"Arrows: {arrows}"),
+                        ("Count my torches", f"Torches: {torches}"),
+                    ):
+                        reply, view, post = await invoke(who, phrase)
+                        check.assertEqual((reply, view), (answer, None))
+                        post.assert_not_awaited()
+                draws.assert_not_called()
+            check.assertEqual(await state(), before)
 
         async def state():
             return (
                 await campaign(),
                 await scene(),
-                await gear(),
+                await inventory(),
                 await journal(),
                 await db.dm_character_state.find(key).sort("owner_id", 1).to_list(None),
             )
@@ -6055,6 +6115,15 @@ Text: Silver rain.
             msg, _ = await press(control, button, host, fail=fail)
             check.assertIn("Manifest saved", msg)
             return await campaign()
+
+        async def refused(who, action, reason, number=None):
+            before = await state()
+            with patch(dice, side_effect=AssertionError) as draws:
+                reply, view, post = await invoke(who, action, number=number)
+                check.assertEqual((reply, view), (reason, None))
+                post.assert_not_awaited()
+                draws.assert_not_called()
+            check.assertEqual(await state(), before)
 
         if stage == "before":
             await store.reserve_setup(
@@ -6153,20 +6222,23 @@ Text: Silver rain.
             check.assertEqual(await campaign(), first)
             for who in (actor, peer, reserve) if spell else (actor, peer):
                 check.assertEqual((await invoke(who, "associate my character"))[0], ASSOCIATED)
-            for kind in ("claim", "equip", "attune"):
+
+            async def edit(kind, instance_id, **fields):
                 current = await store.read(actor, scope)
-                await store.change_inventory(
-                    actor,
-                    Request(
-                        scope=scope,
-                        rules=current.rules,
-                        revision=current.revision,
-                        character_id="same",
-                        owner_id=actor.user_id,
-                        interaction_id=next(numbers),
-                        change=dict(kind=kind, instance_id="rod"),
-                    ),
-                )
+                request = inventory_request(current, next(numbers), kind=kind, instance_id=instance_id, **fields)
+                return await store.change_inventory(actor, request)
+
+            for instance in ("rod", "pack", "quiver", "stack", "loose", "light", "compass", "ration"):
+                await edit("claim", instance)
+            await edit("equip", "rod")
+            await edit("attune", "rod")
+            for child, parent in (("quiver", "pack"), ("stack", "quiver"), ("light", "pack"), ("ration", "pack")):
+                await edit("move", child, container_id=parent)
+            recipient = Owner(scope=scope, owner_id=peer.user_id, character_id="friend")
+            await edit("transfer", "loose", amount=2, recipient=recipient)
+            await edit("consume", "stack", amount=1)
+            await edit("consume", "light", amount=1)
+            await check_pack()
             if spell:
                 export = await beyond_export()
                 export["owner"] = str(reserve.user_id)
@@ -6197,12 +6269,22 @@ Text: Silver rain.
             with patch(dice, side_effect=AssertionError) as draws:
                 check.assertEqual((await invoke(actor, "I cast Ember Wake at the goblin."))[0], UNSUPPORTED_EFFECT)
                 draws.assert_not_called()
-            check.assertEqual((await invoke(actor, "How many arrows do I have?"))[0], "Arrows: 0")
+            await check_pack()
+            with check.assertRaises(Denied):
+                await edit("consume", "stack", amount=1)
             restored = await switch("rollback synthetic 2")
             check.assertEqual(restored["rules"], first["rules"])
+            await check_pack()
             check.assertEqual(await press(stale, "Roll back and retain pins", host), (DENIAL, None))
-            stale = (await setup(reduced))[1]
-            action = "I cast Ember Wake at the goblin." if spell else "I use my Hollow Reed on my sparring partner."
+            if not spell:
+                await switch(f"activate synthetic {version}=2,3,4")
+                await check_pack()
+                await refused(actor, shot, UNSUPPORTED_EFFECT)
+                compatible = await switch(reduced)
+                check.assertNotEqual(compatible["rules"], (await gear())["rules"])
+                await check_pack()
+            stale = (await setup(reduced if spell else activate))[1]
+            action = "I cast Ember Wake at the goblin." if spell else shot
             with patch(dice, side_effect=[] if spell else [9]):
                 private, _, post = await invoke(actor, action, number=81000)
             check.assertIn("Waiting for a decision", private)
@@ -6214,7 +6296,9 @@ Text: Silver rain.
         check.assertNotIn(version, versions)
         versions.add(version)
         activate = f"activate synthetic {version}=none"
-        rollback = "rollback synthetic 2"
+        saved = await db.dm_content_changes.find_one({**key, "release_id": (await campaign())["rules"]["release_id"]})
+        rollback = f"rollback synthetic {saved['campaign_revision']}"
+        await check_pack()
         journal_before = await journal()
         pending = journal_before[-1]
         check.assertTrue(pending["waiting"])
@@ -6238,6 +6322,9 @@ Text: Silver rain.
             check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1 if spell else 2)
             check.assertEqual((await store.read(peer, scope)).character.sheet.slots["1"], 1 if spell else 0)
             check.assertFalse((await scene())["turns"]["action"])
+            await check_pack()
+            if not spell:
+                await refused(actor, shot, DENIAL, number=81000)
             if spell:
                 refresh = (await invoke(reserve, "Refresh my character"))[1]
                 check.assertIsNotNone(refresh)
@@ -6262,7 +6349,7 @@ Text: Silver rain.
             check.assertEqual(
                 (await invoke(actor, "Find rules about Hollow Reed"))[0], "No matching rule is available here."
             )
-            check.assertEqual((await invoke(actor, "How many arrows do I have?"))[0], "Arrows: 0")
+            await check_pack()
             retention = (await setup(f"retention synthetic {version}"))[0]
             check.assertIn("inactive", retention)
             check.assertIn("gear instances 1", retention)
@@ -6274,21 +6361,26 @@ Text: Silver rain.
             await switch(rollback)
             check.assertEqual((await state())[1:], before[1:])
             check.assertEqual((await gear())["charges"], 2 if spell else 1)
+            await check_pack()
             if spell:
                 refresh = (await invoke(reserve, "Refresh my character"))[1]
                 check.assertIn("Applied character v2", (await invoke(reserve, view=refresh))[0])
                 check.assertEqual((await state())[1:3], before[1:3])
             else:
-                with patch(dice, side_effect=[12, 3]):
+                with patch(dice, side_effect=[]):
                     _, _, post = await invoke(actor, "I end my turn.")
                 map_bytes(post)
                 check.assertEqual((await gear())["charges"], 1)
-                check.assertIn("ended", (await invoke(peer, "I end my turn."))[0])
+                check.assertNotEqual((await campaign())["rules"], (await gear())["rules"])
+                check.assertIn("ended", (await invoke(peer, "I end my turn.", number=81001))[0])
                 check.assertEqual((await gear())["charges"], 2)
                 check.assertEqual((await journal())[-1]["balances"][0]["event"]["event_id"], "spring")
+                await refused(peer, "I end my turn.", DENIAL, number=81001)
+                await check_pack()
                 after = await state()
                 await switch("rollback synthetic 0")
                 check.assertEqual((await scene())["automation"], None)
+                await check_pack()
                 await switch(rollback)
                 check.assertEqual((await state())[1:], after[1:])
             check.assertEqual(await db.dm_content_releases.find(key).sort("at_ms", 1).to_list(None), published)
@@ -6310,6 +6402,7 @@ Text: Silver rain.
                 )[1]
                 both = f"{activate} {extra_version}=none"
                 together = await switch(both)
+                await check_pack()
                 check.assertIn("Ripple (supplement)", (await setup("Find rules about Ripple"))[0])
                 check.assertEqual(len(together["settings"]["manifest"]["books"]), 2)
                 await switch(rollback)
@@ -6323,11 +6416,36 @@ Text: Silver rain.
                 check.assertEqual((await state())[1:], original[1:])
                 check.assertIn("Protected release", (await setup(f"retention synthetic {extra_version}"))[0])
                 check.assertEqual(await db.dm_content_releases.count_documents(key), 3)
+                # A different package with the same conduit name and candidate cannot operate the original rod.
+                rod_only = f"synthetic {published[0]['approval']['job_id']} {profiles.split()[1]}"
+                await press((await setup("review " + rod_only))[1], "Approve selection", host)
+                receipt, _ = await press((await setup("publish " + rod_only))[1], "Publish release", host)
+                alternate = await switch(f"activate synthetic {receipt.split('`')[1]}=none")
+                check.assertNotEqual(
+                    alternate["settings"]["manifest"]["books"][0]["package"], (await gear())["version"]
+                )
+                await check_pack()
+                await refused(actor, shot, BLOCKED)
+                await switch(rollback)
+                with patch(dice, side_effect=[0]):
+                    _, _, post = await invoke(actor, shot, number=81002)
+                check.assertIn("misses", post.await_args.args[0])
+                check.assertEqual((await gear())["charges"], 1)
+                await refused(actor, shot, DENIAL, number=81002)
+                spent = await state()
+                await switch("rollback synthetic 0")
+                await check_pack()
+                await switch("rollback synthetic 2")
+                await check_pack()
+                check.assertEqual((await state())[2:], spent[2:])
+                check.assertFalse((await scene())["turns"]["action"])
+                check.assertEqual((await gear())["charges"], 1)
         job = await db.dm_sourcebooks.find_one({**key, "declaration.source_ref": "marsh"})
         check.assertEqual((config.library.root / job["object_key"]).read_bytes(), source)
         for earlier, old in original_campaigns.items():
             check.assertEqual(await db.dm_campaigns.find_one({"scope.channel_id": earlier}), old)
         original_campaigns[channel] = await campaign()
+    print("PASS T08/G02/T24/T25/S07/S08: mixed packs, private counts and retained pins", stage)
     print(
         "PASS T22/T23/T24/T25/S04-S08/T36/T37: approved publication, exclusions, reaction pins, rollback and retention",
         stage,

@@ -73,7 +73,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | ID | Required outcome | Milestone | Automated test(s) |
 | --- | --- | --- | --- |
 | G01 | /avrae-dm only, infer action, no Avrae syntax/bypass | M2 | [T03 registration and invocation](../tests/unit/managed_commands_test.py),T07,T31 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
-| G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
+| G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) + [M4.7 mixed packs](M4_RELEASES.md#checking-a-mixed-pack) |
 | G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M3.2 areas and cover](M3_SPATIAL.md#evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) + [M3.3 staged reactions](M3_REACTIONS.md#evidence) |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.4 bookshelf](M2_EXPLORATION.md#evidence) |
 | G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13,T15,T37 + [M3.2 grid](M3_SPATIAL.md#evidence) + [M3.1 economy](M3_INITIATIVE.md#evidence) |
