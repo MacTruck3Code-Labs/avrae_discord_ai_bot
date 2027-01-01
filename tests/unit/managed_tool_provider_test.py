@@ -52,6 +52,22 @@ def response(message, reason="tool_calls", usage=USAGE):
     return json.dumps({"choices": [choice], "usage": usage})
 
 
+def full_response(reason, **fields):
+    message = {"role": "assistant", "refusal": None, "annotations": [], **fields}
+    return json.dumps({
+        "id": "chatcmpl-synthetic",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "synthetic",
+        "service_tier": "default",
+        "system_fingerprint": None,
+        "choices": [{"index": 0, "logprobs": None, "message": message, "finish_reason": reason}],
+        "usage": dict(
+            USAGE, prompt_tokens_details={"cached_tokens": 0}, completion_tokens_details={"reasoning_tokens": 2}
+        ),
+    })
+
+
 def batch(*calls):
     return response({"content": None, "tool_calls": calls})
 
@@ -469,4 +485,59 @@ class ToolProviderTests(unittest.IsolatedAsyncioTestCase):
             post = AsyncMock(return_value=response({"tool_calls": [call()]}, usage=invalid))
             with self.subTest(usage=invalid), self.assertRaises(ToolError):
                 await self.complete(post, reader=reader)
+        reader.assert_not_awaited()
+
+    async def test_full_envelope_tool_and_stop_metadata_stays_out_of_history(self):
+        post = AsyncMock(
+            side_effect=[
+                full_response("tool_calls", content=None, tool_calls=[call()]),
+                full_response("stop", content='{"kind":"suggest","label":"blue"}'),
+            ]
+        )
+        self.assertEqual((await self.complete(post, max_total_tokens=60)).label, "blue")
+        first, second = [item.args[0] for item in post.await_args_list]
+        self.assertEqual(
+            second,
+            dict(
+                first,
+                max_tokens=30,
+                messages=first["messages"]
+                + [
+                    {"role": "assistant", "content": None, "tool_calls": [call()]},
+                    {"role": "tool", "tool_call_id": "first", "content": '{"number":37}'},
+                ],
+            ),
+        )
+
+    async def test_full_envelope_direct_stop_and_legacy_complete(self):
+        content = '{"kind":"suggest","label":"blue"}'
+        post = AsyncMock(return_value=full_response("stop", content=content))
+        self.assertEqual((await self.complete(post)).label, "blue")
+        self.assertEqual(await ChatCompletions("synthetic", post).complete(REQUEST), content)
+
+    async def test_full_envelope_invalid_messages_fail_before_lookup(self):
+        reader = AsyncMock()
+        for extra in (
+            {"refusal": "declined"},
+            {"refusal": ""},
+            {"refusal": False},
+            {"annotations": [{"type": "citation"}]},
+            {"annotations": None},
+            {"annotations": {}},
+            {"annotations": ""},
+            {"unknown": None},
+        ):
+            for raw in (
+                full_response("tool_calls", content=None, tool_calls=[call()], **extra),
+                full_response("stop", content='{"kind":"suggest","label":"blue"}', **extra),
+            ):
+                with self.subTest(extra=extra), self.assertRaises(ToolError):
+                    await self.complete(AsyncMock(return_value=raw), reader=reader)
+        for raw in (
+            full_response("tool_calls", content="mixed", tool_calls=[call()]),
+            full_response("tool_calls", content=None, tool_calls=[call(), call("other", args="[]")]),
+            full_response("stop", content='{"kind":"suggest","label":"blue"}', tool_calls=[call()]),
+        ):
+            with self.assertRaises(ToolError):
+                await self.complete(AsyncMock(return_value=raw), reader=reader)
         reader.assert_not_awaited()

@@ -65,6 +65,13 @@ message per call in order. Each carries the original `tool_call_id` and
 validated JSON content. A `stop` finish requires a single final JSON object
 in assistant content. Mixed messages and truncated choices fail closed.
 
+On both tool and stop turns, the adapter accepts optional assistant
+`refusal` only as JSON null and `annotations` only as an empty array.
+It discards both before reusing the message in history. This also applies
+to single-response `complete`. The tool exchange accepts choice `index` 0
+and `logprobs` null alongside these fields. The full envelope still counts
+toward response byte limits.
+
 Checks reject duplicate JSON keys, type coercion, unknown tools or fields,
 repeated IDs or equivalent calls under fresh IDs, and wrong, copied or
 reused result bindings. Every round requires positive integer

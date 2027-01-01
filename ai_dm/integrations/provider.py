@@ -200,6 +200,9 @@ def _choice(response: dict) -> dict:
     message = choice.get("message")
     if type(message) is not dict or message.get("role") != "assistant":
         raise ValueError("invalid assistant message")
+    # Strip only empty response metadata before validating or reusing the message.
+    if message.pop("refusal", None) is not None or message.pop("annotations", []) != []:
+        raise ValueError("unexpected assistant metadata")
     return choice
 
 
