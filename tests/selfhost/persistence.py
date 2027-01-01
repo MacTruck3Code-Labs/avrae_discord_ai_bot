@@ -2682,11 +2682,11 @@ async def spatial_dispatch_checks(bot, store, stage):
                 await collection.update_one(key, {"$unset": {"grid": ""}})
             return await dispatch(who, delivery)
 
-        async def advance_before_read(entry, session):
+        async def advance_before_read(campaign, entry, session):
             if case == "race" and session is None and entry.interaction_id == 902:
                 # The first claim and journal check passed. Finish a later turn before the final audience read.
                 await invoke(newer)
-            return await audience(entry, session)
+            return await audience(campaign, entry, session)
 
         if case == "restart" and stage == "before":
             with patch.object(cog.service.gameplay, "claim", side_effect=TimeoutError), patch(dice, side_effect=rolls):
@@ -3890,6 +3890,8 @@ Text: No automation.
 
 # Only these exact scoped packages stand in for separate approval and activation in the headless fixture.
 IMPORT_PINS = {
+    705: "3caadf356d124471e1889f3fdb794e6848cd5cf11b1c453305628e8aca19ccf7",
+    706: "f9560c05ce8fbd312567ca758d3cc065d6a7ee64c3d4efb9e3445e626fe2d6c3",
     701: "237ddf49ebdb6bfd7278132144aa7b28320674cd87bb06e428ff6e3364512f47",
     702: "f9f2a823f55e61200295bcfe2931bc70aed53205a705f4a4d05862d5a15d8463",
     703: "279f0c2446e2694eb15578ae6e0e269add427b6e290b6344e05f54db78850faa",
@@ -3914,7 +3916,7 @@ def imported_fixture(channel):
     raw["others"][0]["facts"]["prepared"] = ("counterspell", "shield")
     raw["others"][0]["facts"]["subjects"][1]["instance_id"] = "friend"
     raw["grid"]["pieces"][1]["cell"] = (1, 9)
-    raw["grid"]["pieces"][2]["cell"] = (8 if channel <= 702 else 4, 6)
+    raw["grid"]["pieces"][2]["cell"] = (8 if channel not in (703, 704) else 4, 6)
     raw["targets"] = (creature.creature(),)
     raw["turns"]["reactions"].update(profile="effects-v1", orders=(creature.effect.order,))
     raw["turns"]["events"] = (*gear.events, *creature.events)
@@ -3937,6 +3939,252 @@ def imported_fixture(channel):
     return scene, loot
 
 
+# Synthetic trust inputs only. No candidate, text, setup form or model can issue these decisions.
+CATALOG_PINS = {
+    701: "46a65cbaeaf12114304241db29e3b12506b16c979cc3bc5c8e1f0726f4cfe037",
+    702: "facac18950f2c72e24c663a59e917e1b78b3683752c24d33fff96eca1b37ff04",
+    703: "fb5db8d526d0d18b22b5d90ceddacd2bca8155aff240e558beb59aae9041fdda",
+    704: "d12f7b1dce49f2e27a96ade6b4630f26e4a07fbb0558beb2faf4de598f41f9df",
+    705: "dd0bf416b2e2dbcbfb68a20dc0f2c068edd2e5ea6dc48bdd8bf1d7d27594318d",
+    706: "b94436c3c082cee0d25363035b25f72e9613327bed361361fb1e19d68a433765",
+    711: "71a6517c3328c39a0fb754943316bd4e429e4932afa1e13029be6e0481ee9ea7",
+    712: "583e293070c4c8ac14451cf51f8e524926d147d1191615c0b9d22ea09716c9e1",
+}
+HOUSE_PIN = "aee20d097f061752d8d97e051c7c0d763d70a05e18163eb4187230882bb29763"
+
+
+def cited_scene(channel):
+    from ai_dm.exploration import Scene
+    from ai_dm.rules import Catalog
+
+    scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"study-{channel}")
+    edition = "2014" if channel == 711 else "2024"
+    rules = Rules(edition=edition, release_id="study-v1")
+    revision = f"study-{edition}"
+    raw = exploration_scene(scope, 16, "A blue seal.").dict()
+    facts = raw["facts"]
+    manifest = facts["manifest"]
+    search, trap = manifest["definitions"]
+    for row in (search, trap):
+        row.update(
+            rules=rules, page=8 if edition == "2014" else 9, source_revision=revision, visibility="player", audit=None
+        )
+    search.update(title="Silver Shelf")
+    trap.update(title="Lock Spring")
+    general = dict(
+        search,
+        definition_id="base",
+        instance_id=None,
+        title="Search",
+        layer="general",
+        resolution=dict(kind="impossible"),
+    )
+    blocked = dict(trap, source_id="annex", definition_id="gate", title="Amber Gate", layer="specific", ruling_id=None)
+    hidden = dict(search, definition_id="hidden", title="Copper Key", visibility="host", instance_id="other")
+    rows = [general, search, trap, blocked, hidden]
+    if channel == 711:
+        rows.append(
+            dict(
+                search,
+                definition_id="local",
+                title="Custom Shelf",
+                layer="house",
+                approval_id="vote",
+                resolution=dict(
+                    kind="check", skill="investigation", dc=dict(value=10, origin="approved", record_id="vote")
+                ),
+                audit=dict(
+                    scope=scope,
+                    host=HOST.user_id,
+                    decision_id="vote",
+                    approved_at_ms=1800000000000,
+                    decision="approved",
+                    digest=HOUSE_PIN,
+                ),
+            )
+        )
+    source = dict(manifest["sources"][0], rules=rules, revision=revision, compatible_with=edition, excluded=False)
+    facts["manifest"] = Catalog(
+        scope=scope,
+        rules=rules,
+        host=HOST.user_id,
+        definitions=rows,
+        sources=(source, dict(source, source_id="annex", excluded=True)),
+    )
+    winner = "local" if channel == 711 else "search"
+    raw["clues"] = ()
+    raw["visible_effects"] = (
+        dict(instance_id="shelf", definition_id=winner, success=channel == 711, cue="shelf_glow"),
+    )
+    return Scene.parse_obj(raw)
+
+
+def cited_encounter(scene):
+    """Attach separately pinned synthetic catalog metadata to the original #21 package."""
+    from ai_dm.combat import Encounter
+    from ai_dm.rules import Catalog
+
+    approved = scene.automation
+    manifest = approved.extend(scene.facts.manifest)
+    rules, scope = manifest.rules, manifest.scope
+    book, imported = manifest.sources
+    sources = [
+        dict(s.dict(), revision=v, compatible_with=rules.edition, excluded=False)
+        for s, v in ((book, "core-v1"), (imported, approved.active_digest))
+    ]
+    rows = []
+    for definition in manifest.definitions:
+        recipe = next(
+            (r for r in approved.package.recipes if r.candidate.candidate_id == definition.definition_id), None
+        )
+        rows.append(
+            dict(
+                definition.dict(),
+                visibility="player",
+                audit=None,
+                title=recipe.candidate.name if recipe else definition.definition_id,
+                source_revision=approved.active_digest if recipe else "core-v1",
+                page=recipe.candidate.page if recipe else 2,
+            )
+        )
+    # A competing rule for the very same invocation. Never fall back if it is withheld or tied.
+    fallback = dict(
+        rows[2],
+        definition_id="alternative",
+        version="v1",
+        source_id="annex",
+        source_revision="extra-v1",
+        locator="burst",
+        title="Alternative Burst",
+        approval_id=None,
+        layer="general",
+        instance_id=None,
+    )
+    if scope.channel_id in (705, 706):
+        fallback.update(layer="specific", instance_id="aim")
+    sources.append(dict(sources[0], source_id="annex", revision="extra-v1", excluded=scope.channel_id == 705))
+    catalog = Catalog(scope=scope, rules=rules, host=HOST.user_id, definitions=(*rows, fallback), sources=sources)
+    raw = scene.dict()
+    for view in (raw, *raw["others"]):
+        view["facts"]["manifest"] = catalog
+    return Encounter.parse_obj(raw)
+
+
+async def catalog_checks(bot, store, stage):
+    """T21/T23/T24. Identical owner, host, PC, IDs, title and release across two editions."""
+    from unittest.mock import patch
+
+    from ai_dm.catalog import lookup_request
+
+    cog = bot.get_cog("ManagedCommands")
+    db = bot.mdb
+    for channel in (711, 712):
+        scene = cited_scene(channel)
+        catalog = scene.facts.manifest
+        scope, rules = catalog.scope, catalog.rules
+        actor, host, delegate = (Actor(scope.guild_id, channel, who.user_id) for who in (PLAYER, HOST, DELEGATE))
+        pin = CATALOG_PINS[channel]
+        roles = [dict(user_id=host.user_id, role="host"), dict(user_id=delegate.user_id, role="delegated")]
+        key = {"facts.manifest.scope": scope.dict()}
+        if stage == "before":
+            campaign = Campaign(scope=scope, rules=rules, operators=roles)
+            for invalid in (None, CATALOG_PINS[711 if channel == 712 else 712]):
+                with check.assertRaises(Denied):
+                    await store.provision(campaign, (local_pc(1),), scenes=(scene,), catalog_digest=invalid)
+            await store.provision(campaign, (local_pc(1),), scenes=(scene,), catalog_digest=pin)
+            await command(cog, actor, ASSOCIATED, "associate my character", 1700)
+
+        async def query(who, phrase, *, setup=False):
+            options = {"instruction" if setup else "action": phrase}
+            interaction = synthetic_interaction(cog, who, 1701, **options)
+            await bot.get_slash_command("avrae-setup" if setup else "avrae-dm").invoke(interaction)
+            interaction.channel.send.assert_not_awaited()
+            interaction.followup.send.assert_awaited_once()
+            check.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
+            return interaction.followup.send.await_args.args[0]
+
+        exact = "Look up rule ID search"
+        before = await snapshot(bot)
+        with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+            text = await query(actor, exact)
+            check.assertEqual(await query(actor, "Find rules about SILVER"), text)
+            check.assertIn(f"Silver Shelf (specific), {rules.edition}, release study-v1", text)
+            check.assertIn(f"Source synthetic revision study-{rules.edition}, page {8 if channel == 711 else 9}", text)
+            unavailable = "No matching rule is available here."
+            for phrase in (
+                "Look up rule ID gate",
+                "Find rules about amber",
+                "Look up rule ID hidden",
+                "Find rules about copper",
+                "Look up rule ID Silver",
+                "Find rules about sil",
+            ):
+                check.assertEqual(await query(actor, phrase), unavailable)
+            check.assertIn("excluded", await query(host, "Look up rule ID gate", setup=True))
+            check.assertIn("Copper Key", await query(host, "Find rules about copper", setup=True))
+            for who in (actor, delegate):
+                check.assertEqual(await query(who, exact, setup=True), DENIAL)
+            if channel == 711:
+                check.assertIn("decision vote", await query(host, "Look up rule ID local", setup=True))
+                check.assertNotIn("vote", await query(actor, "Look up rule ID local"))
+            else:
+                check.assertEqual(await query(actor, "Look up rule ID local"), unavailable)
+            grant = await cog.service.dispatch(actor, "dm")
+            with check.assertRaises(Denied):
+                await store.lookup_rules(actor, grant, lookup_request(exact), review=True)
+            with check.assertRaises(Denied):
+                await store.lookup_rules(
+                    Actor(scope.guild_id, 711 if channel == 712 else 712, actor.user_id), grant, lookup_request(exact)
+                )
+
+            async def revoke(*args, **kwargs):
+                result = await store.lookup_rules(*args, **kwargs)
+                await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": []}})
+                return result
+
+            with patch.object(cog.service, "lookup_rules", side_effect=revoke):
+                check.assertEqual(await query(host, exact, setup=True), DENIAL)
+            await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+            # Excluded specific trumps a legal lower-layer save, even after restart.
+            check.assertIn("applicable rule confirmed", await query(actor, "Inspect the door"))
+            for field, value in (
+                ("facts.manifest.definitions.1.page", 14),
+                ("facts.manifest.definitions.1.resolution.dc", None),
+                ("facts.manifest.sources.1.excluded", False),
+            ):
+                await db.dm_scenes.update_one(key, {"$set": {field: value}})
+                check.assertEqual(await query(actor, "Search the bookshelf"), DENIAL)
+                check.assertEqual(await query(actor, exact), DENIAL)
+                await db.dm_scenes.replace_one(key, scene.dict())
+            model = SimpleNamespace(complete=AsyncMock(return_value='{"kind":"explore","target":"bookshelf","dc":1}'))
+            with patch.object(cog.service, "provider", model):
+                check.assertEqual(await query(actor, "Search the bookshelf"), UNSUPPORTED)
+                check.assertEqual(await query(actor, exact), text)
+                check.assertNotIn("Silver Shelf", repr(model.complete.await_args_list))
+            dice.assert_not_called()
+        check.assertEqual(await snapshot(bot), before)
+        if stage == "before":
+            interaction = synthetic_interaction(cog, actor, 1710, action="Search the bookshelf")
+            with patch("d20.expression.random.randrange", side_effect=[2, 9]) as dice:
+                await bot.get_slash_command("avrae-dm").invoke(interaction)
+                check.assertEqual(dice.call_count, 2)
+            reply = interaction.followup.send.await_args
+            check.assertTrue(reply.kwargs["ephemeral"])
+            check.assertIn("Success." if channel == 711 else "Failure.", reply.args[0])
+            interaction.channel.send.assert_awaited_once()
+            check.assertEqual(
+                interaction.channel.send.await_args.args[0],
+                "A party member examines the bookshelf. The shelf briefly glows.",
+            )
+        entry = await store.recorded(actor, scope, Phase(action_id="explore:1710", phase_id="resolve"))
+        winner = entry.definition
+        check.assertEqual(winner, catalog.definitions[-1 if channel == 711 else 1])
+        check.assertEqual(winner.resolution.dc.value, 10 if channel == 711 else 16)
+        check.assertEqual(entry.success, channel == 711)
+        check.assertEqual((await db.dm_campaigns.find_one(scope.query()))["catalog_digest"], pin)
+    print("PASS T21/T23/T24 scoped S05/S06: audited precedence, exclusion, private lookup and editions", stage)
+
+
 async def imported_checks(bot, store, stage, invoke):
     """T21/T25/T14/T16/S07. Same server, owners, instance, interaction and release IDs."""
     from unittest.mock import patch
@@ -3949,10 +4197,11 @@ async def imported_checks(bot, store, stage, invoke):
     end = "I end my turn."
     for channel in IMPORT_PINS:
         scene, gear = imported_fixture(channel)
+        scene = cited_encounter(scene)
         scope, rules = gear.scope, gear.rules
         actor, peer = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4))
         refresh = Actor(scope.guild_id, channel, 7) if channel == 703 else None
-        spell = channel <= 702
+        spell = channel not in (703, 704)
         action = "I cast Reed Flare at the goblin." if spell else "I use my Reed Rod on my sparring partner."
         key = {"facts.manifest.scope": scope.dict()}
 
@@ -3995,7 +4244,7 @@ async def imported_checks(bot, store, stage, invoke):
             if refresh:
                 party += (beyond_pc().copy(update={"owner_id": refresh.user_id, "character_id": "reserve"}),)
             campaign = Campaign(scope=scope, rules=rules, operators=[dict(user_id=HOST.user_id, role="host")])
-            await store.provision(campaign, party, encounter=scene, loot=(gear,))
+            await store.provision(campaign, party, encounter=scene, loot=(gear,), catalog_digest=CATALOG_PINS[channel])
             for i, who in enumerate((actor, peer)):
                 check.assertEqual((await invoke(who, 1600 + i, "associate my character"))[0], ASSOCIATED)
             if refresh:
@@ -4005,6 +4254,19 @@ async def imported_checks(bot, store, stage, invoke):
                 stream = beyond_input(scope, export, owner_id=refresh.user_id, character_id="reserve")
                 await stage_candidate(store, HOST.user_id, stream)
                 check.assertIsNotNone((await invoke(refresh, 1591, "Refresh my character"))[1])
+        recipe = scene.automation.package.recipes[0]
+        rule_id = recipe.candidate.candidate_id
+        reference = (await invoke(actor, 1595, "Find rules about Reed Flare"))[0]
+        check.assertIn(f"Reed Flare (specific), {rules.edition}", reference)
+        check.assertIn(f"Source {scene.automation.package.sha256} revision {IMPORT_PINS[channel]}, page 1", reference)
+        check.assertEqual(reference, (await invoke(actor, 1596, f"Look up rule ID {rule_id}"))[0])
+        if channel in (705, 706):
+            if channel == 705:
+                await invalid(actor, 1597, "Find rules about Alternative", "No matching rule is available here.")
+            await invalid(actor, 1598 if stage == "before" else 1599, action, UNSUPPORTED_EFFECT)
+            check.assertIsNone(await latest())
+            continue
+        if stage == "before":
             await invalid(actor, 1602, "I cast River Veil at the goblin.", UNSUPPORTED_EFFECT)
             await invalid(actor, 1603, "I use my Reed Rod on my sparring partner. -i", UNSUPPORTED_EFFECT)
             await invalid(peer, 1604, action, BLOCKED)
@@ -4064,6 +4326,8 @@ async def imported_checks(bot, store, stage, invoke):
         check.assertTrue(pending["waiting"])
         check.assertEqual(pending["automation"]["active_digest"], IMPORT_PINS[channel])
         check.assertEqual(pending["root"]["definition"]["version"], IMPORT_PINS[channel])
+        check.assertEqual(pending["root"]["definition"]["source_revision"], IMPORT_PINS[channel])
+        check.assertEqual(pending["root"]["definition"]["page"], 1)
         check.assertEqual(pending["eligible"], ["friend"])
         check.assertEqual(await charges(), 2 if spell else 1)
         owner = (await store.read(actor, scope)).character
@@ -5643,6 +5907,7 @@ async def verify(bot, stage):
     await interpretation(bot, stage)
     await validation(bot, store, stage)
     await inventory_checks(bot, store, stage)
+    await catalog_checks(bot, store, stage)
     # Even with narration enabled, no private discovery, roll or resource goes to the provider.
     narrator = SimpleNamespace(complete=AsyncMock())
     bot.get_cog("ManagedCommands").service.gameplay = GameplayService(store, narrator=narrator)
