@@ -105,7 +105,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A01 | Adventure import, review refs and start chapter | M5 | [T26, M5.1](M5_ADVENTURES.md#evidence) + [M4.1 setup portion](M4_SETUP.md#evidence) |
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
-| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
+| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M5.AI.2 scoped registry](M5_GAMEPLAY_TOOLS.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
 | O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M5.AI.1 offline provider](M5_TOOL_PROVIDER.md#evidence) + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
