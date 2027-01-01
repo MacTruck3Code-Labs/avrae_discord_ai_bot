@@ -1,0 +1,107 @@
+# M4.1 private campaign setup
+
+[Refs #18](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/18).
+Headless only. The two [registered standalone commands](M1_COMMANDS.md) are unchanged.
+The [setup menu](../ai_dm/setup_views.py) and [setup service](../ai_dm/database/setup.py)
+implement the role and scope boundaries in ADRs 0002–0004. No new provider, permissions,
+environment variables, service or external call is required.
+
+## Prepare a channel
+
+Trusted local bootstrap supplies a unique guild, channel and campaign ID with its
+existing host and optional delegated roles. Normal startup creates no grants. For
+example, in the disposable harness with an open [Store](../ai_dm/database/store.py)
+and synthetic IDs, reserve a fresh channel once.
+
+```python
+from ai_dm.database.models import Operator, Scope
+
+scope = Scope(guild_id=101, channel_id=201, campaign_id="north")
+await store.reserve_setup(scope, (Operator(user_id=301, role="host"), Operator(user_id=302, role="delegated")))
+```
+
+This inserts a reservation in `dm_campaigns` under the existing unique route and
+campaign indexes. It contains no rules, characters or play state. Only its host
+can open setup before creation. No guild-wide host fallback, self-enrollment,
+role editor or Discord administrator shortcut exists. A second channel needs its
+own reservation, even for the same host. Existing provisioned campaigns retain
+their explicit rules, linked PCs and encounter policies. Their menu is read-only
+and the [audited reaction skip](M3_REACTIONS.md) remains available separately.
+
+## Create and configure
+
+1. As the reserved host, open `/avrae-setup` and select **Create campaign**.
+   The optional instruction `create a campaign` also opens the menu.
+2. Enter an explicit edition (`2014` or `2024`), 1–12 distinct comma-separated
+   Discord user IDs for the party, `pause` or an automatic decline delay of
+   1–86400 seconds, and `empty` for the content manifest. A pause waits indefinitely.
+   Auto-decline uses the existing reaction deadline check on the next eligible
+   interaction. It does not schedule a background job or spend a player's resources.
+3. Compare **Current** and **Proposed** in the private review. Select **Confirm changes**
+   to apply it or **Cancel** to discard it. Each control expires after two minutes.
+   Submit a new form to correct an entry. No changes occur on opening or reviewing.
+4. Reopen setup to verify the revision and values. The host can use **Configure
+   campaign** to update the roster or timeout. The edition and empty release pin
+   stay fixed. A scoped delegate can read the configuration and use **Change timeout**
+   only. Both roles must review and confirm every update. Any pending action locks changes.
+
+The roster grants neither a player binding nor an operator role. Gameplay still
+requires an independently provisioned, owned PC in that exact scope. A bound owner
+cannot be dropped by editing the roster. This slice does not provision playable
+scenes or attach sheets to new campaigns. The only selectable manifest is empty
+(`empty-2014-v1` or `empty-2024-v1`, no sources or definitions). No text, attachment,
+model output, release name or party ID can approve or activate content.
+
+Instructions use local phrases such as `show campaign status`, `configure campaign`,
+`change timeout` and `show adventures`. Library, adventures, items, spells, creatures,
+rules, import status, backup and recovery report that they are unavailable.
+Attachments are rejected without downloading or echoing them. No general language
+model, parser, import, approval, activation, exclusion, rollback, adventure start,
+backup or restore is provided. Keep all administrative requests away from
+`/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
+
+## Persistence and recovery
+
+[Migration v1](../ai_dm/database/schema.py) adds unique indexes to `dm_setup_audit`.
+Legacy campaign documents need no rewrite. Private, short-lived reviews live in
+the serving process. The service binds each immutable proposal to its original
+grant and modal interaction. A different callback ID, actor, route, role or revision,
+a cancelled or expired control, or a restarted process cannot authorize the write.
+On confirmation the service rechecks the stored role, scope, revision, settings
+and pending state in a snapshot transaction. The campaign compare-and-swap and
+one audit record commit together. The record includes scope, operator ID and role,
+review and confirmation interaction IDs, timestamp, rules, before and after settings
+and committed revision. Unique interaction IDs across both steps prevent replay.
+Keep the database private. The audit stores roster IDs, never raw instructions,
+attachments, interaction tokens or provider output.
+
+No gameplay outbox or player journal receives configuration details. If delivery
+fails or commit outcome is uncertain, reopen `/avrae-setup instruction:show campaign status`
+to inspect the durable revision and settings. Do not automatically retry the write.
+A trusted operator can reconcile the scoped audit by committed revision. Redis
+holds no authority. Restart discards outstanding reviews and preserves committed
+configuration. Reopen setup and review again if a change is still needed.
+
+## Evidence
+
+| IDs | Automated checks | Limit |
+| --- | --- | --- |
+| T03, S01 | [Registration and private errors](../tests/unit/managed_commands_test.py), [model isolation](../tests/unit/managed_intent_test.py), [registered setup_checks](../tests/selfhost/persistence.py) | Mock Discord and providers, no live guild |
+| T23, S01 | [Policy tests](../tests/unit/managed_setup_test.py) and setup_checks exercise host reservation, scoped delegate, two channels with overlapping identities, forged, expired and revoked controls, pending changes, competing confirmations, rollback on duplicate audit ID, lost reply and restart | Setup only. No content approval service |
+| S05 | Explicit empty edition pin, invalid alternatives rejected, separate review and confirmation, no active content changes | Selective activation and exclusions remain later M4 work |
+| A01 | Private Adventures control reports unsupported, no template or start writes | Adventure import, review and chapter start remain future work |
+
+Run with the repository Python 3.10 environment and disposable local binaries.
+
+```sh
+python -m unittest tests.unit.managed_setup_test tests.unit.managed_commands_test tests.unit.managed_intent_test
+python -m unittest discover -s tests/unit -t . -p 'managed*_test.py'
+python -m unittest discover -s tests/selfhost
+python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /path/to/redis-server
+```
+
+The [native harness](../tests/selfhost/native_smoke.py) uses temporary authenticated
+loopback services. It runs the registered commands on both sides of a bot, MongoDB
+replica-set and empty Redis restart. The existing Compose CI probe runs the same
+persistence assertions across a bot restart. No live credentials or private content
+are needed. See the feature PR for versions, results and skips.
