@@ -23,7 +23,7 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.party_map import Snapshot, project
 from ai_dm.planning import Block
@@ -60,7 +60,7 @@ def _summaries(
     return entry, private, PublicOutcome(fact, replayed) if fact is not None else None
 
 
-def _request_key(request: CombatAction | Drill | EndTurn | Move) -> dict:
+def _request_key(request: CombatAction | Drill | EndTurn | Move | Stance) -> dict:
     # Other closed actions have one legal subject per kind. A movement kind alone could authorize another route.
     if isinstance(request, Move):
         return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
@@ -189,6 +189,10 @@ class Store:
                     turns.current
                     or turns.round_num != 1
                     or turns.reacted
+                    or (
+                        isinstance(turns.reactions, initiative.Tactics)
+                        and (turns.reactions.held or turns.reactions.disengaged or turns.reactions.slot_users)
+                    )
                     or not turns.action
                     or not turns.bonus
                     or turns.movement != turns.active.speed
@@ -326,6 +330,11 @@ class Store:
                     encounter.facts.manifest.scope != scope
                     or encounter.facts.manifest.rules != campaign.rules
                     or encounter.blocked()
+                    or (
+                        encounter.turns
+                        and isinstance(encounter.turns.reactions, initiative.Tactics)
+                        and encounter.turns.reactions.held
+                    )
                 ):
                     raise Denied()
             key = {f"approval.{k}": v for k, v in owner.query().items()}
@@ -385,12 +394,12 @@ class Store:
         return result if isinstance(result, Block) else result[:2]
 
     async def reserve_combat(
-        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move, interaction_id: int
+        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move | Stance, interaction_id: int
     ) -> None:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in (CombatAction, EndTurn, Drill, Move)
+            or type(request) not in (CombatAction, EndTurn, Drill, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -425,7 +434,7 @@ class Store:
         self,
         actor: Actor,
         expected: Grant,
-        request: Explore | CombatAction | Drill | EndTurn | Move,
+        request: Explore | CombatAction | Drill | EndTurn | Move | Stance,
         interaction_id: int,
     ) -> (
         tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None]
@@ -435,7 +444,7 @@ class Store:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Explore, Drill, EndTurn, Move)
+            or type(request) not in (CombatAction, Explore, Drill, EndTurn, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -512,7 +521,17 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
-            if fighting and scene.turns and scene.turns.reactions and isinstance(request, CombatAction):
+            tactical = fighting and scene.turns and isinstance(scene.turns.reactions, initiative.Tactics)
+            if isinstance(request, Stance) and not tactical:
+                return Block.EFFECT
+            if tactical and isinstance(request, Drill):
+                return Block.EFFECT
+            if (
+                fighting
+                and scene.turns
+                and scene.turns.reactions
+                and (isinstance(request, CombatAction) or (tactical and isinstance(request, (Move, Stance))))
+            ):
                 return await interrupts.begin(self, campaign, state, scene, request, interaction_id, session)
             if isinstance(request, (EndTurn, Drill, Move)):
                 roster = ()

@@ -7,17 +7,20 @@ from pydantic import Field, StrictBool, StrictInt, conint
 
 from ai_dm.combat import Attempt, Encounter, Impact
 from ai_dm.database.models import DiscordId, Identifier, Phase, PlayerState, Record, Revision, Roll, Rules, Scope
-from ai_dm.initiative import spend
+from ai_dm.initiative import Tactics, spend
+from ai_dm import tactics
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from ai_dm.spatial import BONUS
 
-Choice = Literal["shield", "counterspell", "decline", "skip", "timeout"]
-LEVEL = {"shield": 1, "counterspell": 3, "fireball": 3}
+Choice = Literal["opportunity", "release", "shield", "counterspell", "decline", "skip", "timeout"]
+LEVEL = {"ready_arc": 1, "shield": 1, "counterspell": 3, "fireball": 3}
 
 
 class Window(Record):
-    kind: Literal["hit", "fireball", "shield", "counterspell"]
+    kind: Literal[
+        "disengage", "exit", "enter", "release", "strike", "ready_arc", "hit", "fireball", "shield", "counterspell"
+    ]
     caster: Identifier
     passed: tuple[Identifier, ...] = ()
 
@@ -51,7 +54,8 @@ class Journal(Record):
     interaction_id: DiscordId
     revision: Revision
     committed_revision: Revision
-    root: Attempt
+    root: Attempt | tactics.Maneuver
+    progress: tactics.Progress | None = None
     stack: tuple[Window, ...]
     eligible: tuple[Identifier, ...]
     owners: tuple[DiscordId, ...]
@@ -62,7 +66,7 @@ class Journal(Record):
     rolls: tuple[Throw, ...]
     impacts: tuple[Impact, ...]
     waiting: StrictBool
-    outcome: Literal["waiting", "countered", "blast", "hit", "miss"]
+    outcome: Literal["moved", "stopped", "ready", "disengaged", "waiting", "countered", "blast", "hit", "miss"]
     pin: Identifier
     version: Literal["reactions-v1"] = "reactions-v1"
 
@@ -78,6 +82,7 @@ class Ticket(Record):
     message: str
     choices: tuple[Choice, ...] = ()
     operator: StrictBool = False
+    movement: StrictBool = False
     deadline: Revision | None = Field(...)
 
 
@@ -100,7 +105,7 @@ def validate_roster(scene, roster):
             or state.rules != scene.turns.rules
             or state.scope != scene.turns.scope
             or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules)
-            or (pc.sheet.beyond and set(view.facts.prepared).intersection(LEVEL.keys() - {"fireball"}))
+            or (pc.sheet.beyond and set(view.facts.prepared).intersection({"shield", "counterspell"}))
         ):
             raise Denied()
 
@@ -108,11 +113,12 @@ def validate_roster(scene, roster):
 class Coordinator:
     """One detached transaction attempt. A single reaction per seat bounds nesting to four casts plus root."""
 
-    def __init__(self, scene: Encounter, roster: tuple[PlayerState, ...], root: Attempt):
+    def __init__(self, scene: Encounter, roster: tuple[PlayerState, ...], root: Attempt | tactics.Maneuver):
         validate_roster(scene, roster)
         self.scene = scene
         self.players = {s.character.character_id: s for s in roster}
         self.root = root
+        self.progress = tactics.Progress() if isinstance(root, tactics.Maneuver) else None
         self.stack = []
         self.costs = []
         self.rolls = []
@@ -125,7 +131,7 @@ class Coordinator:
             or root.actor_id != scene.turns.active.owner_id
             or root.encounter_id != scene.encounter_id
             or root.round_num != scene.turns.round_num
-            or not root.geometry
+            or (isinstance(root, Attempt) and not root.geometry)
         ):
             raise Denied()
 
@@ -137,12 +143,17 @@ class Coordinator:
         # Exact post-cost snapshot. Includes policy, geometry, manifest, initiative, all owners and sheets.
         parts = [self.scene, *(s.character for s in self.players.values())]
         data = [part.json(sort_keys=True) for part in parts]
-        data.append(journal.json(sort_keys=True, exclude={"pin"}))
+        # Preserve the exact digest of older, non-movement checkpoints.
+        ignored = {"pin"} if journal.progress else {"pin", "progress"}
+        data.append(journal.json(sort_keys=True, exclude=ignored))
         return sha256("\n".join(data).encode()).hexdigest()
 
     def restore(self, entry: Journal):
         if entry.pin != self.pin(entry) or entry.committed_revision != entry.revision + 1:
             raise Denied()
+        if (entry.progress is None) != (self.progress is None):
+            raise Denied()
+        self.progress = entry.progress
         self.stack = list(entry.stack)
         self.costs = list(entry.costs)
         self.rolls = list(entry.rolls)
@@ -172,7 +183,13 @@ class Coordinator:
         stage = self.stage(pc)
         stage.use_slot(level)
         self.save(pc, stage)
+        profile = self.scene.turns.reactions
+        if self.modern and isinstance(profile, Tactics):
+            self.turns(reactions=profile.copy(update={"slot_users": (*profile.slot_users, pc)}))
         self.costs.append(Expense(pc=pc, resource=f"slot:{level}", step=step))
+
+    def hit_target(self):
+        return self.root.subject.instance_id
 
     def hit(self):
         roll = self.rolls[0]
@@ -193,6 +210,9 @@ class Coordinator:
         self.scene = self.scene.copy(update={"turns": spent[0]})
         self.costs.append(Expense(pc=pc, resource=spent[1].resource_id, step="pre_action"))
         if root.request.spell_id:
+            profile = self.scene.turns.reactions
+            if self.modern and isinstance(profile, Tactics) and pc in profile.slot_users:
+                raise Denied()
             self.stack.append(Window(kind="fireball", caster=pc))
             if not self.modern:
                 self.pay(self.stack[-1], "pre_cast")
@@ -207,7 +227,7 @@ class Coordinator:
             self.stack.append(Window(kind="hit", caster=pc))
 
     def choice(self):
-        return "shield" if self.stack[-1].kind == "hit" else "counterspell"
+        return "shield" if self.stack[-1].kind in ("hit", "strike") else "counterspell"
 
     def eligible(self):
         top, choice = self.stack[-1], self.choice()
@@ -230,11 +250,12 @@ class Coordinator:
                 or choice not in facts.prepared
                 or not facts.components_available
                 or not pc.sheet.slots.get(str(LEVEL[choice]))
-                or (self.modern and any(f.caster == key and f.kind != "hit" for f in self.stack))
+                or (self.modern and any(f.caster == key and f.kind in LEVEL for f in self.stack))
+                or (self.modern and isinstance(turns.reactions, Tactics) and key in turns.reactions.slot_users)
             ):
                 continue
             if choice == "shield":
-                if key != self.root.subject.instance_id or not self.hit():
+                if key != self.hit_target() or not self.hit():
                     continue
             else:
                 line = board.line(grid.locate(key), grid.locate(top.caster))
@@ -262,7 +283,10 @@ class Coordinator:
             raise Denied()
         self.turns(reacted=(*self.scene.turns.reacted, pc))
         self.costs.append(Expense(pc=pc, resource="reaction", step="reaction"))
-        self.stack.append(Window(kind=decision.choice, caster=pc))
+        self.accept(pc, decision.choice)
+
+    def accept(self, pc, choice):
+        self.stack.append(Window(kind=choice, caster=pc))
         if not self.modern:
             self.pay(self.stack[-1], "pre_cast")
 
@@ -278,6 +302,25 @@ class Coordinator:
         self.rolls.append(Throw(pc=target, roll=roll, faces=(roll.total - stage.save_modifier("con"),), dc=dc))
         return roll.total < dc
 
+    def drop_ready(self, pc):
+        profile = self.scene.turns.reactions
+        self.turns(reactions=profile.copy(update={"held": tuple(h for h in profile.held if h.pc != pc)}))
+
+    def check_concentration(self, pc, damage):
+        profile = self.scene.turns.reactions
+        held = profile.ready(pc) if isinstance(profile, Tactics) else None
+        if not held or not damage:
+            return
+        if not self.players[pc].character.hp:
+            self.drop_ready(pc)
+        elif held.concentrating:
+            dc = max(10, damage // 2)
+            stage = self.stage(pc)
+            roll = stage.save("con").copy(update={"roll_id": "concentration"})
+            self.rolls.append(Throw(pc=pc, roll=roll, faces=(roll.total - stage.save_modifier("con"),), dc=dc))
+            if roll.total < dc:
+                self.drop_ready(pc)
+
     def damage(self):
         pc = self.root.subject.instance_id
         critical = self.rolls[0].faces == (20,)
@@ -289,6 +332,7 @@ class Coordinator:
             self.save(pc, stage)
             self.rolls.append(Throw(pc=self.root.character_id, roll=roll, faces=faces))
             damage = roll.total
+            self.check_concentration(pc, damage)
         self.impacts = (
             Impact(
                 instance_id=pc,
@@ -303,6 +347,9 @@ class Coordinator:
             if self.eligible():
                 return
             frame = self.stack.pop()
+            if frame.kind not in LEVEL and frame.kind != "hit":
+                self.settle(frame)
+                continue
             if frame.kind == "hit":
                 self.damage()
                 break
@@ -311,8 +358,10 @@ class Coordinator:
             if frame.kind == "counterspell":
                 if self.counter(frame.caster):
                     cancelled = self.stack.pop()
-                    if cancelled.kind == "fireball":
+                    if cancelled.kind in ("fireball", "ready_arc"):
                         self.outcome = "countered"
+            elif frame.kind == "ready_arc":
+                self.settle(frame)
             elif frame.kind == "shield":
                 profile = self.scene.turns.reactions
                 self.turns(reactions=profile.copy(update={"shielded": (*profile.shielded, frame.caster)}))
@@ -332,6 +381,9 @@ class Coordinator:
         if self.stack or self.outcome == "waiting":
             raise Denied()
 
+    def settle(self, frame):
+        raise Denied()
+
     def checkpoint(self, revision, interaction_id, previous, response, now):
         waiting = bool(self.stack)
         timeout = self.scene.turns.reactions.auto_decline_seconds
@@ -346,6 +398,7 @@ class Coordinator:
             committed_revision=revision + 1,
             interaction_id=interaction_id,
             root=self.root,
+            progress=self.progress,
             stack=self.stack,
             eligible=eligible,
             owners=tuple(self.players[k].character.owner_id for k in eligible),
@@ -366,6 +419,8 @@ def party(entry: Journal, scene: Encounter) -> str | None:
     # Repeated notices could reveal how many decisions or nested casts took place.
     if entry.waiting and entry.previous_phase_id is not None:
         return None
+    if isinstance(entry.root, tactics.Maneuver):
+        return tactics.public(entry, scene)
     if not entry.root.public_result or not scene.shared_target(entry.root.subject):
         return None
     if entry.root.request.target == "partner":
@@ -397,13 +452,27 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         if entry.waiting and pc == entry.eligible[0] and user_id == entry.owners[0]:
             answers = entry.choices
             spell = answers[0]
-            trigger = "An attack hit you." if spell == "shield" else "You see a spell being cast."
-            text = f"{trigger} Use your reaction and a level {LEVEL[spell]} slot for {spell.title()}, or decline?"
-        elif mine or receipt:
+            if spell == "opportunity":
+                event = {"exit": "is leaving your reach", "enter": "entered your reach", "disengage": "disengaged"}[
+                    entry.stack[-1].kind
+                ]
+                text = f"Your partner {event}. Spend your reaction on an opportunity attack, or decline?"
+            elif spell == "release":
+                text = (
+                    "Your sparring partner took a step. Use your reaction to release your readied action, or decline?"
+                )
+            else:
+                trigger = "An attack hit you." if spell == "shield" else "You see a spell being cast."
+                text = f"{trigger} Use your reaction and a level {LEVEL[spell]} slot for {spell.title()}, or decline?"
+        elif mine or receipt or pc == entry.root.character_id or any(t.pc == pc for t in entry.rolls):
             text = "Decision recorded." if receipt else "Action recorded."
         else:
             raise Denied()
-        if pc == entry.root.character_id:
+        if pc == entry.root.character_id and entry.progress:
+            text += " " + tactics.summary(entry)
+            if entry.root.path:
+                text += f" Spent {entry.progress.spent} feet of movement."
+        elif pc == entry.root.character_id:
             text += (
                 " "
                 + {
@@ -417,9 +486,19 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         if mine:
             resources = {"action": "action", "reaction": "reaction", "slot:1": "level 1 slot", "slot:3": "level 3 slot"}
             text += " Spent " + ", ".join(resources.get(c.resource, "one charge") for c in mine) + "."
-            for t in entry.rolls:
-                if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con"):
-                    text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
+        for t in entry.rolls:
+            if t.pc == pc and t.roll.roll_id == "concentration":
+                status = "kept" if t.roll.total >= t.dc else "lost"
+                text += f" Constitution save {t.roll.total}. You {status} concentration."
+            if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con", "arc", "melee"):
+                text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
+        if entry.progress:
+            if pc == entry.root.character_id and entry.impacts:
+                text += f" You have {entry.impacts[-1].hp} HP remaining."
+            for strike, impact in zip(entry.progress.strikes, entry.impacts):
+                if strike.pc == pc:
+                    result = {"critical": "was a critical hit", "hit": "hit", "miss": "missed"}[impact.outcome]
+                    text += f" Your attack {result}."
     return Ticket(
         phase=entry.phase,
         scope=entry.scope,
@@ -429,5 +508,6 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         message=text,
         choices=answers,
         operator=operator,
+        movement=bool(entry.progress and entry.progress.completed and not entry.waiting),
         deadline=entry.deadline,
     )
