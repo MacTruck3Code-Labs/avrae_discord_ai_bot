@@ -146,4 +146,4 @@ Security: deny untrusted callers at transport and services, revalidate interacti
 
 ## Roadmap
 
-M0 assessment/docs → M1 runtime/state → M2 natural-language gameplay → M3 interruptions/NPCs → M4 setup/import → M5 adventure → M6 integrated validation. Each gate requires human review. See [traceability and tests](docs/IMPLEMENTATION_PLAN.md). Do not deploy, purchase or merge on behalf of the approver.
+M0 assessment/docs → M1 runtime/state → M2 natural-language gameplay → M3 interruptions/NPCs → M4 setup/import → M5 adventure → M6 integrated validation. Feature PRs target their phase branch (`release/mN`). Clarence approves the combined phase PR to `main`. See [milestone integration](docs/IMPLEMENTATION_PLAN.md#milestone-integration) and [acceptance tests](docs/IMPLEMENTATION_PLAN.md#mandatory-acceptance-traceability).
