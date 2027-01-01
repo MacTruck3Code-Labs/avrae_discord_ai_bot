@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M3.6 [effects and death saves](docs/M3_EFFECTS.md) resolves conditions, damage, concentration and turn effects in opted-in headless patrols.
 - M3.5 [autonomous NPC turns](docs/M3_NPC.md) adds bounded movement, attacks and reactions in synthetic patrols. End your turn through `/avrae-dm` and check private reactions there.
 - M3.4 [Ready and opportunity attacks](docs/M3_READY.md) adds private decisions for voluntary movement and visible steps in synthetic sparring encounters.
 - M3.3 [player reactions](docs/M3_REACTIONS.md) pause supported casts and hits. Use `/avrae-dm action:Check my reaction` for private choices and recovery.
