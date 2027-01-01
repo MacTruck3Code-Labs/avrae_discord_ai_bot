@@ -3559,6 +3559,26 @@ def arena(scope, edition, *, public=True, shield=False, counter=False):
     return Encounter.parse_obj(data)
 
 
+def patrol(scope, edition, *, public=True, shield=False, goal="press"):
+    """Trusted patrol-v1. The NPC is scheduled between the two PC seats."""
+    from ai_dm.combat import Encounter
+
+    data = arena(scope, edition, public=public, shield=shield).dict()
+    data["targets"] = data["targets"][:1]
+    grid = data["grid"]
+    grid["pieces"] = grid["pieces"][:3]
+    grid["pieces"][2]["cell"] = (3 if goal != "press" else 4, 6)
+    grid["threats"] = grid["threats"][:1]
+    profile = data["turns"]["reactions"]
+    profile.update(
+        profile="patrol-v1",
+        orders=[dict(npc="aim", after="same", opponent="same", aware=True, speed=10, goal=goal, tactic="aggressive")],
+    )
+    for duelist in profile["duelists"]:
+        duelist["opponent"] = "aim"
+    return Encounter.parse_obj(data)
+
+
 async def sparring_checks(bot, store, stage):
     """T15/T17/T36. Repeat real callback routes across overlapping actors and interaction IDs."""
     from unittest.mock import patch
@@ -3765,6 +3785,165 @@ async def sparring_checks(bot, store, stage):
     print("PASS T15/T17/T36: sparring checkpoints, private decisions, map endpoints and committed costs", stage)
 
 
+async def patrol_checks(bot, store, stage):
+    """T18 / G08 / scoped T30. Real registrations, transaction, replay and restart."""
+    from unittest.mock import patch
+    from ai_dm.map_delivery import UNAVAILABLE
+    from ai_dm.stage_refresh import stage as stage_candidate
+
+    cog = bot.get_cog("ManagedCommands")
+    db = bot.mdb
+    model = SimpleNamespace(complete=AsyncMock(side_effect=AssertionError))
+    cog.service.provider = model
+    cog.service.gameplay = GameplayService(store)
+    dice = "d20.expression.random.randrange"
+
+    async def invoke(who, number, phrase="Check my reaction", view=None):
+        inter = synthetic_interaction(cog, who, number, action=phrase)
+        if view is None:
+            await bot.get_slash_command("avrae-dm").invoke(inter)
+        else:
+            button = view.children[0]
+            inter.data.custom_id = button.custom_id
+            await view._scheduled_task(button, inter)
+        inter.followup.send.assert_awaited_once()
+        reply = inter.followup.send.await_args
+        check.assertTrue(reply.kwargs["ephemeral"])
+        if inter.channel.send.await_count:
+            inter.channel.send.assert_awaited_once()
+            public = inter.channel.send.await_args.args[0].lower()
+            for secret in ("slot", "cost", "hp", "roll", "level", "same", "friend", "aim", "aggressive", "arc bolt"):
+                check.assertNotIn(secret, public)
+        return reply.args[0], reply.kwargs.get("view"), inter.channel.send
+
+    for channel, edition, mode in (
+        (351, "2024", "attack"),
+        (352, "2014", "reaction"),
+        (353, "2014", "withdraw"),
+        (354, "2024", "ready"),
+    ):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"patrol-{channel}")
+        actor, peer = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4))
+        key = {"facts.manifest.scope": scope.dict()}
+        shield = mode in ("attack", "reaction")
+        phrase = "Move 5 feet west" if mode == "reaction" else "I end my turn."
+
+        async def live():
+            return await db.dm_combat_state.find_one(key)
+
+        async def latest():
+            return await db.dm_action_journal.find_one(
+                {**scope.query(), "version": "reactions-v1"}, sort=[("revision", -1)]
+            )
+
+        if stage == "before":
+            fixture = patrol(
+                scope,
+                edition,
+                shield=shield,
+                public=mode != "ready",
+                goal={"withdraw": "withdraw", "reaction": "guard"}.get(mode, "press"),
+            )
+            pcs = (
+                beyond_pc() if mode == "withdraw" else local_pc(1),
+                local_pc(1).copy(update={"character_id": "friend", "owner_id": 4}),
+            )
+            campaign = Campaign(scope=scope, rules=fixture.turns.rules, operators=[dict(user_id=5, role="host")])
+            await store.provision(campaign, pcs, encounter=fixture)
+            for i, who in enumerate((actor, peer)):
+                check.assertEqual((await invoke(who, 1100 + i, "associate my character"))[0], ASSOCIATED)
+            if mode == "withdraw":
+                await stage_candidate(store, 5, beyond_input(scope, await beyond_export()))
+                stale = (await invoke(actor, 1102, "Refresh my character"))[1]
+                check.assertIsNotNone(stale)
+            if mode == "ready":
+                message, _, post = await invoke(actor, 1103, ARC)
+                check.assertIn("Concentrating", message)
+                post.assert_not_awaited()
+            with patch(dice, side_effect=[9] if shield else []) as draws:
+                message, view, post = await invoke(actor, 1104, phrase)
+                check.assertIn("Waiting", message)
+                check.assertEqual(draws.call_count, int(shield))
+            check.assertEqual(post.await_count, int(mode != "ready"))
+            if post.await_count:
+                check.assertIn("paused", post.await_args.args[0])
+                check.assertNotIn("file", post.await_args.kwargs)
+            check.assertEqual(
+                view.children[0].label, "Shield" if shield else "Release" if mode == "ready" else "Opportunity"
+            )
+            row = await latest()
+            check.assertTrue(row["waiting"])
+            check.assertEqual((await live())["turns"]["current"], 0)
+            check.assertEqual((await live())["grid"]["pieces"][2]["cell"], [3, 6])
+            check.assertEqual((await invoke(actor, 1105, "Show the battle map"))[0], UNAVAILABLE)
+            check.assertEqual((await invoke(peer, 1106, "End my turn"))[0], DENIAL)
+            check.assertEqual((await invoke(peer, 1107, view=view))[0], DENIAL)
+            other = Actor(actor.guild_id, 352 if channel == 351 else 351, actor.user_id)
+            check.assertEqual((await invoke(other, 1108, view=view))[0], DENIAL)
+            view.deadline = 0
+            check.assertEqual((await invoke(actor, 1109, view=view))[0], DENIAL)
+            if mode == "withdraw":
+                check.assertEqual((await invoke(actor, 1110, view=stale))[0], DENIAL)
+            check.assertEqual(await latest(), row)
+            continue
+
+        row = await latest()
+        if mode == "withdraw":
+            check.assertEqual((await invoke(actor, 1111, "Refresh my character"))[0], DENIAL)
+        check.assertEqual((await invoke(actor, 1104, phrase))[0], DENIAL)
+        first = (await invoke(actor, 1112))[1]
+        field = "turns.reactions.orders.0.opponent"
+        await db.dm_combat_state.update_one(key, {"$set": {field: "friend"}})
+        check.assertEqual((await invoke(actor, 1113, view=first))[0], DENIAL)
+        await db.dm_combat_state.update_one(key, {"$set": {field: "same"}})
+        check.assertEqual(await latest(), row)
+        views = [(await invoke(actor, i))[1] for i in (1114, 1115, 1116)]
+        values = {"withdraw": [15, 2], "ready": [15, 2, 12, 1]}.get(mode, [])
+        with patch(dice, side_effect=values) as draws:
+            replies = await asyncio.gather(*(invoke(actor, 1120 + i, view=v) for i, v in enumerate(views[:2])))
+            check.assertEqual(sum(t != DENIAL for t, _, _ in replies), 1)
+            check.assertEqual((await invoke(actor, 1122, view=views[2]))[0], DENIAL)
+            check.assertEqual(draws.call_count, len(values))
+        text, _, post = next(r for r in replies if r[0] != DENIAL)
+        check.assertIn("Decision recorded", text)
+        after = await latest()
+        state = await live()
+        check.assertFalse(after["waiting"])
+        check.assertEqual(after["revision"], row["committed_revision"])
+        check.assertEqual(state["turns"]["current"], int(mode != "reaction"))
+        check.assertEqual(state["turns"]["reacted"], ["same"])
+        check.assertEqual(state["grid"]["pieces"][2]["cell"], [4 if mode == "withdraw" else 3, 6])
+        check.assertEqual(state["targets"][0]["hp"], {"withdraw": 35, "ready": 37}.get(mode, 40))
+        player = (await store.read(actor, scope)).character
+        check.assertEqual(player.hp, 12 if mode == "ready" else 16)
+        check.assertEqual(player.sheet.slots["1"], int(mode == "withdraw"))
+        if shield:
+            check.assertEqual(row["rolls"], after["rolls"])
+            check.assertIn("level 1 slot", text)
+            check.assertNotIn("Attack roll", text)
+        if mode == "reaction":
+            check.assertFalse(state["grid"]["threats"][0]["reaction"])
+            check.assertEqual(state["turns"]["movement"], 15)
+            check.assertEqual(state["grid"]["pieces"][0]["cell"], [1, 6])
+        else:
+            check.assertEqual(len(after["progress"]["expired"]), 4)
+        if mode == "ready":
+            post.assert_not_awaited()
+            check.assertFalse(state["turns"]["reactions"]["held"])
+        else:
+            map_bytes(post)
+            check.assertIn(
+                {"attack": "(3, 6)", "reaction": "(1, 6)", "withdraw": "(4, 6)"}[mode], post.await_args.args[0]
+            )
+            check.assertIn("misses" if shield else "hits", post.await_args.args[0])
+        if mode == "withdraw":
+            preview = (await invoke(actor, 1123, "Refresh my character"))[1]
+            check.assertIn("Applied character v2", (await invoke(actor, 1124, view=preview))[0])
+            check.assertEqual((await live())["turns"], state["turns"])
+    model.complete.assert_not_awaited()
+    print("PASS T18/G08/scoped T30: patrol turns, opportunity, Ready, Shield, maps, T36 and restart", stage)
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -3800,6 +3979,7 @@ async def verify(bot, stage):
     await map_sight_checks(bot, store, stage)
     await reaction_checks(bot, store, stage)
     await sparring_checks(bot, store, stage)
+    await patrol_checks(bot, store, stage)
 
 
 def run(stage):
