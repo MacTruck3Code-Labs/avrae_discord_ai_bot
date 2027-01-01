@@ -32,6 +32,7 @@ from ai_dm.narration import Fact, Narration
 from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
 from ai_dm.refresh import Review
+from ai_dm.reactions import Ticket
 from ai_dm.planning import Block, Plan, Planner
 
 
@@ -92,6 +93,8 @@ class CommandService:
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
         phrase = action.strip().casefold().removesuffix(".")
+        if phrase == "check my reaction" and self.gameplay:
+            return await self.gameplay.decisions.check(actor, grant, interaction_id)
         if phrase == "show the battle map":
             return MapRequest() if self.gameplay else map_delivery.UNAVAILABLE
         if phrase in ("refresh my character", "update my character from d&d beyond", "check my refresh"):
@@ -112,7 +115,7 @@ class CommandService:
             if not isinstance(combat, (CombatAction, EndTurn, Drill, Move)):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
-            if isinstance(decision, Replies):
+            if isinstance(decision, (Replies, Ticket)):
                 return decision
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
@@ -237,6 +240,77 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
 async def defer_component(interaction):
     if not interaction.response.is_done():
         await interaction.response.defer(with_message=True, ephemeral=True)
+
+
+class DecisionView(disnake.ui.View):
+    """Private, single-use, actor-bound controls. Reopen through the slash command after restart."""
+
+    def __init__(self, service, grant, ticket):
+        super().__init__(timeout=120)
+        self.deadline = time.monotonic() + 120
+        for choice in ticket.choices:
+            button = disnake.ui.Button(label=choice.title())
+
+            async def clicked(interaction, button=button, choice=choice):
+                try:
+                    actor = Actor.from_interaction(interaction)
+                    number = interaction.id
+                    if (
+                        actor != grant.actor
+                        or self.is_finished()
+                        or interaction.data.custom_id != button.custom_id
+                        or time.monotonic() >= self.deadline
+                        or not map_delivery.routed(interaction, actor, number)
+                    ):
+                        raise Denied()
+                    self.stop()
+                    await defer_component(interaction)
+                    operation = "setup" if ticket.operator else "dm"
+                    if (
+                        await service.dispatch(actor, operation) != grant
+                        or time.monotonic() >= self.deadline
+                        or not map_delivery.routed(interaction, actor, number)
+                    ):
+                        raise Denied()
+                    result = await service.gameplay.decisions.check(
+                        actor, grant, number, operator=ticket.operator, ticket=ticket, choice=choice
+                    )
+                except Exception:
+                    await private_reply(interaction, DENIAL)
+                    return
+                await decision_reply(interaction, service, actor, number, result)
+
+            button.callback = clicked
+            self.add_item(button)
+
+
+async def decision_reply(interaction, service, actor, number, ticket):
+    decisions = service.gameplay.decisions
+    try:
+        grant = await decisions.dispatch(actor, ticket)
+        if not map_delivery.routed(interaction, actor, number):
+            raise Denied()
+        options = {"view": DecisionView(service, grant, ticket)} if ticket.choices else {}
+        await private_reply(interaction, ticket.message, **options)
+    except Exception:
+        await private_reply(interaction, DENIAL)
+        return
+    delivery = None
+    sent = False
+    try:
+        delivery = await decisions.dispatch(actor, ticket, public=True, claim=True)
+        if delivery:
+            message = await decisions.dispatch(actor, ticket, public=True)
+            if message and map_delivery.routed(interaction, actor, number):
+                await interaction.channel.send(message, allowed_mentions=disnake.AllowedMentions.none())
+                sent = True
+    except Exception:
+        pass
+    if delivery:
+        try:
+            await decisions.finish(delivery, sent)
+        except Exception:
+            pass  # Never automatically resend an ambiguous claim.
 
 
 class RefreshView(disnake.ui.View):
@@ -404,6 +478,8 @@ class ManagedCommands(commands.Cog):
                 raise Denied()
         except Exception:
             message = DENIAL
+        if isinstance(message, Ticket):
+            return await decision_reply(interaction, self.service, actor, number, message)
         if isinstance(message, MapRequest):
             return await map_delivery.requested(interaction, actor, grant, number, self.service.gameplay)
         if isinstance(message, Review):
@@ -466,10 +542,21 @@ class ManagedCommands(commands.Cog):
         attachment: disnake.Attachment = None,
     ):
         try:
-            await interaction.response.defer(ephemeral=True)
             actor = Actor.from_interaction(interaction)
+            number = getattr(interaction, "id", None)
+            await interaction.response.defer(ephemeral=True)
+            if Actor.from_interaction(interaction) != actor or getattr(interaction, "id", None) != number:
+                raise Denied()
             grant = await self.service.dispatch(actor, "setup")
             message = await self.service.setup(actor, grant)
+            if (
+                self.service.gameplay
+                and attachment is None
+                and instruction
+                and instruction.strip().casefold() == "skip pending reaction"
+            ):
+                ticket = await self.service.gameplay.decisions.check(actor, grant, number, operator=True)
+                return await decision_reply(interaction, self.service, actor, number, ticket)
             if instruction is not None or attachment is not None:
                 # No ingestion/download or echo until the corresponding milestone.
                 await private_reply(interaction, message)
