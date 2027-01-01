@@ -189,6 +189,11 @@ class Store:
                     turns.current
                     or turns.round_num != 1
                     or turns.reacted
+                    # Provisioning starts after the opening boundary, with no recorded death save.
+                    or (
+                        isinstance(turns.reactions, initiative.Effects)
+                        and any(pc.character_id == turns.active.character_id and not pc.hp for pc in characters)
+                    )
                     or (
                         isinstance(turns.reactions, initiative.Tactics)
                         and (turns.reactions.held or turns.reactions.disengaged or turns.reactions.slot_users)

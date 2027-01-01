@@ -1,7 +1,7 @@
 """Interleave bounded NPC activations with sparring windows in the same checkpoint."""
 
-from ai_dm import npc, tactics
-from ai_dm.initiative import Patrol, end_turn
+from ai_dm import effects, npc, tactics
+from ai_dm.initiative import Effects, Patrol, end_turn
 from ai_dm.intent import EndTurn
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
@@ -16,9 +16,21 @@ class PatrolEngine(Sparring):
             raise Denied()
         if not isinstance(self.root.request, EndTurn):
             return super().start()
-        if any(not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()):
+        turns = self.scene.turns
+        ending = ()
+        if isinstance(self.profile, Effects):
+            from ai_dm.integrations.avrae import advance
+
+            # Confirm native expiry before consuming outgoing events. Do not move the
+            # durable PC cursor until all intervening NPC windows are settled.
+            ending = turns.due(turns.active, turns.round_num, "end")
+            number, index, expired = advance(self.players[self.root.character_id], turns, tuple(self.players.values()))
+            if expired != {e.event_id for e in (*ending, *turns.due(turns.order[index], number, "start"))}:
+                raise Denied()
+            effects.boundary(self, ending, incoming=False)
+        elif any(not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()):
             raise Denied()
-        self.progress = tactics.PatrolProgress(activations=())
+        self.progress = tactics.PatrolProgress(activations=(), expired=ending)
         self.stack.append(Window(kind="activate", caster=self.root.character_id))
 
     def stage(self, pc):
@@ -100,7 +112,7 @@ class PatrolEngine(Sparring):
 
     def activate(self, frame):
         """One step and one attack at most. Resume only the part after the interrupted boundary."""
-        if any(not s.character.hp for s in self.players.values()):
+        if not isinstance(self.profile, Effects) and any(not s.character.hp for s in self.players.values()):
             self.outcome = "stopped"
             return
         owner = self.root.character_id
@@ -112,8 +124,10 @@ class PatrolEngine(Sparring):
                 if isinstance(result, Block):
                     raise Denied()
                 turns, expired = result
-                self.progress = self.progress.copy(update={"expired": expired})
+                self.progress = self.progress.copy(update={"expired": (*self.progress.expired, *expired)})
                 self.scene = self.scene.copy(update={"turns": turns})
+                if isinstance(self.profile, Effects):
+                    effects.boundary(self, expired, incoming=True)
                 self.outcome = "ended"
                 return
             order = orders[len(done)]

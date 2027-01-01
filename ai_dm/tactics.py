@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import StrictBool
 
 from ai_dm.database.models import Entry, Identifier, Phase, Quantity, Record
-from ai_dm.initiative import Feet, Patrol, Round, Tactics, Timed, authorize_turn, spend
+from ai_dm.initiative import Effects, Event, Feet, Patrol, Round, Tactics, authorize_turn, spend
 from ai_dm.intent import EndTurn, Move, Stance
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
@@ -52,7 +52,7 @@ class Activation(Record):
 
 class PatrolProgress(Progress):
     activations: tuple[Activation, ...]
-    expired: tuple[Timed, ...] = ()
+    expired: tuple[Event, ...] = ()
 
 
 def prepare(state, scene, request, number):
@@ -68,9 +68,13 @@ def prepare(state, scene, request, number):
     facts = scene.facts
     if facts.character_id != key or facts.owner_id != pc.owner_id:
         raise Denied()
-    if not pc.hp or pc.sheet.fails == 3 or (not facts.can_act and not isinstance(request, EndTurn)):
+    # Ending a turn remains the owner's decision, even at zero HP.
+    ending = isinstance(request, EndTurn)
+    if not (ending and isinstance(profile, Effects)) and (
+        not pc.hp or pc.sheet.fails == 3 or turns.has(key, "incapacitated") or (not facts.can_act and not ending)
+    ):
         return Block.PREREQUISITE
-    if scene.blocked() or any(t.effects for t in scene.targets):
+    if scene.blocked() or any(t.defenses() is None for t in scene.targets):
         return Block.INTERRUPT
     duelist = profile.duelist(key)
     path = ()
@@ -174,6 +178,8 @@ def candidates(scene, players, root, progress, window):
     for d in profile.duelists:
         pc = d.pc
         actor = players[pc].character
+        if turns.has(pc, "incapacitated"):
+            continue
         if d.opponent != mover or pc in turns.reacted or pc in window.passed or not actor.hp or actor.sheet.fails == 3:
             continue
         view = scene.for_player(actor.owner_id, pc)

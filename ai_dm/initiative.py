@@ -38,6 +38,25 @@ class Timed(Record):
         return v
 
 
+class Pulse(Timed):
+    """A reviewed, one-shot amount at an explicit PC boundary."""
+
+    kind: Literal["fire", "heal", "buffer", "hazard"]
+    amount: conint(strict=True, ge=1, le=200)
+
+
+class Condition(Timed):
+    kind: Literal["poisoned", "focus", "incapacitated"]
+
+
+class Affinity(Timed):
+    kind: Literal["resist", "immune", "vulnerable"]
+    element: Literal["fire", "lightning", "piercing", "force"]
+
+
+Event = Timed | Pulse | Condition | Affinity
+
+
 class Reactions(Record):
     """Opt-in, closed grid profile. The timeout is a campaign decision, never a button lifetime."""
 
@@ -143,6 +162,12 @@ class Patrol(Tactics):
         super().validate_turn(ids, current, number, rules)
 
 
+class Effects(Patrol):
+    """Opt in to PC boundary effects and mandatory death saves."""
+
+    profile: Literal["effects-v1"]
+
+
 class Turns(Record):
     scope: Scope
     rules: Rules
@@ -155,8 +180,8 @@ class Turns(Record):
     signal_visible: StrictBool = False
     movement: Feet
     reacted: tuple[Identifier, ...]
-    events: tuple[Timed, ...]
-    reactions: Patrol | Tactics | Reactions | None = None
+    events: tuple[Event, ...]
+    reactions: Effects | Patrol | Tactics | Reactions | None = None
 
     @property
     def active(self) -> Seat:
@@ -194,12 +219,17 @@ class Turns(Record):
             raise ValueError("Invalid event roster")
         priorities = set()
         for event in events:
+            if type(event) is not Timed and not isinstance(v["reactions"], Effects):
+                raise ValueError("Unapproved effect timing profile")
             turn = event.round_num, ids.index(event.character_id), event.boundary == "end"
             key = (*turn, event.priority)
             if key in priorities or turn <= (v["round_num"], current, False):
                 raise ValueError("Unresolved simultaneous events or stale expiry")
             priorities.add(key)
         return v
+
+    def has(self, pc: str, kind: str) -> bool:
+        return any(e.character_id == pc and e.kind == kind for e in self.events)
 
     def member(self, owner_id: int, character_id: str) -> Seat:
         for seat in self.order:
@@ -210,7 +240,7 @@ class Turns(Record):
     def replace(self, **changes) -> "Turns":
         return Turns.parse_obj({**self.dict(), **changes})
 
-    def due(self, seat: Seat, number: int, boundary: str) -> tuple[Timed, ...]:
+    def due(self, seat: Seat, number: int, boundary: str) -> tuple[Event, ...]:
         matches = (
             e for e in self.events if (e.character_id, e.round_num, e.boundary) == (seat.character_id, number, boundary)
         )
@@ -233,7 +263,7 @@ def authorize_turn(state: PlayerState, turns: Turns) -> Seat:
 def spend(state: PlayerState, turns: Turns, kind: str) -> tuple[Turns, Cost] | Block:
     seat = authorize_turn(state, turns)
     pc = state.character
-    if not pc.hp or pc.sheet.fails == 3:
+    if not pc.hp or pc.sheet.fails == 3 or turns.has(pc.character_id, "incapacitated"):
         return Block.PREREQUISITE
     if kind == "brace":
         # A voluntary response to the current visible drill signal only. Never a pending interrupt.
@@ -270,12 +300,14 @@ def spend(state: PlayerState, turns: Turns, kind: str) -> tuple[Turns, Cost] | B
 
 def end_turn(
     state: PlayerState, turns: Turns, roster: tuple[PlayerState, ...]
-) -> tuple[Turns, tuple[Timed, ...]] | Block:
+) -> tuple[Turns, tuple[Event, ...]] | Block:
     from ai_dm.integrations.avrae import advance
 
     if authorize_turn(state, turns) != turns.active:
         return Block.TIMING
-    if any(not player.character.hp or player.character.sheet.fails == 3 for player in roster):
+    if not isinstance(turns.reactions, Effects) and any(
+        not player.character.hp or player.character.sheet.fails == 3 for player in roster
+    ):
         return Block.EFFECT  # Never skip a required death save.
     ending = turns.due(turns.active, turns.round_num, "end")
     number, index, expired = advance(state, turns, roster)
