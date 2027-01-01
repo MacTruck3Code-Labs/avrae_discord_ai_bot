@@ -8,6 +8,7 @@ from ai_dm.ingestion import Declaration, MIB
 from ai_dm.permissions import Denied
 
 MIME = {
+    "pdf": ("application/pdf",),
     "txt": ("text/plain",),
     "md": ("text/markdown", "text/plain"),
     "json": ("application/json",),

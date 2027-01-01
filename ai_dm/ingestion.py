@@ -7,17 +7,18 @@ from typing import Literal
 
 from pydantic import constr
 
+from ai_dm import pdf_intake
 from ai_dm.database.models import Identifier, Record
 from ai_dm.integrations.provider import document
 
 MIB = 1024 * 1024
-LIMITS = {"txt": 32 * MIB, "md": 32 * MIB, "json": MIB, "pack": MIB, "manual": 16384}
+LIMITS = {"pdf": 32 * MIB, "txt": 32 * MIB, "md": 32 * MIB, "json": MIB, "pack": MIB, "manual": 16384}
 MAX_PAGES = 2048
 
 
 class Declaration(Record):
     edition: Literal["2014", "2024"]
-    format: Literal["txt", "md", "json", "pack", "manual"]
+    format: Literal["pdf", "txt", "md", "json", "pack", "manual"]
     source_ref: Identifier
     rights: Literal["local-processing"]
     rights_ref: Identifier
@@ -108,6 +109,8 @@ def inspect_source(raw: bytes, kind: str, expected: str | None = None) -> Inspec
     digest = hashlib.sha256(raw).hexdigest()
     if expected is not None and digest != expected:
         raise ValueError("Checksum mismatch")
+    if kind == "pdf":
+        return Inspection(digest, len(raw), pdf_intake.pages(raw))
     text = raw.decode("utf-8")
     if kind in ("json", "pack"):
         pages = _structured(text, kind == "pack")

@@ -111,7 +111,7 @@ async def _library_reply(interaction, service, grant, number, status, *, staged=
         message += (
             "\nOnly upload material you may process locally and share with Discord. "
             "Attach a file with instruction `stage EDITION FORMAT SOURCE_REF local-processing RIGHTS_REF`. "
-            "Use txt, md, json or pack. Use the private host CLI for manual entries or large files."
+            "Use pdf, txt, md, json or pack. Use the private host CLI for manual entries or large files."
         )
     if await library.recent(grant) != rows:
         raise Denied()
