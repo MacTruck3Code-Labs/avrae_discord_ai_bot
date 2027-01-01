@@ -95,6 +95,8 @@ def validate_roster(scene, roster):
         view = scene.for_player(pc.owner_id, pc.character_id)
         if (
             scene.turns.member(pc.owner_id, pc.character_id) != seat
+            # Missing mandatory sight facts cannot silently remove a possible nested decision.
+            or any(view.permits_actor(other.character_id) is None for other in scene.turns.order)
             or state.rules != scene.turns.rules
             or state.scope != scene.turns.scope
             or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules)
@@ -216,7 +218,8 @@ class Coordinator:
         result = []
         for key, state in self.players.items():
             pc = state.character
-            facts = self.scene.for_player(pc.owner_id, key).facts
+            observer = self.scene.for_player(pc.owner_id, key)
+            facts = observer.facts
             if (
                 not pc.hp
                 or pc.sheet.fails == 3
@@ -235,7 +238,7 @@ class Coordinator:
                     continue
             else:
                 line = board.line(grid.locate(key), grid.locate(top.caster))
-                if not line.direct or line.feet > 60:
+                if observer.permits_actor(top.caster) is not True or not line.direct or line.feet > 60:
                     continue
             result.append(key)
         return tuple(result)

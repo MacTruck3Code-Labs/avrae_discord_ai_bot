@@ -129,7 +129,11 @@ def project(scene: "Encounter") -> PartyMap | None:
     terrain = PartyMap(origin=chart.origin, rows=chart.rows, tokens=())
     seats = {seat.character_id: seat for seat in scene.turns.order}
     listed = {marker.actor for marker in chart.markers if marker.label != "Goblin"}
-    if not seats.keys() <= listed or any(seat.visible is not True for seat in seats.values()):
+    if (
+        not seats.keys() <= listed
+        or any(seat.visible is not True for seat in seats.values())
+        or any(view.permits_actor(pc) is not True for view in (scene, *scene.others) for pc in seats)
+    ):
         return terrain
     origins = tuple(scene.grid.locate(pc) for pc in seats)
     if not known.issuperset(origins):

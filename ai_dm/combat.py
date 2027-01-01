@@ -35,6 +35,13 @@ class View(Record):
     clear_path: StrictBool | None = Field(...)
     area_complete: StrictBool | None = Field(...)
 
+    def permits_actor(self, character_id: str) -> bool | None:
+        """A PC subject can restrict seat visibility. No subject means no additional restriction."""
+        for subject in self.facts.subjects:
+            if subject.instance_id == character_id:
+                return subject.visible if subject.target == "partner" else None
+        return True
+
     def match(self, aim: Subject) -> Subject | None:
         candidates = [s for s in self.facts.subjects if s.target == aim.target]
         if len(candidates) == 1 and candidates[0].instance_id == aim.instance_id:
@@ -104,7 +111,10 @@ class Encounter(View):
             return False
         if not self.turns:
             return True
-        if self.turns.member(self.facts.owner_id, self.facts.character_id).visible is not True:
+        actor = self.facts.character_id
+        if self.turns.member(self.facts.owner_id, actor).visible is not True:
+            return False
+        if any(view.permits_actor(actor) is not True for view in (self, *self.others)):
             return False
         if not self.grid:
             return True
@@ -573,7 +583,10 @@ class TurnEntry(Entry):
             or v["previous_phase_id"]
             or v["rolls"]
             or v["costs"] != expected
-            or v["rules"].edition != "2014"
+            or (
+                v["rules"].edition != "2014"
+                and not (v["rules"].edition == "2024" and isinstance(v["request"], EndTurn) and v["grid_bound"])
+            )
             or v["committed_revision"] != v["revision"] + 1
             or v["phase"] != Phase(action_id=f'combat:{v["interaction_id"]}', phase_id="resolve")
             or (v["active_id"] == v["character_id"]) != (kind != "brace")
@@ -588,6 +601,7 @@ class TurnEntry(Entry):
             not turns
             or self.scope != turns.scope
             or self.rules != turns.rules
+            or (self.rules.edition == "2024" and (not turns.reactions or not encounter.grid))
             or self.encounter_id != turns.encounter_id
             or self.actor_id != encounter.facts.owner_id
             or self.character_id != encounter.facts.character_id
