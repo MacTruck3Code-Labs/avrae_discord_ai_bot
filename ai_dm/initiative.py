@@ -1,4 +1,4 @@
-"""2014 synthetic initiative. Only reviewed local fixtures supply order, grants and timing."""
+"""Synthetic initiative with opt-in versioned reactions. Reviewed fixtures supply order, grants and timing."""
 
 from typing import Literal
 
@@ -38,6 +38,14 @@ class Timed(Record):
         return v
 
 
+class Reactions(Record):
+    """Opt-in, closed grid profile. The timeout is a campaign decision, never a button lifetime."""
+
+    version: Literal["reactions-v1"]
+    auto_decline_seconds: conint(strict=True, ge=1, le=86400) | None = Field(...)
+    shielded: tuple[Identifier, ...] = ()
+
+
 class Turns(Record):
     scope: Scope
     rules: Rules
@@ -51,6 +59,7 @@ class Turns(Record):
     movement: Feet
     reacted: tuple[Identifier, ...]
     events: tuple[Timed, ...]
+    reactions: Reactions | None = None
 
     @property
     def active(self) -> Seat:
@@ -61,7 +70,15 @@ class Turns(Record):
         order, current = v["order"], v["current"]
         ids = [seat.character_id for seat in order]
         if (
-            v["rules"].edition != "2014"
+            (v["rules"].edition != "2014" and not v["reactions"])
+            or (
+                v["reactions"]
+                and (
+                    len(order) > 4
+                    or not set(v["reactions"].shielded) <= set(v["reacted"])
+                    or len(set(v["reactions"].shielded)) != len(v["reactions"].shielded)
+                )
+            )
             or not 1 <= len(order) <= 16
             or current >= len(order)
             or any(a.initiative < b.initiative for a, b in zip(order, order[1:]))
@@ -167,8 +184,12 @@ def end_turn(
     ordered = ending + turns.due(incoming, number, "start")
     if expired != {e.event_id for e in ordered}:
         raise Denied()
+    profile = turns.reactions
+    if profile:
+        profile = profile.copy(update={"shielded": tuple(k for k in profile.shielded if k != incoming.character_id)})
     return (
         turns.replace(
+            reactions=profile,
             round_num=number,
             current=index,
             action=True,

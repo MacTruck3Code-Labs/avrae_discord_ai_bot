@@ -10,6 +10,7 @@ from ai_dm.narration import Narration, narrate
 from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, Grant, authorize
 from ai_dm.planning import Block
+from ai_dm.reactions import Ticket
 
 if TYPE_CHECKING:
     from ai_dm.database.store import Store
@@ -34,6 +35,10 @@ class GameplayService:
         self._store = store
         self._narrator = narrator
 
+    @property
+    def decisions(self):
+        return self._store.decisions
+
     async def reserve_combat(
         self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move, interaction_id: int
     ) -> None:
@@ -41,9 +46,9 @@ class GameplayService:
 
     async def execute(
         self, actor: Actor, grant: Grant, request: Explore | CombatAction | Drill | EndTurn | Move, interaction_id: int
-    ) -> Replies | Block:
+    ) -> Replies | Block | Ticket:
         result = await self._store.play(actor, grant, request, interaction_id)
-        if isinstance(result, Block):
+        if isinstance(result, (Block, Ticket)):
             return result
         entry, private, observable = result
         party = await narrate(observable, self._narrator) if observable else None

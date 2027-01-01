@@ -8,7 +8,8 @@ from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
-from ai_dm.database import inventory
+from ai_dm.database import inventory, interrupts
+from ai_dm.reactions import Ticket
 from ai_dm.database.models import (
     Campaign,
     CampaignState,
@@ -63,6 +64,8 @@ def _request_key(request: CombatAction | Drill | EndTurn | Move) -> dict:
     # Other closed actions have one legal subject per kind. A movement kind alone could authorize another route.
     if isinstance(request, Move):
         return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
+    if isinstance(request, CombatAction):
+        return {"kind": request.kind, "target": request.target}
     return {"kind": request.kind}
 
 
@@ -117,6 +120,7 @@ class Store:
     def __init__(self, db: AsyncIOMotorDatabase):
         self._db = db
         self.authority = MongoAuthority(db)
+        self.decisions = interrupts.Decisions(self)
 
     @classmethod
     async def open(cls, db: AsyncIOMotorDatabase) -> "Store":
@@ -423,7 +427,11 @@ class Store:
         expected: Grant,
         request: Explore | CombatAction | Drill | EndTurn | Move,
         interaction_id: int,
-    ) -> tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None] | Block:
+    ) -> (
+        tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None]
+        | Block
+        | Ticket
+    ):
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
@@ -504,6 +512,8 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
+            if fighting and scene.turns and scene.turns.reactions and isinstance(request, CombatAction):
+                return await interrupts.begin(self, campaign, state, scene, request, interaction_id, session)
             if isinstance(request, (EndTurn, Drill, Move)):
                 roster = ()
                 if scene.turns and isinstance(request, EndTurn):
@@ -583,7 +593,12 @@ class Store:
             {
                 **query,
                 "encounter_id": scene.encounter_id,
-                "turns": scene.turns.dict(),
+                # Old v1 documents predate the optional reactions field.
+                "turns": (
+                    scene.turns.dict()
+                    if scene.turns.reactions
+                    else {"$in": [scene.turns.dict(), scene.turns.dict(exclude={"reactions"})]}
+                ),
                 "grid": scene.grid.dict() if scene.grid else None,
             },
             {"$set": {**changes, "turns": turns.dict()}},
@@ -903,7 +918,12 @@ class Store:
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
             campaign, pc = await self._player(actor, scope, session)
-            if campaign.revision != grant.revision or not pc.sheet or pc.character_id != grant.character_id:
+            if (
+                campaign.pending
+                or campaign.revision != grant.revision
+                or not pc.sheet
+                or pc.character_id != grant.character_id
+            ):
                 raise Denied()
             row = await self._db.dm_combat_state.find_one(
                 _scene_query(scope, actor.user_id, pc.character_id, True), {"_id": 0}, session=session

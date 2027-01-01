@@ -3075,6 +3075,466 @@ async def map_sight_checks(bot, store, stage):
     print("PASS T37:", stage, "masked ray, private ally relocation and hidden attacker movement")
 
 
+def reaction_scene(scope, edition, *, public=True, timeout=None, nested=False):
+    from ai_dm.combat import Encounter
+
+    scene = mapped_desk(scope).dict()
+    rules = dict(edition=edition, release_id=RULES.release_id)
+    scene["public_result"] = public
+    scene["turns"].update(rules=rules, reactions=dict(version="reactions-v1", auto_decline_seconds=timeout))
+    scene["grid"]["pieces"][2]["cell"] = (8, 6)
+    if nested:
+        third = dict(scene["others"][0])
+        third["facts"] = dict(third["facts"], character_id="watcher", owner_id=7)
+        scene["others"] = (*scene["others"], third)
+        scene["turns"]["order"] += (dict(scene["turns"]["order"][1], character_id="watcher", owner_id=7),)
+        scene["grid"]["pieces"] += (dict(actor="watcher", cell=(2, 10)),)
+    for view in (scene, *scene["others"]):
+        facts = view["facts"]
+        key = facts["character_id"]
+        facts["prepared"] = {"same": ("fireball",), "friend": ("shield", "counterspell"), "watcher": ("counterspell",)}[
+            key
+        ]
+        aim = facts["subjects"][0]
+        facts["subjects"] = (aim, dict(aim, target="partner", instance_id="friend"))
+        manifest = facts["manifest"]
+        manifest["rules"] = manifest["sources"][0]["rules"] = rules
+        fire, bolt = manifest["definitions"]
+        fire.update(rules=rules, interrupts=("pre_cast",))
+        if edition == "2024":
+            fire["resolution"]["effect_id"] = "fireball-2024-v1"
+        bolt.update(rules=rules, target="partner", interrupts=("hit",))
+    return Encounter.parse_obj(scene)
+
+
+async def observer_checks(bot, store, stage, send, click):
+    """T14/T16/T17. A clear ray and public seat never override a particular observer's restriction."""
+    from itertools import product
+    from unittest.mock import patch
+
+    from ai_dm.combat import Encounter
+
+    db = bot.mdb
+    cases = product(("2014", "2024"), (False, True), (False, None, True))
+    for channel, (edition, nested, visible) in enumerate(cases, 320):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"observer-{channel}")
+        actor, peer, watcher = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4, 7))
+        key = {"facts.manifest.scope": scope.dict()}
+        field = "others.1.facts.subjects.1.visible"
+        request = "I attack my sparring partner with my Spark Lance." if nested else "I cast Fireball at the goblin."
+        end = "I end my turn."
+        denied = (DENIAL, None, None)
+
+        async def visibility(value):
+            await db.dm_combat_state.update_one(key, {"$set": {field: value}})
+
+        async def live():
+            return await db.dm_combat_state.find_one(key, {"_id": 0})
+
+        if stage == "before":
+            raw = reaction_scene(scope, edition, nested=True).dict()
+            raw["others"][0]["facts"]["prepared"] = ("shield", "fireball")
+            raw["others"][1]["facts"]["subjects"][1]["visible"] = visible
+            raw["party_map"]["markers"] += (dict(actor="watcher", label="Ally"),)
+            scene = Encounter.parse_obj(raw)
+            check.assertTrue(scene.board().line(scene.grid.locate("watcher"), scene.grid.locate("friend")).direct)
+            player = local_pc(1).dict()
+            player["staged"].update(slots={"1": 1, "3": 2}, max_slots={"1": 1, "3": 2})
+            pcs = tuple(
+                Character.parse_obj({**player, "owner_id": s.owner_id, "character_id": s.character_id})
+                for s in scene.turns.order
+            )
+            await store.provision(Campaign(scope=scope, rules=scene.turns.rules, operators=()), pcs, encounter=scene)
+            for n, who in enumerate((actor, peer, watcher)):
+                inter = synthetic_interaction(
+                    bot.get_cog("ManagedCommands"), who, 900 + n, action="associate my character"
+                )
+                await bot.get_slash_command("avrae-dm").invoke(inter)
+                inter.followup.send.assert_awaited_once_with(ASSOCIATED, ephemeral=True)
+                if who == watcher:
+                    _, legend, _ = map_bytes(inter.channel.send)
+                    check.assertEqual("Ally (1, 12)" in legend, visible is True)
+            if not nested:
+                check.assertEqual((await send(actor, 903, end))[0], "You ended your turn in round 1.")
+            before = await live()
+            rolls = [] if visible is None else [9] if nested else [1] * 11 if not visible else []
+            with patch("d20.expression.random.randrange", side_effect=rolls) as draws:
+                reply = await send(actor if nested else peer, 904, request)
+                if visible is None:
+                    check.assertEqual(reply, denied)
+                    check.assertEqual(await live(), before)
+                elif nested:
+                    check.assertEqual(bool(reply[2]), visible)
+                    controls = (await send(peer, 905))[1]
+                    check.assertEqual(controls.children[0].label, "Shield")
+                    check.assertIsNone((await click(peer, 906, controls))[2])
+                else:
+                    check.assertEqual(bool(reply[2]), visible)
+                    check.assertIn("Waiting" if visible else "Fireball resolved", reply[0])
+                check.assertEqual(draws.call_count, len(rolls))
+            if visible:
+                # Revoke after the private projection, before transport dispatch.
+                original = store.decisions.check
+
+                async def revoke(*args, **kwargs):
+                    result = await original(*args, **kwargs)
+                    await visibility(False)
+                    return result
+
+                with patch.object(store.decisions, "check", side_effect=revoke):
+                    check.assertEqual(await send(watcher, 907), denied)
+                await visibility(True)
+                check.assertEqual(await send(actor if nested else peer, 908, end), denied)
+            else:
+                check.assertEqual(await send(watcher, 907), denied)
+            continue
+
+        state = await live()
+        check.assertEqual((await store.read(watcher, scope)).character.sheet.slots["3"], 2)
+        check.assertNotIn("watcher", state["turns"]["reacted"])
+        check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+        if visible is None:
+            check.assertEqual(await send(watcher, 910), denied)
+            check.assertTrue(state["turns"]["action"])
+            check.assertEqual((await store.read(actor, scope)).character.sheet.counters[0].value, 1)
+            check.assertEqual((await store.read(peer, scope)).character.sheet.slots, {"1": 1, "3": 2})
+            continue
+        if visible:
+            text, controls, post = await send(watcher, 911)
+            check.assertIn("Counterspell", text)
+            check.assertIsNone(post)
+            check.assertEqual(await send(actor if nested else peer, 912, end), denied)
+            await visibility(None)
+            with patch("d20.expression.random.randrange", side_effect=AssertionError) as draws:
+                check.assertEqual(await click(watcher, 913, controls), denied)
+                check.assertEqual(await send(watcher, 914), denied)
+                draws.assert_not_called()
+            await visibility(True)
+            check.assertEqual(await live(), state)
+            controls = (await send(watcher, 915))[1]
+            dispatch = store.decisions.dispatch
+
+            async def hide_after_claim(*args, **kwargs):
+                result = await dispatch(*args, **kwargs)
+                if kwargs.get("claim") and result:
+                    await visibility(False)
+                return result
+
+            with patch.object(store.decisions, "dispatch", side_effect=hide_after_claim), patch(
+                "d20.expression.random.randrange", side_effect=[] if nested else [1] * 11
+            ) as draws:
+                text, _, post = await click(watcher, 916, controls, 1)
+                check.assertIn("Decision recorded", text)
+                check.assertIsNone(post)
+                check.assertEqual(draws.call_count, 0 if nested else 11)
+            check.assertEqual(await send(watcher, 917), denied)
+            await visibility(True)
+            check.assertIsNone((await send(actor if nested else peer, 918))[2])
+        else:
+            check.assertEqual(await send(watcher, 911), denied)
+            check.assertEqual(
+                await db.dm_outbox.count_documents(
+                    {**scope.query(), "phase.action_id": "combat:904", "public_result": True}
+                ),
+                0,
+            )
+        current = await live()
+        check.assertEqual(current["turns"]["reacted"], ["friend"] if nested else [])
+        check.assertEqual(current["turns"]["reactions"]["shielded"], ["friend"] if nested else [])
+        check.assertEqual(
+            (await store.read(peer, scope)).character.sheet.slots, {"1": 0 if nested else 1, "3": 2 if nested else 1}
+        )
+        check.assertEqual((await store.read(watcher, scope)).character.sheet.slots["3"], 2)
+        check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+        check.assertEqual(current["targets"][0]["hp"], 40 if nested else 24)
+        with patch("d20.expression.random.randrange", side_effect=AssertionError) as draws:
+            message, _, public = await send(actor if nested else peer, 920, end)
+            check.assertEqual(message, "You ended your turn in round 1.")
+            check.assertEqual(bool(public), nested or visible)
+            draws.assert_not_called()
+        turns = (await live())["turns"]
+        check.assertEqual(turns["current"], 1 if nested else 2)
+        check.assertTrue(turns["action"])
+        check.assertFalse(turns["reacted"] or turns["reactions"]["shielded"])
+        check.assertEqual(await send(actor if nested else peer, 920, end), denied)
+        check.assertEqual((await live())["turns"], turns)
+    print("PASS T14/T16/T17: both editions, observer sight, nested decisions, turn receipts, Shield expiry", stage)
+
+
+async def reaction_checks(bot, store, stage):
+    """T14/T16/T17/T36. Only registered slash commands and actual private button dispatch."""
+    from unittest.mock import patch
+
+    from ai_dm.map_delivery import UNAVAILABLE
+    from ai_dm.stage_refresh import stage as stage_candidate
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    model = SimpleNamespace(complete=AsyncMock(side_effect=AssertionError))
+    cog.service.provider = model
+    cog.service.gameplay = GameplayService(store, narrator=model)
+    dice = "d20.expression.random.randrange"
+    ask = "Check my reaction"
+    attack = "I attack my sparring partner with my Spark Lance."
+    cast = "I cast Fireball at the goblin."
+    wait = "Play is paused for a decision. Check privately with `/avrae-dm action:Check my reaction`."
+
+    async def send(who, number, phrase=ask, setup=False, failure=False):
+        opts = {"instruction": phrase} if setup else {"action": phrase}
+        inter = synthetic_interaction(cog, who, number, **opts)
+        if failure:
+            inter.channel.send.side_effect = TimeoutError
+        await bot.get_slash_command("avrae-setup" if setup else "avrae-dm").invoke(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+        return inspect(inter)
+
+    def inspect(inter):
+        inter.followup.send.assert_awaited_once()
+        call = inter.followup.send.await_args
+        check.assertTrue(call.kwargs["ephemeral"])
+        public = None
+        if inter.channel.send.await_count:
+            inter.channel.send.assert_awaited_once()
+            post = inter.channel.send.await_args
+            check.assertEqual(set(post.kwargs), {"allowed_mentions"})
+            public = post.args[0]
+            check.assertIn(
+                public,
+                (
+                    wait,
+                    "A party member ends their turn.",
+                    "A party member begins casting Fireball. The spell dissipates.",
+                    "A party member casts Fireball. The blast catches the targeted goblin.",
+                    "A party member fires a Spark Lance. It misses their sparring partner.",
+                    "A party member fires a Spark Lance. It hits their sparring partner.",
+                ),
+            )
+        return call.args[0], call.kwargs.get("view"), public
+
+    async def click(who, number, view, index=0, forged=False):
+        button = view.children[index]
+        inter = synthetic_interaction(cog, who, number)
+        inter.data.custom_id = "forged" if forged else button.custom_id
+        await view._scheduled_task(button, inter)
+        return inspect(inter)
+
+    for channel, edition in ((301, "2014"), (302, "2024"), (303, "2014"), (304, "2024"), (305, "2014"), (306, "2024")):
+        scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"decision-{channel}")
+        actor, peer, watcher, host = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4, 7, 5))
+        key = {"facts.manifest.scope": scope.dict()}
+        fixture = reaction_scene(
+            scope, edition, public=channel != 304, timeout=3600 if channel == 306 else None, nested=channel == 301
+        )
+
+        async def current():
+            return await db.dm_action_journal.find_one(
+                {**scope.query(), "version": "reactions-v1"}, sort=[("revision", -1)]
+            )
+
+        async def scene():
+            return await db.dm_combat_state.find_one(key)
+
+        async def sheet(who):
+            return (await store.read(who, scope)).character.sheet
+
+        if stage == "before":
+            player = local_pc(1).dict()
+            player["staged"].update(slots={"1": 1, "3": 2}, max_slots={"1": 1, "3": 2})
+            pcs = [
+                Character.parse_obj({**player, "character_id": s.character_id, "owner_id": s.owner_id})
+                for s in fixture.turns.order
+            ]
+            if channel == 301:
+                source = beyond_pc().dict()
+                source["staged"]["beyond"].update(playable=("spark_lance",), attacks=("Spark Lance",))
+                pcs[0] = Character.parse_obj(source)
+            campaign = Campaign(
+                scope=scope, rules=fixture.turns.rules, operators=[dict(user_id=host.user_id, role="host")]
+            )
+            await store.provision(campaign, tuple(pcs), encounter=fixture)
+            for n, who in enumerate((actor, peer, watcher)[: len(pcs)]):
+                inter = synthetic_interaction(cog, who, 800 + n, action="associate my character")
+                await bot.get_slash_command("avrae-dm").invoke(inter)
+                check.assertEqual(inter.followup.send.await_args.args, (ASSOCIATED,))
+            if channel == 301:
+                await stage_candidate(store, host.user_id, beyond_input(scope, await beyond_export()))
+                stale = (await send(actor, 803, "Refresh my character"))[1]
+            lance = channel in (301, 304, 305)
+            with patch(dice, side_effect=[9] if lance else []) as draws:
+                text, controls, notice = await send(actor, 804, attack if lance else cast, failure=channel == 303)
+                check.assertIn("Waiting", text)
+                check.assertIsNone(controls)
+                check.assertEqual(notice, None if channel == 304 else wait)
+                check.assertEqual(draws.call_count, int(lance))
+            row = await current()
+            check.assertTrue(row["waiting"])
+            check.assertEqual(row["eligible"], ["friend"])
+            check.assertEqual(row["owners"], [peer.user_id])
+            check.assertEqual(row["choices"], ["shield" if lance else "counterspell", "decline"])
+            check.assertEqual(len(row["rolls"]), int(lance))
+            check.assertFalse((await scene())["turns"]["action"])
+            check.assertEqual((await scene())["turns"]["current"], 0)
+            check.assertEqual((await scene())["targets"][0]["hp"], 40)
+            check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+            check.assertEqual((await sheet(peer)).slots, {"1": 1, "3": 2})
+            if not lance:
+                check.assertEqual((await sheet(actor)).slots["3"], 1 if edition == "2014" else 2)
+            check.assertEqual((await send(actor, 805, "I end my turn."))[0], DENIAL)
+            check.assertEqual((await send(actor, 804, attack if lance else cast))[0], DENIAL)
+            check.assertEqual((await send(actor, 806, "Show the battle map")), (UNAVAILABLE, None, None))
+            text, view, notice = await send(peer, 807)
+            check.assertIsNone(notice)
+            check.assertIn("Shield" if lance else "Counterspell", text)
+            check.assertNotIn("roll", text)
+            check.assertEqual([b.label for b in view.children], [row["choices"][0].title(), "Decline"])
+            for who, forge in (
+                (actor, False),
+                (Actor(peer.guild_id, 302 if channel == 301 else 301, 4), False),
+                (peer, True),
+            ):
+                check.assertEqual(await click(who, 808, view, forged=forge), (DENIAL, None, None))
+            if channel == 301:
+                check.assertEqual((await send(actor, 809, "Refresh my character"))[0], DENIAL)
+                check.assertEqual((await click(actor, 810, stale))[0], DENIAL)
+                check.assertEqual((await send(watcher, 811))[0], DENIAL)
+                # The response writes the reaction and slot, then fails at the final journal replacement.
+                # The suspended attack and its committed roll must survive intact.
+                fault = (await send(peer, 814))[1]
+                with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError):
+                    check.assertEqual((await click(peer, 815, fault))[0], DENIAL)
+                check.assertEqual(await current(), row)
+                check.assertEqual((await sheet(peer)).slots["1"], 1)
+                check.assertFalse((await scene())["turns"]["reacted"])
+                text, _, public = await click(peer, 812, view)
+                check.assertIn("reaction", text)
+                check.assertIsNone(public)
+                nested = await current()
+                check.assertEqual([w["kind"] for w in nested["stack"]], ["hit", "shield"])
+                check.assertEqual(nested["eligible"], ["watcher"])
+                check.assertEqual(nested["rolls"], row["rolls"])
+                check.assertEqual((await sheet(peer)).slots["1"], 0)
+                check.assertEqual((await send(actor, 813, "Refresh my character"))[0], DENIAL)
+                check.assertEqual((await click(peer, 812, view))[0], DENIAL)
+            elif channel == 305:
+                check.assertEqual((await send(actor, 809, "skip pending reaction", setup=True))[0], DENIAL)
+                skip = (await send(host, 810, "skip pending reaction", setup=True))[1]
+                check.assertEqual((await click(peer, 811, skip))[0], DENIAL)
+                revoked = (await send(host, 813, "skip pending reaction", setup=True))[1]
+                await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": []}})
+                check.assertEqual((await click(host, 814, revoked))[0], DENIAL)
+                await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": campaign.dict()["operators"]}})
+                with patch(dice, side_effect=[3]):
+                    check.assertIn("hits", (await click(host, 812, skip))[2])
+                check.assertEqual((await current())["response"], dict(by=5, pc="friend", choice="skip"))
+            else:
+                check.assertEqual(await current(), row)
+            continue
+
+        row = await current()
+        if channel == 305:
+            check.assertFalse(row["waiting"])
+            check.assertEqual((await store.read(peer, scope)).character.hp, 12)
+            check.assertEqual((await sheet(peer)).slots["1"], 1)
+            continue
+        check.assertTrue(row["waiting"])
+        if channel == 301:
+            check.assertEqual((await send(actor, 820, "Refresh my character"))[0], DENIAL)
+            check.assertEqual((await sheet(actor)).beyond.version, 1)
+            check.assertEqual((await sheet(actor)).counters[0].value, 0)
+            check.assertEqual((await sheet(peer)).slots["1"], 0)
+            check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+            view = (await send(watcher, 821))[1]
+            with patch(dice, side_effect=AssertionError) as draws:
+                check.assertIn("misses", (await click(watcher, 822, view, 1))[2])
+                draws.assert_not_called()
+            check.assertEqual((await current())["rolls"], row["rolls"])
+            check.assertEqual((await scene())["turns"]["reactions"]["shielded"], ["friend"])
+            check.assertIn("Attack roll 14", (await send(actor, 823))[0])
+            preview = (await send(actor, 824, "Refresh my character"))[1]
+            check.assertIn("Applied character v2", (await click(actor, 825, preview))[0])
+            check.assertEqual((await sheet(actor)).counters[0].value, 1)
+            check.assertEqual((await sheet(peer)).slots["1"], 0)
+            check.assertEqual((await scene())["turns"]["reactions"]["shielded"], ["friend"])
+        elif channel == 306:
+            expired = (await send(peer, 823))[1]
+            with patch("ai_dm.database.interrupts._clock", return_value=row["deadline"]):
+                check.assertEqual((await click(peer, 824, expired))[0], DENIAL)
+            check.assertEqual(await current(), row)
+            with patch("ai_dm.database.interrupts._clock", return_value=row["deadline"]), patch(
+                dice, side_effect=[1] * 11
+            ) as draws:
+                check.assertIn("blast", (await send(actor, 826))[2])
+                check.assertEqual(draws.call_count, 11)
+            check.assertEqual((await current())["response"]["choice"], "timeout")
+            check.assertEqual((await sheet(peer)).slots["3"], 2)
+        else:
+            view, second, late = [(await send(peer, n))[1] for n in (830, 831, 832)]
+            # Neither a foreign interaction ID nor an old opening can select the active response.
+            reused = (await send(peer, 839))[1]
+            check.assertEqual((await click(peer, 804, reused))[0], DENIAL)
+            check.assertEqual(await current(), row)
+            original = (await scene())["targets"][0]["hp"]
+            await db.dm_combat_state.update_one(key, {"$inc": {"targets.0.hp": -1}})
+            check.assertEqual(await send(peer, 840), (DENIAL, None, None))
+            await db.dm_combat_state.update_one(key, {"$set": {"targets.0.hp": original}})
+            await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.components_available": False}})
+            check.assertEqual((await click(peer, 833, view))[0], DENIAL)
+            check.assertEqual((await send(peer, 834))[0], DENIAL)
+            check.assertEqual(row, await current())
+            await db.dm_combat_state.update_one(key, {"$set": {"others.0.facts.components_available": True}})
+            third = (await send(peer, 835))[1]
+            dispatch = store.decisions.dispatch
+
+            async def revoke_after_claim(*args, **kwargs):
+                result = await dispatch(*args, **kwargs)
+                if channel == 302 and kwargs.get("claim") and result:
+                    await db.dm_combat_state.update_one(key, {"$set": {"public_result": False}})
+                return result
+
+            with patch.object(store.decisions, "dispatch", side_effect=revoke_after_claim), patch(
+                dice, side_effect=[0] if channel == 302 else []
+            ) as draws:
+                replies = await asyncio.gather(click(peer, 836, second), click(peer, 837, third))
+                check.assertEqual(sum(t[0] != DENIAL for t in replies), 1)
+                check.assertEqual((await click(peer, 838, late))[0], DENIAL)
+                check.assertEqual(draws.call_count, int(channel == 302))
+            check.assertEqual((await scene())["turns"]["reacted"], ["friend"])
+            if channel == 304:
+                check.assertTrue(all(t[2] is None for t in replies))
+                check.assertEqual((await sheet(peer)).slots["1"], 0)
+                check.assertEqual((await store.read(peer, scope)).character.hp, 16)
+            else:
+                check.assertEqual((await current())["outcome"], "countered")
+                check.assertEqual((await sheet(actor)).slots["3"], 1 if channel == 303 else 2)
+                check.assertEqual((await sheet(peer)).slots["3"], 1)
+                check.assertEqual((await scene())["targets"][0]["hp"], 40)
+                check.assertEqual(sum(bool(t[2]) for t in replies), int(channel == 303))
+                if channel == 302:
+                    check.assertEqual(await send(actor, 841), (DENIAL, None, None))
+                    await db.dm_combat_state.update_one(key, {"$set": {"public_result": True}})
+                check.assertIsNone((await send(actor, 842))[2])
+                check.assertEqual(await db.dm_outbox.count_documents({**scope.query(), "status": "uncertain"}), 1)
+        check.assertIsNone((await db.dm_campaigns.find_one(scope.query()))["pending"])
+        if channel in (301, 302, 303, 304):
+            check.assertEqual((await scene())["turns"]["reacted"], ["friend"])
+            saved = await sheet(peer)
+            text, _, post = await send(actor, 843, "I end my turn.")
+            check.assertEqual(text, "You ended your turn in round 1.")
+            check.assertEqual(bool(post), channel != 304)
+            turns = (await scene())["turns"]
+            check.assertEqual(turns["current"], 1)
+            check.assertFalse(turns["reacted"] or turns["reactions"]["shielded"])
+            check.assertEqual(await sheet(peer), saved)
+            check.assertEqual(await send(actor, 844, "I end my turn."), (BLOCKED, None, None))
+            check.assertEqual((await scene())["turns"], turns)
+    await observer_checks(bot, store, stage, send, click)
+    model.complete.assert_not_awaited()
+    print(
+        "PASS T14/T16/T17/T36: registered decisions, scoped restart, edition windows, nested costs, skip and timeout",
+        stage,
+    )
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -3108,6 +3568,7 @@ async def verify(bot, stage):
     await spatial_dispatch_checks(bot, store, stage)
     await map_checks(bot, store, stage)
     await map_sight_checks(bot, store, stage)
+    await reaction_checks(bot, store, stage)
 
 
 def run(stage):

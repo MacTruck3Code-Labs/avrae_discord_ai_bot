@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, ValidationError, conint, root_validator, validator
 
-from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
+from ai_dm.database.models import Character, Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
 from ai_dm.initiative import Round, Timed, Turns, authorize_turn, end_turn, spend
 from ai_dm.intent import CombatAction, Drill, EndTurn, Move
 from ai_dm.narration import Fact
@@ -34,6 +34,13 @@ class View(Record):
     caster_effects: tuple[Identifier, ...]
     clear_path: StrictBool | None = Field(...)
     area_complete: StrictBool | None = Field(...)
+
+    def permits_actor(self, character_id: str) -> bool | None:
+        """A PC subject can restrict seat visibility. No subject means no additional restriction."""
+        for subject in self.facts.subjects:
+            if subject.instance_id == character_id:
+                return subject.visible if subject.target == "partner" else None
+        return True
 
     def match(self, aim: Subject) -> Subject | None:
         candidates = [s for s in self.facts.subjects if s.target == aim.target]
@@ -104,7 +111,10 @@ class Encounter(View):
             return False
         if not self.turns:
             return True
-        if self.turns.member(self.facts.owner_id, self.facts.character_id).visible is not True:
+        actor = self.facts.character_id
+        if self.turns.member(self.facts.owner_id, actor).visible is not True:
+            return False
+        if any(view.permits_actor(actor) is not True for view in (self, *self.others)):
             return False
         if not self.grid:
             return True
@@ -139,6 +149,8 @@ class Encounter(View):
             or any(v.manifest != primary.manifest or v.turn != "initiative" or v.action_available for v in views)
         ):
             raise ValueError("Unbound initiative")
+        if turns and turns.reactions and not values["grid"]:
+            raise ValueError("Reactions require grid geometry")
         if values["grid"] and (
             not turns
             or {t.instance_id for t in targets}.intersection(s.character_id for s in turns.order)
@@ -317,7 +329,28 @@ class CombatEntry(Attempt):
 
 def supported(rule: Definition, request: CombatAction) -> bool:
     effect = rule.resolution
-    if rule.rules.edition != "2014" or rule.target != request.target or rule.interrupts:
+    if rule.target != request.target:
+        return False
+    if rule.interrupts == ("pre_cast",):
+        return (
+            isinstance(effect, Cast)
+            and request.target == "goblin"
+            and effect.spell_id == request.spell_id
+            and effect.level == 3
+            and rule.max_distance == 150
+            and effect.effect_id == ("fireball-v1" if rule.rules.edition == "2014" else "fireball-2024-v1")
+        )
+    if rule.interrupts == ("hit",):
+        return (
+            request.kind == "spark_lance"
+            and request.target == "partner"
+            and isinstance(effect, Attack)
+            and effect.attack_id == request.attack_id
+            and effect.effect_id == "spark-lance-v1"
+            and rule.max_distance == 60
+            and len(effect.counter) <= 120
+        )
+    if rule.rules.edition != "2014" or rule.interrupts or request.target != "goblin":
         return False
     if isinstance(effect, Cast):
         return (
@@ -346,7 +379,7 @@ def costs(rule: Definition, grant: Timed | None = None) -> tuple[Cost, ...]:
     return (Cost(resource_id=grant.event_id if grant else "action", amount=1), Cost(resource_id=resource, amount=1))
 
 
-def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Cast | Attack):
+def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Cast | Attack, center_target: Target):
     grid = board.grid
     origin, center = grid.locate(encounter.facts.character_id), grid.locate(aim.instance_id)
     shot = board.line(origin, center)
@@ -356,8 +389,7 @@ def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Ca
         # Do not silently resolve a close-range disadvantage attack as a normal roll.
         if any(distance(cell, origin) <= 5 and board.line(cell, origin).sight for _, cell in board.enemies):
             return Block.EFFECT
-        target = next(t for t in encounter.targets if t.instance_id == aim.instance_id)
-        return (target,), Geometry(aim=shot, lines=(shot,))
+        return (center_target,), Geometry(aim=shot, lines=(shot,))
 
     # Preserve the linked-PC guard even behind barriers. No PC damage graph in this slice.
     for view in (encounter, *encounter.others):
@@ -378,7 +410,14 @@ def spatial_targets(encounter: Encounter, board: Board, aim: Subject, effect: Ca
     return tuple(affected), Geometry(aim=shot, lines=tuple(lines))
 
 
-def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, interaction_id: int) -> Attempt | Block:
+def prepare(
+    state: PlayerState,
+    encounter: Encounter,
+    request: CombatAction,
+    interaction_id: int,
+    *,
+    partner: Character | None = None,
+) -> Attempt | Block:
     from ai_dm.integrations.avrae import Detached
 
     facts = encounter.facts
@@ -401,6 +440,8 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         grid = encounter.grid
         origin = grid.locate(facts.character_id)
         npc_ids = {t.instance_id for t in encounter.targets}
+        if encounter.turns.reactions:
+            npc_ids.update(s.character_id for s in encounter.turns.order)
         if any(s.instance_id not in npc_ids for s in facts.subjects):
             return Block.GEOMETRY
         measured = tuple(
@@ -408,13 +449,39 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         )
         facts = facts.copy(update={"subjects": measured})
     frame = Frame(**facts.dict(), revision=state.revision)
-    plan = validate(state, frame, request, interaction_id)
+    window = None
+    if encounter.turns and encounter.turns.reactions:
+        if request.spell_id:
+            window = "pre_cast"
+        elif request.target == "partner":
+            window = "hit"
+        else:
+            return Block.EFFECT
+    plan = validate(state, frame, request, interaction_id, window=window)
     if isinstance(plan, Block):
         return plan
     rule = plan.definition
     effect = rule.resolution
     aim = next(s for s in encounter.facts.subjects if s.instance_id == plan.instance_id)
     center = next((npc for npc in encounter.targets if npc.instance_id == aim.instance_id), None)
+    if request.target == "partner":
+        if not partner or not board or not partner.sheet or aim.instance_id != partner.character_id or not window:
+            return Block.GEOMETRY
+        seat = encounter.turns.member(partner.owner_id, partner.character_id)
+        if seat == encounter.turns.active or seat.visible is not True or partner.sheet.fails == 3:
+            return Block.PREREQUISITE
+        if distance(encounter.grid.locate(aim.instance_id), origin) <= 5:
+            return Block.EFFECT
+        center = Target(
+            instance_id=partner.character_id,
+            from_center=None,
+            hp=partner.hp,
+            ac=partner.sheet.ac,
+            eligible=True,
+            dex_save=0,
+            resist=(),
+            effects=(),
+        )
     if not center:
         return Block.GEOMETRY
     if not center.hp or not center.eligible:
@@ -423,7 +490,7 @@ def prepare(state: PlayerState, encounter: Encounter, request: CombatAction, int
         return Block.EFFECT
     geometry = None
     if board:
-        resolved = spatial_targets(encounter, board, aim, effect)
+        resolved = spatial_targets(encounter, board, aim, effect, center)
         if isinstance(resolved, Block):
             return resolved
         affected, geometry = resolved
@@ -516,7 +583,10 @@ class TurnEntry(Entry):
             or v["previous_phase_id"]
             or v["rolls"]
             or v["costs"] != expected
-            or v["rules"].edition != "2014"
+            or (
+                v["rules"].edition != "2014"
+                and not (v["rules"].edition == "2024" and isinstance(v["request"], EndTurn) and v["grid_bound"])
+            )
             or v["committed_revision"] != v["revision"] + 1
             or v["phase"] != Phase(action_id=f'combat:{v["interaction_id"]}', phase_id="resolve")
             or (v["active_id"] == v["character_id"]) != (kind != "brace")
@@ -531,6 +601,7 @@ class TurnEntry(Entry):
             not turns
             or self.scope != turns.scope
             or self.rules != turns.rules
+            or (self.rules.edition == "2024" and (not turns.reactions or not encounter.grid))
             or self.encounter_id != turns.encounter_id
             or self.actor_id != encounter.facts.owner_id
             or self.character_id != encounter.facts.character_id
@@ -579,6 +650,8 @@ def prepare_turn(
     turns = encounter.turns
     if not turns:
         return Block.TIMING
+    if turns.rules.edition == "2024" and not isinstance(request, EndTurn):
+        return Block.EFFECT
     if encounter.blocked() or state.pending:
         return Block.INTERRUPT
     if (state.character.character_id, state.character.owner_id) != (

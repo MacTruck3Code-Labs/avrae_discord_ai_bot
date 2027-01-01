@@ -282,6 +282,28 @@ class Detached:
 
     async def automate(self, attempt: Attempt) -> CombatEntry:
         """Closed effect graphs only. No command flags, callbacks, private combatants or global lookup."""
+        if attempt.definition.interrupts:
+            raise Unsupported()
+        return await self._graph(attempt)
+
+    async def paid_blast(self, attempt: Attempt) -> CombatEntry:
+        """Only the suspended cast continuation. The checkpoint owns all costs."""
+        if attempt.definition.interrupts != ("pre_cast",) or not isinstance(attempt.definition.resolution, Cast):
+            raise Unsupported()
+        return await self._graph(attempt)
+
+    def lance_damage(self, critical: bool) -> tuple[Roll, tuple[int, ...]]:
+        result = d20.roll("2d8" if critical else "1d8")
+        self._char.modify_hp(-result.total)
+        return Roll(roll_id="lightning", total=result.total), tuple(
+            d.number for d in d20.utils.leftmost(result.expr).values
+        )
+
+    def lance_attack(self, effect: Attack) -> tuple[Roll, int]:
+        face = d20.roll("1d20").total
+        return Roll(roll_id="attack", total=face + self.combat_modifier(effect)), face
+
+    async def _graph(self, attempt: Attempt) -> CombatEntry:
         effect = attempt.definition.resolution
         state = self._state
         if (
@@ -313,7 +335,8 @@ class Detached:
 
         casting = isinstance(effect, Cast)
         if casting:
-            self.use_slot(effect.level)
+            if not attempt.definition.interrupts:
+                self.use_slot(effect.level)
             graph = [{"type": "roll", "name": "blast", "dice": "8d6"}]
             action = {
                 "type": "save",
