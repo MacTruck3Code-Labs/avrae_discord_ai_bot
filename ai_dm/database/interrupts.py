@@ -1,0 +1,256 @@
+"""Campaign CAS, recovery and delivery for the closed reaction profile."""
+
+import time
+
+from pymongo import ReturnDocument
+
+from ai_dm import combat, reactions
+from ai_dm.database.models import Delivery, Phase, PlayerState
+from ai_dm.database.schema import Conflict, transaction
+from ai_dm.permissions import Actor, Denied, Grant, authorize
+from ai_dm.planning import Block
+from ai_dm.reactions import Coordinator, Journal, Response, Ticket
+
+
+def _clock():
+    return time.time_ns() // 1_000_000
+
+
+def _expired(entry):
+    return entry.deadline is not None and _clock() >= entry.deadline
+
+
+def _number(number):
+    if type(number) is not int or not 0 < number < 2**63:
+        raise Denied()
+
+
+async def begin(store, campaign, state, scene, request, number, session):
+    if scene.turns.active.character_id != state.character.character_id:
+        return Block.TIMING
+    roster = await store._roster(state, scene.turns, session)
+    partners = {s.instance_id for s in scene.facts.subjects if s.target == "partner"}
+    partner = next((s.character for s in roster if s.character.character_id in partners), None)
+    root = combat.prepare(state, scene, request, number, partner=partner)
+    if isinstance(root, Block):
+        return root
+    engine = Coordinator(scene, roster, root)
+    entry = await _advance(store, campaign, engine, number, None, session)
+    return reactions.project(entry, root.character_id, root.actor_id, False)
+
+
+async def _advance(store, campaign, engine, number, response, session):
+    """Claim the revision and interaction before the first draw, including continuation saves."""
+    db, scope = store._db, campaign.scope
+    before = engine.scene
+    previous = campaign.pending
+    key = {
+        **scope.query(),
+        "revision": campaign.revision,
+        "rules": campaign.rules.dict(),
+        "pending": previous.dict() if previous else None,
+    }
+    changed = await db.dm_campaigns.update_one(key, {"$inc": {"revision": 1}}, session=session)
+    if changed.modified_count != 1:
+        raise Conflict()
+    reservation = {
+        "scope": scope.dict(),
+        "interaction_id": number,
+        "committed_revision": campaign.revision + 1,
+        "previous_phase_id": previous.phase_id if previous else None,
+        "phase": dict(action_id=engine.root.phase.action_id, phase_id="reserved"),
+    }
+    reserved = await db.dm_action_journal.insert_one(reservation, session=session)
+    old = engine.players.copy()
+    if response:
+        engine.respond(response)
+    else:
+        engine.start()
+    await engine.advance()
+    entry = engine.checkpoint(campaign.revision, number, previous, response, _clock())
+    if entry.waiting or previous:
+        changed = await db.dm_campaigns.update_one(
+            {**scope.query(), "revision": entry.committed_revision},
+            {"$set": {"pending": entry.phase.dict() if entry.waiting else None}},
+            session=session,
+        )
+        if changed.modified_count != 1:
+            raise Conflict()
+    for name, state in engine.players.items():
+        pc = state.character
+        if pc != old[name].character:
+            changed = await db.dm_character_state.update_one(
+                {**scope.query(), "owner_id": pc.owner_id, "character_id": name},
+                {"$set": {"hp": pc.hp, "sheet": pc.sheet.dict()}},
+                session=session,
+            )
+            if changed.modified_count != 1:
+                raise Conflict()
+    if before != engine.scene:
+        await store._write_turns(
+            {f"facts.manifest.{k}": v for k, v in scope.query().items()},
+            before,
+            engine.scene.turns,
+            {"targets": [t.dict() for t in engine.scene.targets]},
+            session,
+        )
+    written = await db.dm_action_journal.replace_one({"_id": reserved.inserted_id}, entry.dict(), session=session)
+    if written.matched_count != 1:
+        raise Conflict()
+    if reactions.party(entry, engine.scene):
+        delivery = Delivery(
+            scope=scope,
+            actor_id=entry.root.actor_id,
+            character_id=entry.root.character_id,
+            phase=_destination(entry),
+            status="queued",
+            public_result=True,
+        )
+        await db.dm_outbox.insert_one(delivery.dict(), session=session)
+    return entry
+
+
+def _destination(entry):
+    return Phase(action_id=entry.phase.action_id, phase_id=f"notice:{entry.committed_revision}")
+
+
+class Decisions:
+    def __init__(self, store):
+        self.store = store
+        self.db = store._db
+
+    async def _current(self, actor, grant, operator, session):
+        from ai_dm.database.store import _binding, _scene, _scene_query
+
+        campaign, pc = await _binding(self.db, actor, session)
+        scope = campaign.scope
+        if grant.actor != actor or campaign.revision != grant.revision or scope.campaign_id != grant.campaign_id:
+            raise Denied()
+        if operator:
+            if not grant.operator_role or campaign.role(actor.user_id) != grant.operator_role:
+                raise Denied()
+        elif not pc or not pc.sheet or pc.character_id != grant.character_id or pc.owner_id != actor.user_id:
+            raise Denied()
+        row = await self.db.dm_action_journal.find_one(
+            {**scope.query(), "committed_revision": campaign.revision, "version": "reactions-v1"},
+            {"_id": 0},
+            session=session,
+        )
+        if not row:
+            raise Denied()
+        entry = Journal.parse_obj(row)
+        root = entry.root
+        if (
+            entry.scope != scope
+            or entry.rules != campaign.rules
+            or entry.committed_revision != campaign.revision
+            or entry.phase.action_id != f"combat:{root.interaction_id}"
+            or campaign.pending != (entry.phase if entry.waiting else None)
+        ):
+            raise Denied()
+        owner = Actor(int(scope.guild_id), int(scope.channel_id), int(root.actor_id))
+        _, source = await self.store._player(owner, scope, session)
+        if source.character_id != root.character_id:
+            raise Denied()
+        row = await self.db.dm_combat_state.find_one(
+            _scene_query(scope, owner.user_id, source.character_id, True), {"_id": 0}, session=session
+        )
+        scene = _scene(row, True).for_player(owner.user_id, source.character_id)
+        state = PlayerState(
+            scope=scope, rules=campaign.rules, revision=campaign.revision, character=source, pending=None
+        )
+        roster = await self.store._roster(state, scene.turns, session)
+        engine = Coordinator(scene, roster, root)
+        engine.restore(entry)
+        if not operator and grant.character_id not in engine.players:
+            raise Denied()
+        return campaign, entry, engine
+
+    async def check(self, actor: Actor, expected: Grant, number: int, *, operator=False, ticket=None, choice=None):
+        _number(number)
+        grant = await authorize(self.store.authority, actor, "setup" if operator else "dm")
+        if grant != expected:
+            raise Denied()
+        async with transaction(self.db) as session:
+            campaign, entry, engine = await self._current(actor, grant, operator, session)
+            current = reactions.project(entry, grant.character_id, actor.user_id, operator)
+            if choice is not None:
+                if not entry.waiting or current != ticket or choice not in current.choices or _expired(entry):
+                    raise Denied()
+            elif entry.waiting and _expired(entry):
+                choice = "timeout"
+            else:
+                return current
+            # A component cannot recycle a reserved combat submission, even one that was denied.
+            await self.db.dm_combat_submissions.insert_one(
+                {
+                    "_id": {"scope": campaign.scope.dict(), "interaction_id": number},
+                    "kind": "reaction",
+                    "actor_id": actor.user_id,
+                    "revision": campaign.revision,
+                },
+                session=session,
+            )
+            response = Response(by=actor.user_id, pc=entry.eligible[0], choice=choice)
+            result = await _advance(self.store, campaign, engine, number, response, session)
+            return reactions.project(result, grant.character_id, actor.user_id, operator)
+
+    async def dispatch(self, actor, ticket, *, public=False, claim=False):
+        """Reproject at the live revision both on claim and immediately before Discord I/O."""
+        grant = await authorize(self.store.authority, actor, "setup" if ticket.operator else "dm")
+        if grant.revision != ticket.revision:
+            raise Denied()
+        async with transaction(self.db) as session:
+            campaign, entry, engine = await self._current(actor, grant, ticket.operator, session)
+            if reactions.project(entry, grant.character_id, actor.user_id, ticket.operator) != ticket or _expired(
+                entry
+            ):
+                raise Denied()
+            if not public:
+                return grant
+            text = reactions.party(entry, engine.scene)
+            if not text:
+                return None
+            phase = _destination(entry)
+            key = {
+                **campaign.scope.query(),
+                **phase.query(),
+                "actor_id": entry.root.actor_id,
+                "character_id": entry.root.character_id,
+                "public_result": True,
+            }
+            if claim:
+                row = await self.db.dm_outbox.find_one_and_update(
+                    {**key, "status": "queued"},
+                    {"$set": {"status": "sending"}},
+                    projection={"_id": 0},
+                    return_document=ReturnDocument.AFTER,
+                    session=session,
+                )
+                return Delivery.parse_obj(row) if row else None
+            row = await self.db.dm_outbox.find_one({**key, "status": "sending"}, {"_id": 0}, session=session)
+            if not row or Delivery.parse_obj(row) != Delivery(
+                scope=campaign.scope,
+                phase=phase,
+                actor_id=entry.root.actor_id,
+                character_id=entry.root.character_id,
+                status="sending",
+                public_result=True,
+            ):
+                raise Denied()
+            return text
+
+    async def finish(self, delivery: Delivery, sent: bool):
+        if not delivery.public_result or not delivery.phase.phase_id.startswith("notice:"):
+            raise Denied()
+        await self.db.dm_outbox.update_one(
+            {
+                **delivery.scope.query(),
+                **delivery.phase.query(),
+                "status": "sending",
+                "public_result": True,
+                "actor_id": delivery.actor_id,
+                "character_id": delivery.character_id,
+            },
+            {"$set": {"status": "delivered" if sent else "uncertain"}},
+        )

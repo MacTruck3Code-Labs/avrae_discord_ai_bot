@@ -636,6 +636,8 @@ def prepare_turn(
     turns = encounter.turns
     if not turns:
         return Block.TIMING
+    if turns.rules.edition == "2024" and not isinstance(request, EndTurn):
+        return Block.EFFECT
     if encounter.blocked() or state.pending:
         return Block.INTERRUPT
     if (state.character.character_id, state.character.owner_id) != (

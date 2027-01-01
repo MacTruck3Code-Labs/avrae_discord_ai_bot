@@ -1,4 +1,4 @@
-"""2014 synthetic initiative. Only reviewed local fixtures supply order, grants and timing."""
+"""Synthetic initiative with opt-in versioned reaction rules. Only reviewed local fixtures supply order, grants and timing."""
 
 from typing import Literal
 

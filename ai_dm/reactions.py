@@ -3,7 +3,7 @@
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import Field, StrictBool, conint
+from pydantic import Field, StrictBool, StrictInt, conint
 
 from ai_dm.combat import Attempt, Encounter, Impact
 from ai_dm.database.models import DiscordId, Identifier, Phase, PlayerState, Record, Revision, Roll, Rules, Scope
@@ -32,7 +32,7 @@ class Throw(Record):
     pc: Identifier
     roll: Roll
     faces: tuple[conint(strict=True, ge=1, le=20), ...]
-    dc: int | None = None
+    dc: StrictInt | None = None
 
 
 class Response(Record):
@@ -54,6 +54,7 @@ class Journal(Record):
     root: Attempt
     stack: tuple[Window, ...]
     eligible: tuple[Identifier, ...]
+    owners: tuple[DiscordId, ...]
     choices: tuple[Choice, ...]
     deadline: Revision | None
     response: Response | None
@@ -71,6 +72,9 @@ class Ticket(Record):
 
     phase: Phase
     revision: Revision
+    scope: Scope
+    actor: DiscordId
+    pin: Identifier
     message: str
     choices: tuple[Choice, ...] = ()
     operator: StrictBool = False
@@ -84,7 +88,6 @@ def validate_roster(scene, roster):
         or scene.blocked()
         or any(v.caster_effects for v in (scene, *scene.others))
         or any(seat.visible is None for seat in scene.turns.order)
-        or any(not s.character.hp or s.character.sheet.fails == 3 for s in roster)
     ):
         raise Denied()
     for state, seat in zip(roster, scene.turns.order, strict=True):
@@ -146,6 +149,8 @@ class Coordinator:
         if entry.waiting:
             if not 1 <= len(self.stack) <= 5 or not entry.eligible or self.eligible() != entry.eligible:
                 raise Denied()
+            if entry.owners != tuple(self.players[k].character.owner_id for k in entry.eligible):
+                raise Denied()
             if entry.choices != (self.choice(), "decline"):
                 raise Denied()
 
@@ -176,6 +181,8 @@ class Coordinator:
         return face == 20 or (face != 1 and roll.roll.total >= ac)
 
     def start(self):
+        if any(not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()):
+            raise Denied()
         root = self.root
         pc = root.character_id
         spent = spend(self.players[pc], self.scene.turns, root.request.kind)
@@ -211,7 +218,9 @@ class Coordinator:
             pc = state.character
             facts = self.scene.for_player(pc.owner_id, key).facts
             if (
-                key == top.caster
+                not pc.hp
+                or pc.sheet.fails == 3
+                or key == top.caster
                 or key in turns.reacted
                 or key in top.passed
                 or not facts.can_act
@@ -232,9 +241,12 @@ class Coordinator:
         return tuple(result)
 
     def respond(self, decision: Response):
+        """Authority for audited skips and elapsed campaign timeouts lives at the transaction boundary."""
         top = self.stack[-1]
         pc = decision.pc
         if pc != self.eligible()[0]:
+            raise Denied()
+        if decision.choice == "decline" and self.players[pc].character.owner_id != decision.by:
             raise Denied()
         if decision.choice in ("decline", "skip", "timeout"):
             self.stack[-1] = top.copy(update={"passed": (*top.passed, pc)})
@@ -321,6 +333,7 @@ class Coordinator:
         waiting = bool(self.stack)
         timeout = self.scene.turns.reactions.auto_decline_seconds
         phase = Phase(action_id=self.root.phase.action_id, phase_id=f"window:{revision+1}" if waiting else "resolve")
+        eligible = self.eligible() if waiting else ()
         entry = Journal(
             phase=phase,
             scope=self.root.scope,
@@ -331,9 +344,10 @@ class Coordinator:
             interaction_id=interaction_id,
             root=self.root,
             stack=self.stack,
-            eligible=self.eligible() if waiting else (),
+            eligible=eligible,
+            owners=tuple(self.players[k].character.owner_id for k in eligible),
             choices=(self.choice(), "decline") if waiting else (),
-            deadline=now + timeout if timeout and waiting else None,
+            deadline=now + timeout * 1000 if timeout and waiting else None,
             response=response,
             costs=self.costs,
             rolls=self.rolls,
@@ -343,3 +357,74 @@ class Coordinator:
             pin="pending",
         )
         return entry.copy(update={"pin": self.pin(entry)})
+
+
+def party(entry: Journal, scene: Encounter) -> str | None:
+    # Repeated notices could reveal how many decisions or nested casts took place.
+    if entry.waiting and entry.previous_phase_id is not None:
+        return None
+    if not entry.root.public_result or not scene.shared_target(entry.root.subject):
+        return None
+    if entry.root.request.target == "partner":
+        if not any(s.character_id == entry.root.subject.instance_id and s.visible is True for s in scene.turns.order):
+            return None
+    return {
+        "waiting": "Play is paused for a decision. Check privately with `/avrae-dm action:Check my reaction`.",
+        "countered": "A party member begins casting Fireball. The spell dissipates.",
+        "blast": "A party member casts Fireball. The blast catches the targeted goblin.",
+        "hit": "A party member fires a Spark Lance. It hits their sparring partner.",
+        "miss": "A party member fires a Spark Lance. It misses their sparring partner.",
+    }[entry.outcome]
+
+
+def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Ticket:
+    """Only actor-specific text and buttons are rendered. The binding fields stay server-side."""
+    answers = ()
+    if operator:
+        if entry.waiting:
+            answers = ("skip",)
+            text = "Skip the current decision without spending a reaction? This will be recorded."
+        elif entry.response and entry.response.by == user_id:
+            text = "Decision recorded."
+        else:
+            raise Denied()
+    else:
+        mine = [c for c in entry.costs if c.pc == pc]
+        receipt = entry.response and entry.response.by == user_id
+        if entry.waiting and pc == entry.eligible[0] and user_id == entry.owners[0]:
+            answers = entry.choices
+            spell = answers[0]
+            trigger = "An attack hit you." if spell == "shield" else "You see a spell being cast."
+            text = f"{trigger} Use your reaction and a level {LEVEL[spell]} slot for {spell.title()}, or decline?"
+        elif mine or receipt:
+            text = "Decision recorded." if receipt else "Action recorded."
+        else:
+            raise Denied()
+        if pc == entry.root.character_id:
+            text += (
+                " "
+                + {
+                    "waiting": "Waiting for a decision. Use `/avrae-dm action:Check my reaction` for the outcome.",
+                    "countered": "Fireball was interrupted.",
+                    "blast": "Fireball resolved.",
+                    "hit": "Spark Lance hit.",
+                    "miss": "Spark Lance missed.",
+                }[entry.outcome]
+            )
+        if mine:
+            resources = {"action": "action", "reaction": "reaction", "slot:1": "level 1 slot", "slot:3": "level 3 slot"}
+            text += " Spent " + ", ".join(resources.get(c.resource, "one charge") for c in mine) + "."
+            for t in entry.rolls:
+                if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con"):
+                    text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
+    return Ticket(
+        phase=entry.phase,
+        scope=entry.scope,
+        actor=user_id,
+        pin=entry.pin,
+        revision=entry.committed_revision,
+        message=text,
+        choices=answers,
+        operator=operator,
+        deadline=entry.deadline,
+    )
