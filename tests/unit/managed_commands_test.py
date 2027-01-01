@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, Mock
 import disnake
 from disnake.ext import commands
 
-from ai_dm.commands import DENIAL, DM_PENDING, SETUP_PENDING, ManagedCommands, SetupView, verify_managed_registration
+from ai_dm.commands import DENIAL, DM_PENDING, SETUP_PENDING, ManagedCommands, verify_managed_registration
+from ai_dm.setup_views import SetupView
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
 
 
@@ -18,17 +19,24 @@ OPERATOR = replace(PLAYER, operator_role=OperatorRole.HOST)
 
 def interaction(actor=ACTOR):
     return SimpleNamespace(
+        id=100,
         guild_id=actor.guild_id,
         channel_id=actor.channel_id,
         author=SimpleNamespace(id=actor.user_id),
         response=SimpleNamespace(defer=AsyncMock(), is_done=Mock(return_value=True), send_message=AsyncMock()),
         followup=SimpleNamespace(send=AsyncMock()),
-        channel=SimpleNamespace(send=AsyncMock()),
+        channel=SimpleNamespace(id=actor.channel_id, guild=SimpleNamespace(id=actor.guild_id), send=AsyncMock()),
     )
 
 
-def fresh_component():
+def component(view):
     inter = interaction()
+    inter.data = SimpleNamespace(custom_id=view.children[0].custom_id)
+    return inter
+
+
+def fresh_component(view):
+    inter = component(view)
     inter.response.is_done.return_value = False
 
     async def defer(**kwargs):
@@ -180,7 +188,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dispatch_defers_before_blocking_lookup_and_reserves_once(self):
         view = SetupView(self.cog.service, OPERATOR)
-        inter = fresh_component()
+        inter = fresh_component(view)
         entered = [asyncio.Event(), asyncio.Event()]
         release = [asyncio.Event(), asyncio.Event()]
 
@@ -197,7 +205,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
             inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
             release[0].set()
             await asyncio.wait_for(entered[1].wait(), 2)
-            concurrent = fresh_component()
+            concurrent = fresh_component(view)
             await view.children[0].callback(concurrent)
             concurrent.response.send_message.assert_awaited_once_with(DENIAL, ephemeral=True)
         finally:
@@ -212,7 +220,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
     async def test_component_defer_failure_denies_without_lookup(self):
         view = SetupView(self.cog.service, OPERATOR)
         for handler in (view.interaction_check, view.children[0].callback):
-            inter = fresh_component()
+            inter = fresh_component(view)
             inter.response.defer.side_effect = RuntimeError("failed")
             self.assertFalse(await handler(inter))
             inter.response.send_message.assert_awaited_once_with(DENIAL, ephemeral=True)
@@ -234,7 +242,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
                         return OPERATOR
 
                     self.authority.resolve.side_effect = resolve
-                    inter = fresh_component()
+                    inter = fresh_component(view)
                     handler = view.children[0].callback if direct else view.interaction_check
                     self.assertFalse(await handler(inter))
                     inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
@@ -259,12 +267,12 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
         forged = interaction(Actor(4, 2, 3))
         self.assertFalse(await view.interaction_check(forged))
         forged.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
-        valid = interaction()
+        valid = component(view)
         self.assertTrue(await view.interaction_check(valid))
         await view.children[0].callback(valid)
         valid.response.defer.assert_not_awaited()
         valid.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
-        replay = interaction()
+        replay = component(view)
         self.assertFalse(await view.interaction_check(replay))
         replay.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
@@ -276,10 +284,10 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
                 view.deadline = 0
             else:
                 view.stop()
-            inter = interaction()
+            inter = component(view)
             self.assertFalse(await view.interaction_check(inter))
             inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
-            direct = interaction()
+            direct = component(view)
             await view.children[0].callback(direct)
             direct.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 
@@ -290,7 +298,7 @@ class ManagedCommandsTests(unittest.IsolatedAsyncioTestCase):
         inter.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True)
         view = SetupView(self.cog.service, OPERATOR)
         self.authority.resolve.return_value = PLAYER
-        inter = interaction()
+        inter = component(view)
         self.assertFalse(await view.interaction_check(inter))
         inter.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
 

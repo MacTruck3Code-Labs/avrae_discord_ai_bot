@@ -33,12 +33,13 @@ from ai_dm.intent import (
 from ai_dm.narration import Fact, Narration
 from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, DenyAll, Grant, authorize
+from ai_dm.private import DENIAL, defer_component, private_reply
+from ai_dm.setup_views import open_setup
 from ai_dm.refresh import Review
 from ai_dm.reactions import Ticket
 from ai_dm.planning import Block, Plan, Planner
 
 
-DENIAL = "This action is unavailable in your current campaign scope."
 DM_PENDING = "Campaign authorization verified. Gameplay is not available yet."
 UNSUPPORTED_EFFECT = "That attack, spell or effect isn't supported here. Nothing was spent."
 UNSUPPORTED = "I couldn't interpret that safely. No action was taken."
@@ -69,7 +70,9 @@ class CommandService:
         planner: Planner | None = None,
         inventory_count: Callable[[Actor, Grant, str], Awaitable[int]] | None = None,
         gameplay: GameplayService | None = None,
+        configuration=None,
     ):
+        self.configuration = configuration
         self.gameplay = gameplay
         self.inventory_count = inventory_count
         self.planner = planner
@@ -176,20 +179,9 @@ class CommandService:
         grant = await authorize(self.authority, actor, "setup")
         if grant != expected:
             raise Denied()
-        return SETUP_PENDING
-
-
-async def private_reply(interaction, content, **kwargs):
-    """Never use a channel send or public fallback, including after a failed defer."""
-    try:
-        if interaction.response.is_done():
-            await interaction.followup.send(content, ephemeral=True, **kwargs)
-        else:
-            await interaction.response.send_message(content, ephemeral=True, **kwargs)
-    except Exception:
-        # No private data, content echo, exception text, or public retry.
-        return False
-    return True
+        if self.configuration is None:
+            return SETUP_PENDING
+        return await self.configuration.status(actor, grant)
 
 
 async def public_reply(interaction, result: GameplayResult, service: GameplayService) -> bool:
@@ -237,11 +229,6 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
     except Exception:
         return False
     return True
-
-
-async def defer_component(interaction):
-    if not interaction.response.is_done():
-        await interaction.response.defer(with_message=True, ephemeral=True)
 
 
 class DecisionView(disnake.ui.View):
@@ -450,52 +437,6 @@ async def private_review(interaction, service, grant, review):
         await private_reply(interaction, DENIAL)
 
 
-class SetupView(disnake.ui.View):
-    def __init__(self, service, grant):
-        super().__init__(timeout=120)
-        self.service = service
-        self.grant = grant
-        self.used = False
-        self.deadline = time.monotonic() + 120
-
-    def expired(self):
-        return self.is_finished() or time.monotonic() >= self.deadline
-
-    async def interaction_check(self, interaction):
-        try:
-            actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.used or self.expired():
-                raise Denied()
-            await defer_component(interaction)
-            await self.service.setup(actor, self.grant)
-            if self.used or self.expired():
-                raise Denied()
-            return True
-        except Exception:
-            await private_reply(interaction, DENIAL)
-            return False
-
-    @disnake.ui.button(label="Check setup status", custom_id="avrae-setup:status")
-    async def status(self, button: disnake.ui.Button, interaction: disnake.MessageInteraction):
-        try:
-            actor = Actor.from_interaction(interaction)
-            if actor != self.grant.actor or self.used or self.expired():
-                raise Denied()
-            # Reauthorize in the service and reserve locally before the await.
-            self.used = True
-            await defer_component(interaction)
-            message = await self.service.setup(actor, self.grant)
-            if self.expired():
-                raise Denied()
-            self.stop()
-        except Exception:
-            message = DENIAL
-        await private_reply(interaction, message)
-
-    async def on_error(self, error, item, interaction):
-        await private_reply(interaction, DENIAL)
-
-
 class ManagedCommands(commands.Cog):
     def __init__(self, bot, authority=None):
         self.bot = bot
@@ -602,7 +543,8 @@ class ManagedCommands(commands.Cog):
             if Actor.from_interaction(interaction) != actor or getattr(interaction, "id", None) != number:
                 raise Denied()
             grant = await self.service.dispatch(actor, "setup")
-            message = await self.service.setup(actor, grant)
+            if not map_delivery.routed(interaction, actor, number):
+                raise Denied()
             if (
                 self.service.gameplay
                 and attachment is None
@@ -611,11 +553,7 @@ class ManagedCommands(commands.Cog):
             ):
                 ticket = await self.service.gameplay.decisions.check(actor, grant, number, operator=True)
                 return await decision_reply(interaction, self.service, actor, number, ticket)
-            if instruction is not None or attachment is not None:
-                # No ingestion/download or echo until the corresponding milestone.
-                await private_reply(interaction, message)
-                return
-            await private_reply(interaction, message, view=SetupView(self.service, grant))
+            await open_setup(interaction, self.service, grant, number, instruction, attachment)
         except Exception:
             await private_reply(interaction, DENIAL)
 

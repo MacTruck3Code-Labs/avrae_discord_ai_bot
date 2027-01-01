@@ -14,7 +14,6 @@ from ai_dm.commands import (
     BLOCKED,
     DENIAL,
     DM_PENDING,
-    SETUP_PENDING,
     UNSUPPORTED,
     VALIDATED,
     verify_managed_registration,
@@ -113,8 +112,10 @@ async def before_restart(bot, store):
     menu = synthetic_interaction(cog, DELEGATE, 102)
     await setup.invoke(menu)
     view = menu.followup.send.call_args.kwargs["view"]
-    check.assertEqual([item.custom_id for item in view.children], ["avrae-setup:status"])
-    menu.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True, view=view)
+    check.assertEqual(view.children[0].label, "Check setup status")
+    check.assertNotIn("Change timeout", [button.label for button in view.children])
+    check.assertIn("Provisioned externally", menu.followup.send.await_args.args[0])
+    check.assertTrue(menu.followup.send.await_args.kwargs["ephemeral"])
     old_operator = await cog.service.dispatch(DELEGATE, "setup")
     stale = await cog.service.dispatch(PLAYER, "dm")
     check.assertEqual(stale.campaign_id, A.campaign_id)
@@ -152,6 +153,7 @@ async def before_restart(bot, store):
     with check.assertRaises(Denied):
         await cog.service.setup(DELEGATE, old_operator)
     stale_click = synthetic_interaction(cog, DELEGATE, 103)
+    stale_click.data.custom_id = view.children[0].custom_id
     await view.children[0].callback(stale_click)
     stale_click.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
     stale_click.channel.send.assert_not_awaited()
