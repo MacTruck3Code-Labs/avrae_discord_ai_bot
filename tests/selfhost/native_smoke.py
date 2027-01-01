@@ -158,6 +158,7 @@ def native(mongod, redis_server):
                 raise AssertionError("App user unexpectedly has admin privileges")
             except OperationFailure:
                 pass
+            first_report = None
             for index in range(2):
                 bot = start([sys.executable, "-c", code], f"bot-{index}", env)
                 wait_for(ready, 40)

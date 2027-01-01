@@ -49,7 +49,8 @@ def _exchange(child, raw: bytes) -> bytes:
                 raise TimeoutError()
             for key, event in poll.select(remaining):
                 if event == selectors.EVENT_WRITE:
-                    pending = pending[os.write(key.fd, pending[:4096]) :]
+                    sent = os.write(key.fd, pending[:4096])
+                    pending = pending[sent:]
                     if not pending:
                         poll.unregister(child.stdin)
                         child.stdin.close()
@@ -73,16 +74,17 @@ def _decode(reply: bytes) -> tuple[str, ...]:
     if not 1 <= count <= 256:
         raise ValueError("Invalid page count")
     for _ in range(count):
-        size = int.from_bytes(reply[offset : offset + 4], "big")
-        offset += 4
-        if not 1 <= size <= min(65536, budget, len(reply) - offset):
+        start = offset + 4
+        size = int.from_bytes(reply[offset:start], "big")
+        if not 1 <= size <= min(65536, budget, len(reply) - start):
             raise ValueError("Invalid page size")
-        text = reply[offset : offset + size].decode()
+        end = start + size
+        text = reply[start:end].decode()
         if not text.strip():
             raise ValueError("Blank page")
         pages.append(text)
         budget -= size
-        offset += size
+        offset = end
     if offset != len(reply):
         raise ValueError("Unexpected PDF output")
     return tuple(pages)

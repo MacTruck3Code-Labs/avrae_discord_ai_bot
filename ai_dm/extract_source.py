@@ -15,13 +15,16 @@ from ai_dm.ingestion import Declaration
 from ai_dm.integrations.provider import document
 from ai_dm.permissions import Actor, Denied, OperatorRole, authorize
 
+JobId = constr(strict=True, regex=r"^[a-f0-9]{32}\Z")
+Term = constr(strict=True, regex=r"^[a-z0-9]{1,48}\Z")
+
 
 class Request(Declaration):
     host_id: DiscordId
     scope: Scope
-    job_id: constr(strict=True, regex=r"^[a-f0-9]{32}\Z")
+    job_id: JobId
     operation: Literal["extract", "status", "search"]
-    term: constr(strict=True, regex=r"^[a-z0-9]{1,48}\Z") | None
+    term: Term | None
 
 
 async def run(setup, stream) -> str:

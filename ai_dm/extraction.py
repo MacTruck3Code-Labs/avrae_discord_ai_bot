@@ -16,6 +16,7 @@ from ai_dm.integrations.provider import document
 
 VERSION = 1
 MAX_RECORDS = 256
+WarningCode = constr(strict=True, regex=r"^[a-z_]+\Z")
 Alias = constr(strict=True, regex=r"^[a-z][a-z0-9_-]{0,47}\Z")
 
 
@@ -102,7 +103,7 @@ class Candidate(Record):
     )
     requires: tuple[Alias, ...]
     dependencies: tuple[Digest, ...]
-    warnings: tuple[constr(strict=True, regex=r"^[a-z_]+\Z"), ...]
+    warnings: tuple[WarningCode, ...]
     status: Literal["candidate", "incomplete", "conflict", "unsupported"]
 
     @property
@@ -286,7 +287,8 @@ def resolve(records: list[Candidate], external_names: set[str]) -> tuple[Candida
         if i in done:
             return
         if i in path:
-            for j in path[path.index(i) :]:
+            start = path.index(i)
+            for j in path[start:]:
                 records[j] = records[j].warn("cycle")
             return
         path.append(i)
