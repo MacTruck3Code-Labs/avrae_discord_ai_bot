@@ -1,12 +1,13 @@
 """Read-only interpretation. A proposal has no executable arguments or authority."""
 
 import asyncio
+from hashlib import sha256
 import logging
 import re
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Extra, conint, parse_obj_as, validator
+from pydantic import BaseModel, Extra, conint, constr, parse_obj_as, validator
 
 from ai_dm import prompts
 from ai_dm.integrations.provider import Provider, Request, TransientError, document
@@ -179,9 +180,30 @@ class CombatAction(Proposal):
         return "spark_lance" if self.kind in ("spark_lance", "extra_lance") else None
 
 
+def invocation_key(name: str) -> str:
+    # Lookup only. No raw player input in the journal, provider prompt or delivery.
+    return "import:" + sha256(name.lower().encode("ascii")).hexdigest()
+
+
+InvocationKey = constr(strict=True, regex=r"^import:[0-9a-f]{64}\Z")
+
+
+class Invocation(CombatAction):
+    kind: Literal["import_spell", "import_item"]
+    key: InvocationKey
+
+    @property
+    def spell_id(self):
+        return self.key if self.kind == "import_spell" else None
+
+    @property
+    def attack_id(self):
+        return self.key if self.kind == "import_item" else None
+
+
 def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
     text = action.strip().lower()
-    if not re.match(r"(?:i )?(?:cast|attack)\b", text):
+    if not re.match(r"(?:i )?(?:cast|attack|use)\b", text):
         return None
     if re.fullmatch(r"(?:i )?attack my sparring partner with my spark lance[.!]?", text):
         return CombatAction(kind="spark_lance", target="partner")
@@ -195,6 +217,14 @@ def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
             if match[1] != "goblin":
                 return Clarify(kind="clarify", missing="target")
             return CombatAction(kind=kind, target=match[1])
+    if action.isascii():
+        for kind, verb, destination, target in (
+            ("import_spell", "cast", "at the goblin", "goblin"),
+            ("import_item", "use my", "on my sparring partner", "partner"),
+        ):
+            match = re.fullmatch(rf"(?:i )?{verb} ([a-z]{{1,20}}(?: [a-z]{{1,20}}){{0,2}}) {destination}[.!]?", text)
+            if match:
+                return Invocation(kind=kind, key=invocation_key(match[1]), target=target)
     return Unsupported(kind="unsupported")
 
 
