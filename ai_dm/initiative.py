@@ -46,6 +46,69 @@ class Reactions(Record):
     shielded: tuple[Identifier, ...] = ()
 
 
+class Duelist(Record):
+    """Approved opponent, weapon reach and specific sparring exceptions per seat."""
+
+    pc: Identifier
+    opponent: Identifier | None = Field(...)
+    reach: conint(strict=True, ge=0, le=15, multiple_of=5)
+    guard_entry: StrictBool
+    guard_disengage: StrictBool
+    exempt: StrictBool
+
+
+class Held(Record):
+    rules: Rules
+    pc: Identifier
+    opponent: Identifier
+    effect: Literal["ready_melee", "ready_arc"]
+    trigger: Literal["visible_step"] = "visible_step"
+    timing: Literal["after_step"] = "after_step"
+    expires_start: Round
+    action_id: Identifier
+    concentrating: StrictBool
+    costs: tuple[Identifier, ...]
+
+
+class Tactics(Reactions):
+    profile: Literal["sparring-v1"]
+    duelists: tuple[Duelist, ...]
+    held: tuple[Held, ...] = ()
+    disengaged: StrictBool = False
+    slot_users: tuple[Identifier, ...] = ()
+
+    def duelist(self, pc):
+        return next(d for d in self.duelists if d.pc == pc)
+
+    def ready(self, pc):
+        return next((h for h in self.held if h.pc == pc), None)
+
+    def validate_turn(self, ids, current, number, rules):
+        if (
+            tuple(d.pc for d in self.duelists) != tuple(ids)
+            or len(set(self.slot_users)) != len(self.slot_users)
+            or not set(self.slot_users) <= set(ids)
+            or len({h.pc for h in self.held}) != len(self.held)
+        ):
+            raise ValueError("Invalid sparring roster")
+        for d in self.duelists:
+            if d.guard_disengage and rules.edition != "2024":
+                raise ValueError("Unapproved trigger for this edition")
+            if d.opponent is not None and (d.opponent == d.pc or d.opponent not in ids):
+                raise ValueError("Invalid opponent")
+        for h in self.held:
+            spell = h.effect == "ready_arc"
+            if (
+                h.rules != rules
+                or h.pc not in ids
+                or h.opponent != self.duelist(h.pc).opponent
+                or h.expires_start != number + int(ids.index(h.pc) <= current)
+                or h.concentrating != spell
+                or h.costs != (("action", "slot:1") if spell else ("action",))
+            ):
+                raise ValueError("Invalid held action or stale expiry")
+
+
 class Turns(Record):
     scope: Scope
     rules: Rules
@@ -59,7 +122,7 @@ class Turns(Record):
     movement: Feet
     reacted: tuple[Identifier, ...]
     events: tuple[Timed, ...]
-    reactions: Reactions | None = None
+    reactions: Tactics | Reactions | None = None
 
     @property
     def active(self) -> Seat:
@@ -90,6 +153,8 @@ class Turns(Record):
             or not set(v["reacted"]) <= set(ids)
         ):
             raise ValueError("Invalid initiative or economy")
+        if isinstance(v["reactions"], Tactics):
+            v["reactions"].validate_turn(ids, current, v["round_num"], v["rules"])
         events = v["events"]
         if len(events) > 32 or len({e.event_id.casefold() for e in events}) != len(events):
             raise ValueError("Invalid event roster")
@@ -150,7 +215,7 @@ def spend(state: PlayerState, turns: Turns, kind: str) -> tuple[Turns, Cost] | B
         return turns.replace(reacted=(*turns.reacted, seat.character_id)), Cost(resource_id="reaction", amount=1)
     if seat != turns.active:
         return Block.TIMING
-    if kind in ("spark_lance", "fireball"):
+    if kind in ("spark_lance", "fireball", "ready_arc", "ready_melee", "disengage"):
         if not turns.action:
             return Block.TIMING
         return turns.replace(action=False), Cost(resource_id="action", amount=1)
@@ -185,6 +250,14 @@ def end_turn(
     if expired != {e.event_id for e in ordered}:
         raise Denied()
     profile = turns.reactions
+    if isinstance(profile, Tactics):
+        profile = profile.copy(
+            update={
+                "held": tuple(h for h in profile.held if h.pc != incoming.character_id),
+                "disengaged": False,
+                "slot_users": (),
+            }
+        )
     if profile:
         profile = profile.copy(update={"shielded": tuple(k for k in profile.shielded if k != incoming.character_id)})
     return (
