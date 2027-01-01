@@ -442,9 +442,9 @@ class Coordinator:
     def settle(self, frame):
         raise Denied()
 
-    def checkpoint(self, revision, interaction_id, previous, response, now):
+    def checkpoint(self, revision, interaction_id, previous, response, now, *, settings=None):
         waiting = bool(self.stack)
-        timeout = self.scene.turns.reactions.auto_decline_seconds
+        timeout = (settings or self.scene.turns.reactions).auto_decline_seconds
         phase = Phase(action_id=self.root.phase.action_id, phase_id=f"window:{revision+1}" if waiting else "resolve")
         eligible = self.eligible() if waiting else ()
         entry = Journal(

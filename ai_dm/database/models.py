@@ -40,12 +40,15 @@ class Operator(Record):
 Level = conint(strict=True, ge=1, le=20)
 
 
-class Campaign(Record):
+class Binding(Record):
     scope: Scope
-    rules: Rules
     operators: tuple[Operator, ...]
-    level_cap: Level = 20
-    allow_multiclass: StrictBool = False
+
+    @validator("scope", pre=True)
+    def scope_object(cls, value):
+        if not isinstance(value, (Scope, dict)):
+            raise ValueError("Expected scope object")
+        return value
 
     @validator("operators")
     def distinct_operators(cls, operators):
@@ -55,6 +58,37 @@ class Campaign(Record):
 
     def role(self, user_id: int) -> OperatorRole | None:
         return next((OperatorRole(op.role) for op in self.operators if op.user_id == user_id), None)
+
+
+class Reservation(Binding):
+    """Trusted route and roles only. No player state or implicit edition."""
+
+    awaiting_setup: StrictBool = Field(...)
+    revision: Revision
+
+    @validator("awaiting_setup")
+    def unconfigured(cls, value):
+        if not value:
+            raise ValueError("Expected setup reservation")
+        return value
+
+
+class Settings(Record):
+    party: tuple[DiscordId, ...]
+    auto_decline_seconds: conint(strict=True, ge=1, le=86400) | None = Field(...)
+    manifest: Literal["empty"]
+
+    @validator("party")
+    def distinct_party(cls, party):
+        if not 1 <= len(party) <= 12 or len(set(party)) != len(party):
+            raise ValueError("Expected one to twelve distinct members")
+        return party
+
+
+class Campaign(Binding):
+    rules: Rules
+    level_cap: Level = 20
+    allow_multiclass: StrictBool = False
 
 
 SheetName = constr(strict=True, regex=r"^[A-Za-z][A-Za-z '-]{0,63}\Z")
@@ -289,6 +323,14 @@ class Phase(Record):
 class CampaignState(Campaign):
     revision: Revision
     pending: Phase | None = None
+    settings: Settings | None = None
+
+    @root_validator(skip_on_failure=True)
+    def pinned_manifest(cls, values):
+        rules = values["rules"]
+        if values["settings"] and rules.release_id != f"empty-{rules.edition}-v1":
+            raise ValueError("Unsupported setup manifest")
+        return values
 
 
 class Roll(Record):
