@@ -102,6 +102,7 @@ async def seed_fixture(bot, compendium):
 async def bind_store(bot):
     from ai_dm.association import AssociationService
     from ai_dm.commands import CommandService
+    from ai_dm.database.setup import SetupService
     from ai_dm.database.store import Store
     from ai_dm.gameplay import GameplayService
 
@@ -111,6 +112,8 @@ async def bind_store(bot):
         AssociationService(store),
         inventory_count=store.inventory_count,
         gameplay=GameplayService(store),
+        configuration=SetupService(store),
+        lookup_rules=store.lookup_rules,
     )
     return store
 

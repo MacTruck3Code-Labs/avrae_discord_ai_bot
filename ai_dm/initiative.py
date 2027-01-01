@@ -279,7 +279,7 @@ def spend(state: PlayerState, turns: Turns, kind: str) -> tuple[Turns, Cost] | B
         return turns.replace(reacted=(*turns.reacted, seat.character_id)), Cost(resource_id="reaction", amount=1)
     if seat != turns.active:
         return Block.TIMING
-    if kind in ("spark_lance", "fireball", "ready_arc", "ready_melee", "disengage"):
+    if kind in ("import_spell", "import_item", "spark_lance", "fireball", "ready_arc", "ready_melee", "disengage"):
         if not turns.action:
             return Block.TIMING
         return turns.replace(action=False), Cost(resource_id="action", amount=1)

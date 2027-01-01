@@ -64,6 +64,7 @@ services:
       NO_DICECLOUDV2: "1"
       AWS_EC2_METADATA_DISABLED: "true"
     secrets: [mongo_app, redis_app]
+    volumes: [sourcebooks:/var/lib/avrae-sourcebooks]
     networks: [internal]
     read_only: true
     tmpfs: [/tmp]
@@ -85,6 +86,7 @@ secrets:
   redis_app:
     file: ${AVRAE_SECRETS_DIR:-.selfhost-secrets}/redis_app
 volumes:
+  sourcebooks:
   mongo_data:
   redis_data:
 networks:

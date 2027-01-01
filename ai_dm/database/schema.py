@@ -13,6 +13,17 @@ class Conflict(Exception):
     """Duplicate key or conflicting write. Re-read the scoped record before deciding what to do."""
 
 
+class WriteConflict(Conflict):
+    """A known-aborted snapshot, distinct from a duplicate key or uncertain commit."""
+
+
+async def content_fence(db, scope, session):
+    """Serialize setup changes, extraction inserts and decisions without modifying gameplay or original records."""
+    await db.dm_content_epochs.update_one(
+        {"_id": scope.dict()}, {"$inc": {"sequence": 1}}, upsert=True, session=session
+    )
+
+
 @asynccontextmanager
 async def transaction(db: AsyncIOMotorDatabase):
     # Single attempt. Never re-execute application code on an ambiguous commit.
@@ -26,7 +37,7 @@ async def transaction(db: AsyncIOMotorDatabase):
         raise Conflict() from None
     except OperationFailure as exc:
         if exc.code == 112 and not exc.has_error_label("UnknownTransactionCommitResult"):
-            raise Conflict() from None
+            raise WriteConflict() from None
         raise
 
 
@@ -39,8 +50,37 @@ def unique(*fields, **options):
     return IndexModel([(field, 1) for field in fields], unique=True, **options)
 
 
+SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_content_releases": [unique(*SCOPE, "version"), unique(*SCOPE, "interactions")],
+    "dm_content_changes": [
+        unique(*SCOPE, "campaign_revision"),
+        unique(*SCOPE, "interactions"),
+        IndexModel([(key, 1) for key in (*SCOPE, "release_id")]),
+    ],
+    "dm_content_decisions": [
+        unique(*SCOPE, "owner_id", "job_id", "digest"),
+        unique(*SCOPE, "owner_id", "job_id", "revision", partialFilterExpression={"operation": "corrected"}),
+        unique(*SCOPE, "interactions"),
+    ],
+    "dm_extractions": [
+        unique(*SOURCE, "job_id"),
+        IndexModel([(key, 1) for key in (*SOURCE, "names")]),
+    ],
+    "dm_source_index": [
+        unique(*SOURCE, "job_id", "candidate_id"),
+        IndexModel([(key, 1) for key in (*SOURCE, "job_id", "terms")]),
+    ],
+    "dm_sourcebooks": [
+        unique(*SCOPE, "owner_id", "sha256"),
+        unique("interaction_id", partialFilterExpression={"interaction_id": {"$type": "number"}}),
+        IndexModel([(key, 1) for key in (*SCOPE, "owner_id")] + [("created", -1), ("_id", -1)]),
+    ],
     "dm_campaigns": [unique("scope.guild_id", "scope.channel_id"), unique("scope.guild_id", "scope.campaign_id")],
+    "dm_setup_audit": [
+        unique(*SCOPE, "committed_revision"),
+        unique("interactions"),
+    ],
     "dm_character_state": [unique(*SCOPE, "character_id"), unique(*SCOPE, "owner_id")],
     "dm_combat_state": [unique(*(f"facts.manifest.{key}" for key in SCOPE))],
     "dm_scenes": [unique(*(f"facts.manifest.{key}" for key in SCOPE), "facts.owner_id", "facts.character_id")],

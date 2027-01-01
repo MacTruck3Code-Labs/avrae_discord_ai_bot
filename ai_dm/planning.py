@@ -9,7 +9,7 @@ from pydantic import StrictBool, conint, root_validator
 from ai_dm.database.models import DiscordId, Identifier, PlayerState, Record, Revision, Scope
 from ai_dm.intent import CombatAction, Explore
 from ai_dm.permissions import Actor, Denied, Grant, authorize
-from ai_dm.rules import Cast, Check, Definition, Manifest, Save, Step, Subject, Target, select
+from ai_dm.rules import Cast, Catalog, Check, Definition, Manifest, Save, Step, Subject, Target, select
 
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ class CastRequest(Record):
 class SceneFacts(Record):
     """Scoped, disclosable candidates and server-only prerequisites."""
 
-    manifest: Manifest
+    manifest: Catalog | Manifest
     character_id: Identifier
     owner_id: DiscordId
     subjects: tuple[Subject, ...]

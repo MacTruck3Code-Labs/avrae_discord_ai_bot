@@ -5,16 +5,32 @@ import time
 from pymongo import ReturnDocument
 
 from ai_dm import combat, reactions, tactics
+from ai_dm.rules import verify_catalog
 from ai_dm.sparring import Sparring
-from ai_dm.intent import EndTurn, Move, Stance
+from ai_dm.intent import EndTurn, Invocation, Move, Stance
 from ai_dm.initiative import Patrol
 from ai_dm.patrol import PatrolEngine
 from ai_dm.party_map import PartyMap
+from ai_dm.database import automation
 from ai_dm.database.models import Delivery, Phase, PlayerState
-from ai_dm.database.schema import Conflict, transaction
-from ai_dm.permissions import Actor, Denied, Grant, authorize
+from ai_dm.database.schema import Conflict, content_fence, transaction
+from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
 from ai_dm.planning import Block
 from ai_dm.reactions import Coordinator, Journal, Response, Ticket
+
+
+def validate_release(campaign, scene):
+    verify_catalog(campaign, scene.facts.manifest)
+    active = scene.automation
+    if campaign.automation_digest != (active.active_digest if active else None):
+        raise Denied()
+    if active:
+        if campaign.role(active.package.host) != OperatorRole.HOST or (
+            active.origin != (campaign.settings.manifest if campaign.settings else "synthetic-fixture-v1")
+        ):
+            raise Denied()
+        active.validate_scene(scene)
+        active.extend(scene.facts.manifest)
 
 
 def _clock() -> int:
@@ -50,6 +66,11 @@ async def begin(store, campaign, state, scene, request, number: int, session) ->
     if isinstance(root, Block):
         return root
     engine = _engine(scene, roster, root)
+    if isinstance(request, Invocation) and request.attack_id:
+        payment = await automation.payment(store._db, campaign, engine, session)
+        if not payment:
+            return Block.PREREQUISITE
+        engine.balances = (payment,)
     entry = await _advance(store, campaign, engine, number, None, session)
     return reactions.project(entry, root.character_id, root.actor_id, False)
 
@@ -57,6 +78,8 @@ async def begin(store, campaign, state, scene, request, number: int, session) ->
 async def _advance(store, campaign, engine: Coordinator, number: int, response: Response | None, session) -> Journal:
     """Claim the revision and interaction before the first draw, including continuation saves."""
     db, scope = store._db, campaign.scope
+    if campaign.settings:
+        await content_fence(db, scope, session)
     before = engine.scene
     previous = campaign.pending
     key = {
@@ -75,6 +98,8 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
         "previous_phase_id": previous.phase_id if previous else None,
         "phase": dict(action_id=engine.root.phase.action_id, phase_id="reserved"),
     }
+    if campaign.catalog_digest:
+        reservation["root"] = engine.root.dict()
     reserved = await db.dm_action_journal.insert_one(reservation, session=session)
     old = engine.players.copy()
     if response:
@@ -82,7 +107,12 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
     else:
         engine.start()
     await engine.advance()
-    entry = engine.checkpoint(campaign.revision, number, previous, response, _clock())
+    if engine.scene.automation and engine.outcome == "ended":
+        engine.balances = await automation.recharge(db, campaign, engine, session)
+        await automation.write(db, engine.balances, session)
+    elif not previous and engine.balances:
+        await automation.write(db, engine.balances, session)
+    entry = engine.checkpoint(campaign.revision, number, previous, response, _clock(), settings=campaign.settings)
     if entry.waiting or previous:
         changed = await db.dm_campaigns.update_one(
             {**scope.query(), "revision": entry.committed_revision},
@@ -178,6 +208,8 @@ class Decisions:
         roster = await self.store._roster(state, scene.turns, session, settled=settled)
         engine = _engine(scene, roster, root, settled=settled)
         engine.restore(entry)
+        validate_release(campaign, scene)
+        await automation.recheck(self.db, campaign, engine, session)
         if not operator and grant.character_id not in engine.players:
             raise Denied()
         return campaign, entry, engine

@@ -18,10 +18,9 @@ guild, channel and actor IDs, never command text, native active-character
 fallback or global Discord admin permissions. DM requires an actor-owned
 character; setup requires a server-owned operator grant. The grant binds the
 campaign and revision, and the service re-resolves it before returning a
-response. A private setup menu offers a read-only status callback; it is bound
-to the actor, scope and grant revision, reauthorized before use, single-use
-and expires after 120 seconds. No state is changed by this menu. Supplied
-instructions or attachments are not read, echoed or used before ingestion work.
+response. [M4.1](M4_SETUP.md) extends the original status callback with private
+campaign creation, configuration and confirmation. Setup inputs never go to the
+gameplay provider. Attachments remain unsupported.
 
 The default backend denies every request. [M1.3](M1_PERSISTENCE.md) binds the
 Mongo authority only after successful headless migration. A current persisted role or

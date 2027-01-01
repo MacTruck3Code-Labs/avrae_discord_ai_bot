@@ -1,5 +1,6 @@
 """Server-owned storage contracts. Never parse command text or provider output here."""
 
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import BaseModel, Field, StrictBool, conint, constr, root_validator, validator
@@ -40,12 +41,15 @@ class Operator(Record):
 Level = conint(strict=True, ge=1, le=20)
 
 
-class Campaign(Record):
+class Binding(Record):
     scope: Scope
-    rules: Rules
     operators: tuple[Operator, ...]
-    level_cap: Level = 20
-    allow_multiclass: StrictBool = False
+
+    @validator("scope", pre=True)
+    def scope_object(cls, value):
+        if not isinstance(value, (Scope, dict)):
+            raise ValueError("Expected scope object")
+        return value
 
     @validator("operators")
     def distinct_operators(cls, operators):
@@ -55,6 +59,80 @@ class Campaign(Record):
 
     def role(self, user_id: int) -> OperatorRole | None:
         return next((OperatorRole(op.role) for op in self.operators if op.user_id == user_id), None)
+
+
+class Reservation(Binding):
+    """Trusted route and roles only. No player state or implicit edition."""
+
+    awaiting_setup: StrictBool = Field(...)
+    revision: Revision
+
+    @validator("awaiting_setup")
+    def unconfigured(cls, value):
+        if not value:
+            raise ValueError("Expected setup reservation")
+        return value
+
+
+ReleaseDigest = constr(strict=True, regex=r"^[0-9a-f]{64}\Z")
+
+
+class Book(Record):
+    """One published selection, with explicit omissions by original section number."""
+
+    version: ReleaseDigest
+    source: ReleaseDigest
+    package: ReleaseDigest | None = Field(...)
+    exclude: tuple[conint(strict=True, ge=1, le=256), ...]
+
+
+class Activation(Record):
+    scope: Scope
+    host: DiscordId
+    edition: Literal["2014", "2024"]
+    books: tuple[Book, ...]
+
+    @validator("books")
+    def independent(cls, books):
+        if (
+            not 1 <= len(books) <= 3
+            or len({b.source for b in books}) != len(books)
+            or sum(bool(b.package) for b in books) > 1
+            or tuple(b.version for b in books) != tuple(sorted({b.version for b in books}))
+            or any(b.exclude != tuple(sorted(set(b.exclude))) for b in books)
+        ):
+            raise ValueError("Conflicting release selection")
+        return books
+
+    @property
+    def automation(self):
+        return next((b for b in self.books if b.package), None)
+
+    @property
+    def rules(self):
+        return Rules(edition=self.edition, release_id=sha256(self.json(sort_keys=True).encode()).hexdigest())
+
+
+class Settings(Record):
+    party: tuple[DiscordId, ...]
+    auto_decline_seconds: conint(strict=True, ge=1, le=86400) | None = Field(...)
+    manifest: Literal["empty"] | Activation
+
+    @property
+    def label(self):
+        return "empty" if self.manifest == "empty" else "published"
+
+    @validator("party")
+    def distinct_party(cls, party):
+        if not 1 <= len(party) <= 12 or len(set(party)) != len(party):
+            raise ValueError("Expected one to twelve distinct members")
+        return party
+
+
+class Campaign(Binding):
+    rules: Rules
+    level_cap: Level = 20
+    allow_multiclass: StrictBool = False
 
 
 SheetName = constr(strict=True, regex=r"^[A-Za-z][A-Za-z '-]{0,63}\Z")
@@ -289,6 +367,28 @@ class Phase(Record):
 class CampaignState(Campaign):
     revision: Revision
     pending: Phase | None = None
+    settings: Settings | None = None
+    automation_digest: ReleaseDigest | None = None
+    catalog_digest: ReleaseDigest | None = None
+
+    @root_validator(skip_on_failure=True)
+    def pinned_manifest(cls, values):
+        rules = values["rules"]
+        settings = values["settings"]
+        if settings and isinstance(settings.manifest, Activation):
+            active = settings.manifest
+            if (
+                active.scope != values["scope"]
+                or rules != active.rules
+                or values["automation_digest"] != (rules.release_id if active.automation else None)
+                or not any(op.user_id == active.host and op.role == "host" for op in values["operators"])
+            ):
+                raise ValueError("Mismatched activation")
+        elif settings and (
+            values["automation_digest"] or values["catalog_digest"] or rules.release_id != f"empty-{rules.edition}-v1"
+        ):
+            raise ValueError("Unsupported setup manifest")
+        return values
 
 
 class Roll(Record):

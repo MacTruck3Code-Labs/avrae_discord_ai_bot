@@ -9,6 +9,8 @@ from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
 from ai_dm.database import inventory, interrupts
+from ai_dm.catalog import Lookup, Reference, references
+from ai_dm.rules import Catalog, verify_catalog
 from ai_dm.reactions import Ticket
 from ai_dm.database.models import (
     Campaign,
@@ -18,12 +20,14 @@ from ai_dm.database.models import (
     Delivery,
     Entry,
     LocalSheet,
+    Operator,
     Phase,
     PlayerState,
+    Reservation,
     Scope,
 )
-from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
+from ai_dm.database.schema import Conflict, content_fence, migrate, transaction
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Invocation, Move, Stance
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.party_map import Snapshot, project
 from ai_dm.planning import Block
@@ -65,7 +69,7 @@ def _request_key(request: CombatAction | Drill | EndTurn | Move | Stance) -> dic
     if isinstance(request, Move):
         return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
     if isinstance(request, CombatAction):
-        return {"kind": request.kind, "target": request.target}
+        return request.dict()
     return {"kind": request.kind}
 
 
@@ -75,20 +79,31 @@ def _route(actor: Actor) -> dict:
     return {"scope.guild_id": actor.guild_id, "scope.channel_id": actor.channel_id}
 
 
-async def _binding(db, actor: Actor, session) -> tuple[CampaignState, Character | None]:
+async def _campaign(db, actor: Actor, session) -> CampaignState | Reservation:
     document = await db.dm_campaigns.find_one(_route(actor), {"_id": 0}, session=session)
     if document is None or not isinstance(document.get("scope"), dict):
         raise Denied()
-    campaign = CampaignState.parse_obj(document)
+    model = Reservation if "awaiting_setup" in document else CampaignState
+    campaign = model.parse_obj(document)
     if campaign.scope.guild_id != actor.guild_id or campaign.scope.channel_id != actor.channel_id:
         raise Denied()
+    return campaign
+
+
+async def _binding(db, actor: Actor, session, *, allow_reservation=False):
+    campaign = await _campaign(db, actor, session)
+    if isinstance(campaign, Reservation):
+        if not allow_reservation or campaign.role(actor.user_id) != OperatorRole.HOST:
+            raise Denied()
+        return campaign, None
     row = await db.dm_character_state.find_one(
         {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0}, session=session
     )
     if row is None:
         return campaign, None
+    if campaign.settings and actor.user_id not in campaign.settings.party:
+        raise Denied()
     # Dotted Mongo predicates can match arrays and numerically equal floats.
-    # Validate the actual stored binding before granting access to this PC.
     scope = row.pop("scope", None)
     if not isinstance(scope, dict) or Scope.parse_obj(scope) != campaign.scope:
         raise Denied()
@@ -101,7 +116,7 @@ class MongoAuthority:
 
     async def resolve(self, actor: Actor) -> Grant | None:
         async with transaction(self._db) as session:
-            campaign, pc = await _binding(self._db, actor, session)
+            campaign, pc = await _binding(self._db, actor, session, allow_reservation=True)
             role = campaign.role(actor.user_id)
             if pc is None and role is None:
                 return None
@@ -127,6 +142,14 @@ class Store:
         await migrate(db)
         return cls(db)
 
+    async def reserve_setup(self, scope: Scope, operators: tuple[Operator, ...]) -> None:
+        """Trusted insert-only bootstrap, never exposed to Discord or providers."""
+        reservation = Reservation(scope=scope, operators=operators, awaiting_setup=True, revision=0)
+        if not any(op.role == "host" for op in reservation.operators):
+            raise Denied()
+        async with transaction(self._db) as session:
+            await self._db.dm_campaigns.insert_one(reservation.dict(), session=session)
+
     async def provision(
         self,
         campaign: Campaign,
@@ -135,9 +158,27 @@ class Store:
         loot: tuple[Item, ...] = (),
         scenes: tuple[exploration.Scene, ...] = (),
         encounter: combat.Encounter | None = None,
+        catalog_digest: str | None = None,
     ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
-        initial = CampaignState(**campaign.dict(), revision=0)
+        initial = CampaignState(
+            **campaign.dict(),
+            revision=0,
+            catalog_digest=catalog_digest,
+            automation_digest=encounter.automation.active_digest if encounter and encounter.automation else None,
+        )
+        if catalog_digest and not (scenes or encounter):
+            raise Denied()
+        async with transaction(self._db) as session:
+            await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
+            await self._insert_play_state(initial, characters, loot, scenes, encounter, session)
+
+    async def _insert_play_state(self, initial, characters, loot, scenes, encounter, session):
+        """Trusted insert-only fixture boundary. No campaign, release, grant or association writes."""
+        if initial.pending or (
+            initial.settings and any(pc.owner_id not in initial.settings.party for pc in characters)
+        ):
+            raise Denied()
         records = []
         for item in characters:
             pc = Character.parse_obj(item.dict())
@@ -148,84 +189,124 @@ class Store:
             # Omit only absent top-level sheets. A noncaster's required casting facts are explicit nulls.
             record = {key: value for key, value in pc.dict().items() if value is not None}
             records.append({**record, "scope": initial.scope.dict()})
-        async with transaction(self._db) as session:
-            await self._db.dm_campaigns.insert_one(initial.dict(), session=session)
-            for record in records:
-                await self._db.dm_character_state.insert_one(record, session=session)
+        for record in records:
+            await self._db.dm_character_state.insert_one(record, session=session)
 
-            manifest = None
-            for fixture in scenes:
-                scene = exploration.Scene.parse_obj(fixture.dict())
-                facts = scene.facts
-                if (
-                    facts.manifest.scope != initial.scope
-                    or facts.manifest.rules != initial.rules
-                    or (manifest is not None and manifest != facts.manifest)
-                    or scene.discovered
-                    or not any(
-                        pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters
-                    )
-                ):
-                    raise Denied()
-                manifest = facts.manifest
-                await self._db.dm_scenes.insert_one(scene.dict(), session=session)
+        manifest = None
+        for fixture in scenes:
+            scene = exploration.Scene.parse_obj(fixture.dict())
+            facts = scene.facts
+            if (
+                facts.manifest.scope != initial.scope
+                or facts.manifest.rules != initial.rules
+                or (manifest is not None and manifest != facts.manifest)
+                or scene.discovered
+                or not any(pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters)
+            ):
+                raise Denied()
+            verify_catalog(initial, facts.manifest)
+            manifest = facts.manifest
+            await self._db.dm_scenes.insert_one(scene.dict(), session=session)
 
-            if encounter is not None:
-                # One closed encounter replaces static exploration views in this fixture.
-                encounter = combat.Encounter.parse_obj(encounter.dict())
-                facts = encounter.facts
-                if (
-                    scenes
-                    or facts.manifest.scope != initial.scope
-                    or facts.manifest.rules != initial.rules
-                    or not any(
-                        pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters
-                    )
-                    or {npc.instance_id for npc in encounter.targets}.intersection(pc.character_id for pc in characters)
-                ):
-                    raise Denied()
-                turns = encounter.turns
-                if turns and (
-                    turns.current
-                    or turns.round_num != 1
-                    or turns.reacted
-                    # Provisioning starts after the opening boundary, with no recorded death save.
-                    or (
-                        isinstance(turns.reactions, initiative.Effects)
-                        and any(pc.character_id == turns.active.character_id and not pc.hp for pc in characters)
-                    )
-                    or (
-                        isinstance(turns.reactions, initiative.Tactics)
-                        and (turns.reactions.held or turns.reactions.disengaged or turns.reactions.slot_users)
-                    )
-                    or not turns.action
-                    or not turns.bonus
-                    or turns.movement != turns.active.speed
-                    or not {(s.owner_id, s.character_id) for s in turns.order}
-                    <= {(pc.owner_id, pc.character_id) for pc in characters if pc.staged}
-                ):
-                    raise Denied()
-                await self._db.dm_combat_state.insert_one(encounter.dict(), session=session)
+        if encounter is not None:
+            # One closed encounter replaces static exploration views in this fixture.
+            encounter = combat.Encounter.parse_obj(encounter.dict())
+            facts = encounter.facts
+            if (
+                scenes
+                or facts.manifest.scope != initial.scope
+                or facts.manifest.rules != initial.rules
+                or not any(pc.character_id == facts.character_id and pc.owner_id == facts.owner_id for pc in characters)
+                or {npc.instance_id for npc in encounter.targets}.intersection(pc.character_id for pc in characters)
+            ):
+                raise Denied()
+            turns = encounter.turns
+            if turns and (
+                turns.current
+                or turns.round_num != 1
+                or turns.reacted
+                # Provisioning starts after the opening boundary, with no recorded death save.
+                or (
+                    isinstance(turns.reactions, initiative.Effects)
+                    and any(pc.character_id == turns.active.character_id and not pc.hp for pc in characters)
+                )
+                or (
+                    isinstance(turns.reactions, initiative.Tactics)
+                    and (turns.reactions.held or turns.reactions.disengaged or turns.reactions.slot_users)
+                )
+                or not turns.action
+                or not turns.bonus
+                or turns.movement != turns.active.speed
+                or not {(s.owner_id, s.character_id) for s in turns.order}
+                <= {(pc.owner_id, pc.character_id) for pc in characters if pc.staged}
+            ):
+                raise Denied()
+            interrupts.validate_release(initial, encounter)
+            if encounter.automation:
+                encounter.automation.validate_scene(encounter, opening=True)
+            await self._db.dm_combat_state.insert_one(encounter.dict(), session=session)
 
-            for allocation in loot:
-                item = Item.parse_obj(allocation.dict())
-                if (
-                    item.scope != initial.scope
-                    or item.rules != initial.rules
-                    or not item.offered
-                    or item.instance_id.startswith("split:")
-                    or not any(
-                        pc.character_id == item.character_id and pc.owner_id == item.owner_id for pc in characters
-                    )
-                ):
-                    raise Denied()
-                await self._db.dm_inventory.insert_one(item.dict(), session=session)
+        for allocation in loot:
+            item = Item.parse_obj(allocation.dict())
+            if (
+                item.scope != initial.scope
+                or item.rules != initial.rules
+                or not item.offered
+                or item.instance_id.startswith("split:")
+                or not any(pc.character_id == item.character_id and pc.owner_id == item.owner_id for pc in characters)
+            ):
+                raise Denied()
+            await self._db.dm_inventory.insert_one(item.dict(), session=session)
 
     async def _player(self, actor: Actor, scope: Scope, session) -> tuple[CampaignState, Character]:
         campaign, pc = await _binding(self._db, actor, session)
         if campaign.scope != scope or pc is None or pc.owner_id != actor.user_id:
             raise Denied()
         return campaign, pc
+
+    async def lookup_rules(
+        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False
+    ) -> tuple[Reference, ...]:
+        if type(review) is not bool or await authorize(self.authority, actor, "setup" if review else "dm") != expected:
+            raise Denied()
+        request = Lookup.parse_obj(request.dict())
+        async with transaction(self._db) as session:
+            campaign, pc = await _binding(self._db, actor, session)
+            if campaign.scope.campaign_id != expected.campaign_id or campaign.revision != expected.revision:
+                raise Denied()
+            if review:
+                if campaign.role(actor.user_id) != OperatorRole.HOST:
+                    raise Denied()
+            elif not pc or pc.character_id != expected.character_id or pc.owner_id != actor.user_id or not pc.sheet:
+                raise Denied()
+            if not campaign.catalog_digest:
+                return ()
+            query = {f"facts.manifest.{k}": v for k, v in campaign.scope.query().items()}
+            for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
+                route = query if review else _scene_query(campaign.scope, actor.user_id, pc.character_id, fighting)
+                row = await collection.find_one(route, {"_id": 0}, session=session)
+                if not row:
+                    continue
+                scene = _scene(row, fighting)
+                if fighting:
+                    interrupts.validate_release(campaign, scene)
+                    if not review:
+                        scene = scene.for_player(actor.user_id, pc.character_id)
+                facts = scene.facts
+                if not review and (facts.owner_id != actor.user_id or facts.character_id != pc.character_id):
+                    raise Denied()
+                catalog = facts.manifest
+                verify_catalog(campaign, catalog)
+                if not isinstance(catalog, Catalog) or (review and actor.user_id != catalog.host):
+                    raise Denied()
+                return references(catalog, request, review=review)
+            if review and campaign.settings:
+                # A newly configured campaign can have a manifest without any playable scene.
+                from ai_dm.database.releases import installed
+
+                current = await installed(self._db, campaign, expected, session)
+                return references(current.catalog, request, review=True)
+            raise Denied()
 
     async def read(self, actor: Actor, scope: Scope) -> PlayerState:
         async with transaction(self._db) as session:
@@ -331,6 +412,7 @@ class Store:
             )
             if combat_row is not None:
                 encounter = _scene(combat_row, True)
+                interrupts.validate_release(campaign, encounter)
                 if (
                     encounter.facts.manifest.scope != scope
                     or encounter.facts.manifest.rules != campaign.rules
@@ -404,7 +486,7 @@ class Store:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in (CombatAction, EndTurn, Drill, Move, Stance)
+            or type(request) not in (CombatAction, Invocation, EndTurn, Drill, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -449,7 +531,7 @@ class Store:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Explore, Drill, EndTurn, Move, Stance)
+            or type(request) not in (CombatAction, Invocation, Explore, Drill, EndTurn, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -486,6 +568,10 @@ class Store:
                 or scene.facts.character_id != pc.character_id
             ):
                 raise Denied()
+            if fighting:
+                interrupts.validate_release(campaign, scene)
+            else:
+                verify_catalog(campaign, scene.facts.manifest)
             # Reuse only a matching result. The outbox still requires an exclusive queued claim.
             previous = await self._db.dm_action_journal.find_one(
                 {
@@ -526,6 +612,8 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
+            if isinstance(request, Invocation) and not scene.automation:
+                return Block.EFFECT
             tactical = fighting and scene.turns and isinstance(scene.turns.reactions, initiative.Tactics)
             if isinstance(request, Stance) and not tactical:
                 return Block.EFFECT
@@ -740,6 +828,8 @@ class Store:
 
     async def _record(self, entry: Entry, session) -> None:
         """All campaign changes share one revision, journal and outbox transaction."""
+        if entry.waiting:
+            await content_fence(self._db, entry.scope, session)
         delivery = Delivery(
             scope=entry.scope,
             actor_id=entry.actor_id,
@@ -830,7 +920,7 @@ class Store:
                 raise Denied()
             if target == "sending" and public_fact is not None:
                 entry = await self._party_entry(campaign, pc, delivery, session)
-                if await self._public_fact(entry, session) is not public_fact:
+                if await self._public_fact(campaign, entry, session) is not public_fact:
                     raise Denied()
             return delivery
 
@@ -872,12 +962,15 @@ class Store:
         return entry
 
     async def _public_fact(
-        self, entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry, session
+        self,
+        campaign: CampaignState,
+        entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry,
+        session,
     ) -> Fact:
         fighting = isinstance(entry, combat.CombatEntry | combat.TurnEntry)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         query = _scene_query(entry.scope, entry.actor_id, entry.character_id, fighting)
-        if fighting and entry.spatial and session is None:
+        if session is None and (campaign.catalog_digest or (fighting and entry.spatial)):
             # Final dispatch needs one fresh snapshot of both visibility and revision. A turn can
             # commit after the outbox check even when it leaves every position unchanged.
             rows = (
@@ -902,12 +995,13 @@ class Store:
             if (
                 campaign.scope != entry.scope
                 or campaign.rules != entry.rules
-                or campaign.revision != entry.committed_revision
+                or (fighting and entry.spatial and campaign.revision != entry.committed_revision)
             ):
                 raise Denied()
         else:
             current = await collection.find_one(query, {"_id": 0}, session=session)
         scene = _scene(current, fighting)
+        verify_catalog(campaign, scene.facts.manifest)
         if fighting:
             scene = scene.for_player(entry.actor_id, entry.character_id)
         entry.validate_scene(scene)
@@ -931,7 +1025,7 @@ class Store:
                 raise Denied()
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
-        return await self._public_fact(entry, session=None)
+        return await self._public_fact(campaign, entry, session=None)
 
     async def map_snapshot(
         self,
@@ -963,6 +1057,7 @@ class Store:
             scene = _scene(row, True).for_player(actor.user_id, pc.character_id)
             if scene.facts.manifest.scope != scope or scene.facts.manifest.rules != campaign.rules:
                 raise Denied()
+            verify_catalog(campaign, scene.facts.manifest)
             view = project(scene)
             if view is None:
                 return None

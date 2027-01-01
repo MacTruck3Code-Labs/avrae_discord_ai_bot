@@ -44,6 +44,20 @@ the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases
 
 ## M4 — Campaign setup and sourcebook ingestion
 
+[M4.7 evidence](M4_RELEASES.md#evidence) connects T22–T25 and S04–S08 across actual approval, immutable publication, explicit selection, exclusions, registered synthetic play, restart and rollback, including T36 and T37 regressions. [Play prerequisites](M4_RELEASES.md#reaching-playable-state) remain fixture-only.
+
+[M4.6 evidence](M4_REVIEW.md#evidence) maps T21, T22, T23, S01, S03 and S04 to private review, isolated validation, corrections and explicit host approval. Publication and activation remain separate under #24.
+
+[M4.5 evidence](M4_RULES.md#evidence) covers T21, T23 and T24 for scoped synthetic rules and imported actions. Changes to active versions are covered in M4.7.
+
+[M4.4 evidence](M4_AUTOMATION.md#evidence) covers T21, T25, T14, T16 and S07 for approved synthetic fixtures, with T36 and T37 regressions. Approval and activation services remain separate.
+
+[M4.3 evidence](M4_EXTRACTION.md#evidence) covers candidate extraction for T20, T21, S02, S03 and S06. Extraction alone grants no permission to play.
+
+[M4.2 evidence](M4_INGESTION.md#evidence) covers T20 and T22 staging and the intake and restart portions of S01, S02, S04 and O01. [ADR 0005](decisions/0005-pdf-intake.md) covers the approved local text PDF reader and its limits.
+
+[M4.1 evidence](M4_SETUP.md#evidence) covers private campaign creation, configuration, confirmation and denial for T03, T23 and setup portions of S01, S05 and A01.
+
 Extend T21–T25 with T36 across version conflicts, activation and rollback. Recheck rights and retain historical references for spells, features and counters.
 Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage campaigns, books, spells, items, monsters and rules privately. Components: setup menu, permissions, secure upload/CLI, jobs, parsers, normalized definitions, validation/compiler, review and release service, retrieval. Tasks: rights/edition metadata and baseline license verification; text PDF/JSON/Markdown/plain text/manual and verified homebrew fixtures, reject OCR-only/unsafe file/archives; source/page refs, size/hash/dedup, bounded extraction, typed unknowns, provenance and conflicts; normalize all content categories including classes/species/feats, tables/lore; allowlist effects/dice/reference validation and isolated simulations; per-record unsupported, private review and correction; hash-bound approval, explicit campaign activation/exclusions/compatibility, atomic manifest and rollback; retain old versions/instances, no activation mid-pending; scoped text retrieval and deletion/retention. Support adventure template ingestion/review contracts for M5. Acceptance: failed/unapproved no active changes; approved imported spell/charged item uses same M3 pipeline; version conflicts not silently merged. Tests T20 formats/rights/parser safety/provenance, T21 invalid/unsupported/conflict detection and simulation, T22 staged failure/idempotent import/approval, T23 authorization/forged callback and explicit activation/exclusion, T24 same-name edition/version pin/rollback, T25 imported spell/item use and recharge in-world. Risks: extraction accuracy, content licenses, nested spell lookup, no external data assumed. Done: secure validated supported formats with coverage list and operator review, human gate.
 
@@ -59,7 +73,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | ID | Required outcome | Milestone | Automated test(s) |
 | --- | --- | --- | --- |
 | G01 | /avrae-dm only, infer action, no Avrae syntax/bypass | M2 | [T03 registration and invocation](../tests/unit/managed_commands_test.py),T07,T31 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
-| G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
+| G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) + [M4.7 mixed packs](M4_RELEASES.md#checking-a-mixed-pack) |
 | G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M3.2 areas and cover](M3_SPATIAL.md#evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) + [M3.3 staged reactions](M3_REACTIONS.md#evidence) |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.4 bookshelf](M2_EXPLORATION.md#evidence) |
 | G05 | Movement/distance/cover/economy, clarify unknown | M3 | T13,T15,T37 + [M3.2 grid](M3_SPATIAL.md#evidence) + [M3.1 economy](M3_INITIATIVE.md#evidence) |
@@ -68,19 +82,19 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | G08 | NPC legal autonomous choices, never PC | M3 | [T18 and scoped T30 patrol evidence](M3_NPC.md#evidence) |
 | G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M3.3 staged reactions](M3_REACTIONS.md#evidence) + [M3.4 Ready and opportunity](M3_READY.md#evidence) + [M3.6 rollback and recovery](M3_EFFECTS.md#evidence) |
 | G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 + [M3.6 effects and death saves](M3_EFFECTS.md#evidence) + [M3.1 turns](M3_INITIATIVE.md#evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
-| S01 | Unauthorized /avrae-setup access, import/approval/read incl forged/model | M4 | T03,T07,T23,T29 |
-| S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 |
-| S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 |
-| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 |
-| S05 | Approve release, selective activation and exclusions | M4 | T23 |
-| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) |
-| S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) |
-| S08 | Rollback manifest without history/item corruption | M4 | T24 |
-| A01 | Adventure import, review refs and start chapter | M5 | T26 |
+| S01 | Unauthorized /avrae-setup access, import/approval/read incl forged/model | M4 | T03,T07,T23,T29 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) |
+| S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) |
+| S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) |
+| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S08 | Rollback manifest without history/item corruption | M4 | T24 + [M4.7 releases](M4_RELEASES.md#evidence) |
+| A01 | Adventure import, review refs and start chapter | M5 | T26 + [M4.1 setup portion](M4_SETUP.md#evidence) |
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
 | A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
-| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
+| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 

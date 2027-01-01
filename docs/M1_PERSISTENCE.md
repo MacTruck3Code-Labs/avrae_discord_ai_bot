@@ -20,8 +20,10 @@ Rerun initialization after correction. Do not drop indexes, rewrite history or f
 to standalone writes. Stop for human ADR review if the transaction approach fails.
 
 The [typed records](../ai_dm/database/models.py) use exact guild, channel and campaign scope.
-Only trusted bootstrap code may provision an initial campaign and its PCs, in one insert-only
-transaction. Normal startup provisions none. No authority comes from text, Discord admin
+Trusted bootstrap may provision a campaign and its PCs in one insert-only transaction.
+[M4.1](M4_SETUP.md#persistence-and-recovery) also supports reserving a channel and its
+operator roles for private campaign creation with a separate setup audit. Normal startup
+provisions none. No authority comes from text, Discord admin
 status, Redis, an active global PC or an unverified user ID.
 
 | Collection | Sole responsibility in this slice |

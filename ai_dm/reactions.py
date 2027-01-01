@@ -5,10 +5,11 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, StrictInt, conint
 
+from ai_dm.automation import Approved, Balance
 from ai_dm.combat import Attempt, Encounter, Impact
 from ai_dm.database.models import DiscordId, Identifier, Phase, PlayerState, Record, Revision, Roll, Rules, Scope
 from ai_dm.initiative import Effects, Patrol, Tactics, spend
-from ai_dm.intent import EndTurn
+from ai_dm.intent import EndTurn, Invocation
 from ai_dm import effects, tactics
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
@@ -80,6 +81,8 @@ class Journal(Record):
     waiting: StrictBool
     outcome: Literal["ended", "moved", "stopped", "ready", "disengaged", "waiting", "countered", "blast", "hit", "miss"]
     pin: Identifier
+    automation: Approved | None = None
+    balances: tuple[Balance, ...] = ()
     version: Literal["reactions-v1"] = "reactions-v1"
 
 
@@ -151,6 +154,11 @@ class Coordinator:
         self, scene: Encounter, roster: tuple[PlayerState, ...], root: Attempt | tactics.Maneuver, *, settled=False
     ):
         validate_roster(scene, roster)
+        if isinstance(root.request, Invocation):
+            release = scene.automation
+            recipe = release.lookup(root.request) if release else None
+            if not recipe or root.definition != release.bound_definition(recipe, scene.facts.manifest):
+                raise Denied()
         self.scene = scene
         self.players = {s.character.character_id: s for s in roster}
         self.root = root
@@ -160,6 +168,7 @@ class Coordinator:
         self.rolls = []
         self.impacts = ()
         self.changes = []
+        self.balances = ()
         self.outcome = "waiting"
         seat = scene.turns.member(root.actor_id, root.character_id)
         expected = scene.turns.order.index(seat)
@@ -191,10 +200,15 @@ class Coordinator:
 
     def pin(self, journal: Journal) -> str:
         # Exact post-cost snapshot. Includes policy, geometry, manifest, initiative, all owners and sheets.
-        parts = [self.scene, *(s.character for s in self.players.values())]
-        data = [part.json(sort_keys=True) for part in parts]
+        omitted = set() if self.scene.automation else {"automation"}
+        data = [self.scene.json(sort_keys=True, exclude=omitted)]
+        data.extend(s.character.json(sort_keys=True) for s in self.players.values())
         # Preserve the exact digest of older, non-movement checkpoints.
         ignored = {"pin"} if journal.progress else {"pin", "progress"}
+        if journal.automation is None:
+            ignored.add("automation")
+        if not journal.balances:
+            ignored.add("balances")
         if not journal.changes:
             ignored.add("changes")
         data.append(journal.json(sort_keys=True, exclude=ignored))
@@ -205,6 +219,9 @@ class Coordinator:
             raise Denied()
         if (entry.progress is None) != (self.progress is None):
             raise Denied()
+        if entry.automation != self.scene.automation:
+            raise Denied()
+        self.balances = entry.balances
         self.progress = entry.progress
         self.stack = list(entry.stack)
         self.costs = list(entry.costs)
@@ -274,9 +291,24 @@ class Coordinator:
         else:
             stage = self.stage(pc)
             effect = root.definition.resolution
-            stage.use_counter(effect.counter)
+            if isinstance(root.request, Invocation):
+                if len(self.balances) != 1 or self.balances[0].event is not None:
+                    raise Denied()
+                item = self.balances[0].before
+                recipe = self.scene.automation.lookup(root.request)
+                if (
+                    item.owner_id != root.actor_id
+                    or item.character_id != pc
+                    or not self.scene.automation.matches(recipe, item)
+                ):
+                    raise Denied()
+                if recipe.effect.counter:
+                    stage.use_counter(effect.counter)
+            else:
+                stage.use_counter(effect.counter)
             self.save(pc, stage)
-            self.costs.append(Expense(pc=pc, resource=root.costs[1].resource_id, step="pre_action"))
+            for cost in root.costs[1:]:
+                self.costs.append(Expense(pc=pc, resource=cost.resource_id, step="pre_action"))
             self.attack(pc, False)
             self.stack.append(Window(kind="hit", caster=pc))
 
@@ -442,9 +474,9 @@ class Coordinator:
     def settle(self, frame):
         raise Denied()
 
-    def checkpoint(self, revision, interaction_id, previous, response, now):
+    def checkpoint(self, revision, interaction_id, previous, response, now, *, settings=None):
         waiting = bool(self.stack)
-        timeout = self.scene.turns.reactions.auto_decline_seconds
+        timeout = (settings or self.scene.turns.reactions).auto_decline_seconds
         phase = Phase(action_id=self.root.phase.action_id, phase_id=f"window:{revision+1}" if waiting else "resolve")
         eligible = self.eligible() if waiting else ()
         entry = Journal(
@@ -470,6 +502,8 @@ class Coordinator:
             outcome=self.outcome,
             waiting=waiting,
             pin="pending",
+            automation=self.scene.automation,
+            balances=self.balances,
         )
         return entry.copy(update={"pin": self.pin(entry)})
 
@@ -485,6 +519,13 @@ def party(entry: Journal, scene: Encounter) -> str | None:
     if entry.root.request.target == "partner":
         if not any(s.character_id == entry.root.subject.instance_id and s.visible is True for s in scene.turns.order):
             return None
+    if isinstance(entry.root.request, Invocation) and not entry.waiting:
+        return {
+            "countered": "A party member begins casting a spell. The spell dissipates.",
+            "blast": "A party member casts a spell. A burst of flame catches the targeted goblin.",
+            "hit": "A party member fires a bolt of lightning. It hits their sparring partner.",
+            "miss": "A party member fires a bolt of lightning. It misses their sparring partner.",
+        }[entry.outcome] + effects.observable(entry.changes, scene)
     return {
         "waiting": "Play is paused for a decision. Check privately with `/avrae-dm action:Check my reaction`.",
         "countered": "A party member begins casting Fireball. The spell dissipates.",
@@ -528,6 +569,7 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             mine
             or receipt
             or pc == entry.root.character_id
+            or any(b.after.character_id == pc for b in entry.balances)
             or any(c.pc == pc for c in entry.changes)
             or any(t.pc == pc for t in entry.rolls)
             or (entry.progress and any(i.instance_id == pc for i in entry.impacts))
@@ -539,6 +581,13 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             text += " " + tactics.summary(entry)
             if entry.root.path:
                 text += f" Spent {entry.progress.spent} feet of movement."
+        elif pc == entry.root.character_id and isinstance(entry.root.request, Invocation) and not entry.waiting:
+            text += {
+                "countered": " Your spell was interrupted.",
+                "blast": " Your spell resolved.",
+                "hit": " Your lightning bolt hit.",
+                "miss": " Your lightning bolt missed.",
+            }[entry.outcome]
         elif pc == entry.root.character_id:
             text += (
                 " "
@@ -552,7 +601,13 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             )
         if mine:
             resources = {"action": "action", "reaction": "reaction", "slot:1": "level 1 slot", "slot:3": "level 3 slot"}
+            if isinstance(entry.root.request, Invocation):
+                resources.update({c.resource: "one counter use" for c in mine if c.resource.startswith("counter:")})
             text += " Spent " + ", ".join(resources.get(c.resource, "one charge") for c in mine) + "."
+        for balance in entry.balances:
+            if balance.after.character_id == pc and balance.after.owner_id == user_id:
+                action = "Recharged" if balance.event else "Item used"
+                text += f" {action}. Charges remaining {balance.after.charges}/{balance.after.max_charges}."
         text += effects.receipt(entry, pc)
         for t in entry.rolls:
             if t.pc == pc and t.roll.roll_id == "death":
