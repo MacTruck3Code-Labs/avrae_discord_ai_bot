@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import StrictBool, conint, constr, root_validator
 
+from ai_dm.adventure import Label as FeatureLabel
 from ai_dm.database.models import Identifier, Label, Quantity, Revision, SheetName, SlotCount
 from ai_dm.exploration import ClueText
 from ai_dm.integrations.tool_calls import ToolPayload
@@ -163,6 +164,45 @@ class Discovery(ToolPayload):
 class History(Listing):
     source: Literal["owner_discoveries"] = "owner_discoveries"
     entries: tuple[Discovery, ...]
+
+
+class Here(ToolPayload):
+    location_ref: Ref
+
+
+class Focus(Here):
+    subject_ref: Ref
+
+
+class Context(Listing):
+    source: Literal["scene", "encounter"]
+    location_ref: Ref
+    subject: Subject
+    citation: Citation | None
+    entries: tuple[Discovery, ...]
+
+
+class Area(Here, Page):
+    pass
+
+
+class Feature(ToolPayload):
+    label: FeatureLabel
+    cell: Cell
+
+
+class Features(Listing):
+    source: Literal["party_map", "adventure"]
+    location_ref: Ref
+    version_ref: Ref | None
+    entries: tuple[Feature, ...]
+
+
+class Memory(Result):
+    source: Literal["owner_memory"] = "owner_memory"
+    location_ref: Ref
+    version_ref: Ref | None
+    text: ClueText | None
 
 
 class Option(Proposal):

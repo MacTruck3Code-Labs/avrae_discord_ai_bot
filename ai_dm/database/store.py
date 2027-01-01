@@ -1,13 +1,14 @@
 """Only trusted services prepare mutations. Discord receives the read-only authority."""
 
-from typing import Literal
+import asyncio
+from typing import TYPE_CHECKING, Literal
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
-from ai_dm import combat, exploration, initiative, refresh
+from ai_dm import campaign_context, combat, exploration, initiative, refresh
 from ai_dm.database import inventory, interrupts
 from ai_dm.catalog import Lookup, Reference, references
 from ai_dm.rules import Catalog, verify_catalog
@@ -33,6 +34,10 @@ from ai_dm.party_map import Snapshot, project
 from ai_dm.planning import Block
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
+
+
+if TYPE_CHECKING:
+    from ai_dm.database.adventures import Template
 
 
 def _scene(row: dict | None, fighting: bool) -> combat.Encounter | exploration.Scene:
@@ -132,7 +137,8 @@ class MongoAuthority:
 
 
 class Store:
-    def __init__(self, db: AsyncIOMotorDatabase):
+    def __init__(self, db: AsyncIOMotorDatabase, *, sources: campaign_context.Sources | None = None):
+        self._sources = sources
         self._db = db
         self.authority = MongoAuthority(db)
         self.decisions = interrupts.Decisions(self)
@@ -299,7 +305,9 @@ class Store:
                 verify_catalog(campaign, catalog)
                 if not isinstance(catalog, Catalog) or (review and actor.user_id != catalog.host):
                     raise Denied()
-                return references(catalog, request, review=review)
+                if review:
+                    return references(catalog, request, review=True)
+                return campaign_context.player_references(scene, request)
             if review and campaign.settings:
                 # A newly configured campaign can have a manifest without any playable scene.
                 from ai_dm.database.releases import installed
@@ -348,6 +356,12 @@ class Store:
     async def read_gameplay(
         self, actor: Actor, expected: Grant, interaction_id: int
     ) -> tuple[PlayerState, combat.Encounter | exploration.Scene | None]:
+        _, state, scene = await self._gameplay(actor, expected, interaction_id)
+        return state, scene
+
+    async def _gameplay(
+        self, actor: Actor, expected: Grant, interaction_id: int, *, template: "Template | None" = None
+    ) -> tuple[CampaignState, PlayerState, campaign_context.Scene | None]:
         """Server-only planning evidence. Never return this snapshot to a provider or transport."""
         if await authorize(self.authority, actor, "dm") != expected:
             raise Denied()
@@ -365,6 +379,12 @@ class Store:
                 or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules)
             ):
                 raise Denied()
+            if template is not None:
+                from ai_dm.database.adventures import approved_template
+
+                # The selection, approval and job must survive the original-file read unchanged.
+                if await approved_template(self._db, campaign, actor, session) != template:
+                    raise Denied()
             for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
                 query = _scene_query(scope, pc.owner_id, pc.character_id, fighting)
                 row = await collection.find_one(query, {"_id": 0}, session=session)
@@ -378,8 +398,47 @@ class Store:
                     verify_catalog(campaign, scene.facts.manifest)
                 if scene.facts.owner_id != actor.user_id or scene.facts.character_id != pc.character_id:
                     raise Denied()
-                return state, scene
-            return state, None
+                return campaign, state, scene
+            return campaign, state, None
+
+    async def read_context(self, actor: Actor, expected: Grant, interaction_id: int) -> campaign_context.Snapshot:
+        campaign, state, scene = await self._gameplay(actor, expected, interaction_id)
+        start = campaign.adventure
+        if start and actor.user_id not in start.party:
+            start = None
+        if not scene or self._sources is None:
+            return campaign_context.Snapshot(state, scene, start)
+
+        pin = campaign_context.Pin.current(state, scene, start)
+        memory = await self._sources.owner_memory(pin)
+        if memory is not None:
+            memory = campaign_context.Memory.parse_obj(memory.dict())
+            if memory.pin != pin:
+                raise Denied()
+        template = None
+        visit = await self._sources.current_visit(pin) if start else None
+        if visit is not None:
+            from ai_dm.database.adventures import approved_template, verified_graph
+
+            visit = campaign_context.Visit.parse_obj(visit.dict())
+            if visit.pin != pin:
+                raise Denied()
+            async with transaction(self._db) as session:
+                current, player = await self._idle_player(actor, state.scope, interaction_id, session)
+                if current != campaign or player != state:
+                    raise Denied()
+                template = await approved_template(self._db, current, actor, session)
+            graph = await asyncio.to_thread(verified_graph, template)
+            room = next((room for room in graph.locations if room.id == visit.location), None)
+            if not room:
+                raise Denied()
+            # Both the approved graph and the current observation must authorize this exact feature.
+            observed = set(visit.observed)
+            visible = tuple(f for f in room.terrain if f.visibility == "party" and f in observed)
+            visit = visit.copy(update={"observed": visible})
+        if (campaign, state, scene) != await self._gameplay(actor, expected, interaction_id, template=template):
+            raise Denied()
+        return campaign_context.Snapshot(state, scene, start, visit, memory)
 
     async def stage_refresh(self, actor: Actor, expected: Grant, candidate: refresh.Candidate) -> None:
         """Private local host only. Never accept Discord options as an approval or file."""

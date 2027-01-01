@@ -72,6 +72,8 @@ Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage camp
 
 ## M5 — Adventure management
 
+[M5.AI.4 evidence](M5_CAMPAIGN_CONTEXT.md#evidence) covers scoped current-scene retrieval and portions of T24, T28 and T29. Adventure visits and broader memory have synthetic contract tests only.
+
 [M5.1 evidence](M5_ADVENTURES.md#evidence) maps T26 and A01 to private synthetic JSON import, dependency review, exact template approval and chapter and party selection. Instance creation remains separate.
 
 Depends on M4, M3. Objective: run independent adventure instances from approved template. Components: adventure graph, scene/geometry, encounter spawning, NPC knowledge, objectives, loot, world clock, disclosure. Tasks: validate chapter/location/edge/encounter/trigger/DC/reward refs and secrets; select start; bind campaign instance; store progression, doors, clues, NPC relationship, elapsed time, encounters, consumed loot and deviations; authored checks/trigger evaluation, lawful grants, no respawn by default; filter queries and model inputs/output by visibility and tenant; use NPC knowledge not DM omniscience. Acceptance: two instances differ without leaks; choices/discoveries/rewards persist; future chapters/other PCs cannot be revealed. Tests T26 import/review/start chapter, T27 independent instance progression/loot/NPC, T28 deviation/trigger/discovery/no duplicate reward restart, T29 adversarial spoiler/tenant/private access, T30 NPC context and disclosure filter. Risks: graph extraction ambiguity, prompt injection, unsupported narrative mechanics. Done: playable synthetic multi-scene module, privacy negative tests and operator docs, human gate.
@@ -105,7 +107,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A01 | Adventure import, review refs and start chapter | M5 | [T26, M5.1](M5_ADVENTURES.md#evidence) + [M4.1 setup portion](M4_SETUP.md#evidence) |
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
-| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M5.AI.2 scoped registry](M5_GAMEPLAY_TOOLS.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
+| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M5.AI.4 private context](M5_CAMPAIGN_CONTEXT.md#evidence) + [M5.AI.2 scoped registry](M5_GAMEPLAY_TOOLS.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
 | O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M5.AI.1 offline provider](M5_TOOL_PROVIDER.md#evidence) + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |

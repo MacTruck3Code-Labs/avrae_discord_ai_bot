@@ -621,9 +621,10 @@ class ManagedCommands(commands.Cog):
             return await private_review(interaction, self.service, grant, message)
         if isinstance(message, Response):
             try:
-                if await self.service.dispatch(actor, "dm") != grant or not map_delivery.routed(
-                    interaction, actor, number
-                ):
+                if await self.service.dispatch(actor, "dm") != grant or message.recheck is None:
+                    raise Denied()
+                await message.recheck()
+                if not map_delivery.routed(interaction, actor, number):
                     raise Denied()
                 view = ActionView(self.service, message.review) if message.review else None
                 options = {"view": view} if view else {}

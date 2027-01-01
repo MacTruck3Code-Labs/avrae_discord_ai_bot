@@ -4,28 +4,26 @@ from dataclasses import dataclass
 from secrets import token_hex
 from typing import Protocol
 
-from ai_dm import combat, exploration, gameplay_payloads as wire
+from ai_dm import campaign_context, combat, exploration, gameplay_payloads as wire
 from ai_dm.automation import Burst, Conduit
-from ai_dm.catalog import Lookup, references
+from ai_dm.campaign_context import Scene, player_references, visible
+from ai_dm.catalog import Lookup
 from ai_dm.database.models import PlayerState, Rules, Scope
 from ai_dm.integrations.tool_calls import ToolCall, ToolDefinition, ToolResult, validate
 from ai_dm.intent import CombatAction, Invocation
 from ai_dm.inventory import Item
-from ai_dm.party_map import Snapshot
+from ai_dm.party_map import KEY, Snapshot
 from ai_dm.permissions import Actor, Authority, Denied, Grant, authorize
 from ai_dm.planning import Block, ExploreInstance
-from ai_dm.rules import Catalog, NoRoll, SceneObject, Subject
+from ai_dm.rules import Catalog, NoRoll, SceneObject, Subject, select
 
-Scene = combat.Encounter | exploration.Scene
 Request = ExploreInstance | CombatAction | Invocation
 
 
 class Reader(Protocol):
     authority: Authority
 
-    async def read_gameplay(
-        self, actor: Actor, expected: Grant, interaction_id: int
-    ) -> tuple[PlayerState, Scene | None]:
+    async def read_context(self, actor: Actor, expected: Grant, interaction_id: int) -> campaign_context.Snapshot:
         """Read the linked PC and its scoped view in an idle campaign."""
 
     async def owned_items(self, actor: Actor, expected: Grant) -> tuple[Item, ...]:
@@ -51,26 +49,6 @@ class Candidate:
     attempt: combat.Attempt | None
 
 
-def _visible(scene: Scene) -> tuple[Subject | SceneObject, ...]:
-    subjects = (s for s in scene.facts.subjects if s.visible is True)
-    if isinstance(scene, exploration.Scene):
-        return tuple(subjects)
-    allowed = {("goblin", t.instance_id) for t in scene.targets}
-    if scene.turns:
-        allowed.update(("partner", s.character_id) for s in scene.turns.order if s.visible is True)
-    board = scene.board()
-    if scene.grid and not board:
-        return ()
-    return tuple(
-        s
-        for s in subjects
-        if (s.target, s.instance_id) in allowed
-        and (
-            not board or board.line(scene.grid.locate(scene.facts.character_id), scene.grid.locate(s.instance_id)).sight
-        )
-    )
-
-
 def _content(scene: Scene | None):
     """An active recipe alone has no player disclosure policy. Require the player citation too."""
     if not isinstance(scene, combat.Encounter) or not scene.automation:
@@ -78,11 +56,11 @@ def _content(scene: Scene | None):
     catalog = scene.facts.manifest
     if not isinstance(catalog, Catalog):
         return
-    visible = {s.instance_id for s in _visible(scene)}
+    allowed = {s.instance_id for s in visible(scene)}
     for recipe in scene.automation.enabled:
         if isinstance(recipe.effect, (Burst, Conduit)):
             row = scene.automation.bound_definition(recipe, catalog)
-            if catalog.available(row) and row.instance_id in visible:
+            if catalog.available(row) and row.instance_id in allowed:
                 yield recipe, row
 
 
@@ -121,7 +99,8 @@ class GameplayTools:
         grant = await authorize(reader.authority, actor, "dm")
         if grant != expected or type(interaction_id) is not int or not 0 < interaction_id < 2**63:
             raise Denied()
-        state, scene = await reader.read_gameplay(actor, grant, interaction_id)
+        snapshot = await reader.read_context(actor, grant, interaction_id)
+        state, scene = snapshot.state, snapshot.scene
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         pc = state.character
         if (
@@ -145,14 +124,18 @@ class GameplayTools:
             raise Denied()
         if await authorize(reader.authority, actor, "dm") != grant:
             raise Denied()
-        return cls(reader, grant, interaction_id, state, scene)
+        return cls(reader, grant, interaction_id, snapshot)
 
-    def __init__(self, reader: Reader, grant: Grant, interaction_id: int, state: PlayerState, scene: Scene | None):
+    def __init__(self, reader: Reader, grant: Grant, interaction_id: int, snapshot: campaign_context.Snapshot):
         self._reader = reader
         self._grant = grant
         self._interaction = interaction_id
-        self._state = state
-        self._scene = scene
+        self._snapshot = snapshot
+        self._state = snapshot.state
+        self._scene = snapshot.scene
+        self._location: str | None = None
+        self._subjects: dict[str, wire.Subject] = {}
+        self._chart: Snapshot | None = None
         self._refs: dict[tuple, str] = {}
         self._issued: dict[str, Candidate] = {}
         self.tools = (
@@ -160,6 +143,25 @@ class GameplayTools:
             ToolDefinition("inventory", "List your owned items and quantities.", wire.Page, wire.Inventory),
             ToolDefinition("spellbook", "Read your slots and documented spells.", wire.Page, wire.Spellbook),
             ToolDefinition("location", "List visible subjects here.", wire.Page, wire.Location),
+            ToolDefinition(
+                "context",
+                "Use location_ref and subject_ref from location for earned clues and an exploration citation.",
+                wire.Focus,
+                wire.Context,
+            ),
+            ToolDefinition("terrain", "Read shared terrain at a location_ref from location.", wire.Area, wire.Features),
+            ToolDefinition(
+                "adventure",
+                "Read observed adventure features at a location_ref from location.",
+                wire.Area,
+                wire.Features,
+            ),
+            ToolDefinition(
+                "memory",
+                "Read a permitted personal recollection at a location_ref from location.",
+                wire.Here,
+                wire.Memory,
+            ),
             ToolDefinition("combat", "Read your turn and remaining budgets.", wire.Empty, wire.Combat),
             ToolDefinition("positions", "Read shared map positions in five-foot cells.", wire.Empty, wire.Positions),
             ToolDefinition("rules", "Find player citations by exact ID or title words.", wire.Search, wire.Rules),
@@ -180,11 +182,10 @@ class GameplayTools:
 
     async def ensure_current(self):
         actor = self._grant.actor
-        snapshot = await self._reader.read_gameplay(actor, self._grant, self._interaction)
-        if (
-            snapshot != (self._state, self._scene)
-            or await authorize(self._reader.authority, actor, "dm") != self._grant
-        ):
+        if self._chart is not None and await self._reader.map_snapshot(actor, self._grant) != self._chart:
+            raise Denied()
+        snapshot = await self._reader.read_context(actor, self._grant, self._interaction)
+        if snapshot != self._snapshot or await authorize(self._reader.authority, actor, "dm") != self._grant:
             raise Denied()
 
     def _page(self, entries, offset=0):
@@ -236,40 +237,35 @@ class GameplayTools:
             if not scene:
                 return dict(status="unavailable", source="none", location_ref=None, entries=())
             fighting = isinstance(scene, combat.Encounter)
-            page = self._page(_visible(scene), args.offset)
+            page = self._page(visible(scene), args.offset)
             page["entries"] = [
                 wire.Subject(ref=self._ref("subject", s.instance_id), label=s.label, distance_ft=s.distance)
                 for s in page["entries"]
             ]
-            return dict(
-                source="encounter" if fighting else "scene",
-                location_ref=self._ref("location", scene.encounter_id if fighting else scene.scene_id),
-                **page,
-            )
+            self._location = self._ref("location", scene.encounter_id if fighting else scene.scene_id)
+            self._subjects.update((entry.ref, entry) for entry in page["entries"])
+            return dict(source="encounter" if fighting else "scene", location_ref=self._location, **page)
+        if isinstance(args, wire.Here):
+            if not scene or not self._location or args.location_ref != self._location:
+                raise Denied()
+            if name == "context":
+                return self._context(args.subject_ref)
+            if name == "memory":
+                memory = self._snapshot.memory
+                return dict(
+                    location_ref=self._location,
+                    status="ok" if memory else "unavailable",
+                    version_ref=self._ref("memory", memory.version) if memory else None,
+                    text=memory.text if memory else None,
+                )
+            return await self._features(name, args.offset)
         if name == "positions":
             return await self._positions()
         if name == "history" and isinstance(scene, exploration.Scene):
-            return dict(
-                entries=tuple(
-                    wire.Discovery(ref=self._ref("clue", c.clue_id), text=c.text)
-                    for c in scene.clues
-                    if c.visibility == "owner" and c.clue_id in scene.discovered
-                )
-            )
+            return dict(entries=self._discoveries())
         if name == "rules" and scene and isinstance(scene.facts.manifest, Catalog):
-            catalog = scene.facts.manifest
-            citations = references(catalog, Lookup(mode=args.mode, query=args.query), review=False)
-            visible = {s.instance_id for s in _visible(scene)}
-            allowed = {
-                row.definition_id
-                for row in catalog.definitions
-                if row.instance_id is None or row.instance_id in visible
-            }
-            entries = [
-                wire.Citation(**row.dict(include=set(wire.Citation.__fields__)))
-                for row in citations
-                if row.definition_id in allowed
-            ]
+            citations = player_references(scene, Lookup(mode=args.mode, query=args.query))
+            entries = [wire.Citation(**row.dict(include=set(wire.Citation.__fields__))) for row in citations]
             return self._page(entries, args.offset)
         if name == "content" and isinstance(scene, combat.Encounter) and isinstance(scene.facts.manifest, Catalog):
             entries = [
@@ -285,7 +281,7 @@ class GameplayTools:
             if entries:
                 return self._page(entries, args.offset)
         if name == "legal_actions" and scene:
-            subjects = _visible(scene)
+            subjects = visible(scene)
             if isinstance(scene, exploration.Scene):
                 # One possible exploration action per subject. Bound preflight work
                 # to the same visible page as location, including ineligible rows.
@@ -335,11 +331,77 @@ class GameplayTools:
         ]
         return page
 
-    async def _positions(self):
+    def _discoveries(self, subject_id: str | None = None):
+        scene = self._scene
+        if not isinstance(scene, exploration.Scene):
+            return ()
+        current = {s.instance_id for s in visible(scene)}
+        manifest = scene.facts.manifest
+        allowed = {
+            row.definition_id
+            for row in manifest.definitions
+            if not isinstance(manifest, Catalog) or manifest.available(row)
+        }
+        return tuple(
+            wire.Discovery(ref=self._ref("clue", c.clue_id), text=c.text)
+            for c in scene.clues
+            if c.visibility == "owner"
+            and c.clue_id in scene.discovered
+            and c.instance_id in current
+            and c.definition_id in allowed
+            and (subject_id is None or c.instance_id == subject_id)
+        )
+
+    def _context(self, ref: str):
+        # Require disclosure on an actual location page, not just another tool's matching reference.
+        if ref not in self._subjects:
+            raise Denied()
+        scene = self._scene
+        subject = next((s for s in visible(scene) if self._refs.get(("subject", s.instance_id)) == ref), None)
+        if not subject:
+            raise Denied()
+        citation = None
+        catalog = scene.facts.manifest
+        if isinstance(scene, exploration.Scene) and isinstance(catalog, Catalog):
+            row = select(catalog, subject, None)
+            if row and catalog.available(row):
+                citation = wire.Citation(**row.dict(include=set(wire.Citation.__fields__)))
+        return dict(
+            location_ref=self._location,
+            source="scene" if isinstance(scene, exploration.Scene) else "encounter",
+            subject=self._subjects[ref],
+            citation=citation,
+            entries=self._discoveries(subject.instance_id),
+        )
+
+    async def _features(self, name: str, offset: int):
+        version = None
+        features = None
+        if name == "adventure":
+            visit = self._snapshot.visit
+            if visit:
+                version = self._ref("template", visit.pin.adventure_version)
+                features = [wire.Feature(label=f.label, cell=f.cell) for f in visit.observed]
+        elif name == "terrain":
+            chart = await self._map()
+            if chart:
+                features = [wire.Feature(label=KEY[symbol], cell=cell) for symbol, cell in chart.view.features()]
+        else:
+            raise Denied()
+        return dict(
+            source="adventure" if name == "adventure" else "party_map",
+            location_ref=self._location,
+            version_ref=version,
+            status="ok" if features is not None else "unavailable",
+            **self._page(features or [], offset),
+        )
+
+    async def _map(self) -> Snapshot | None:
         scene = self._scene
         if isinstance(scene, combat.Encounter) and scene.party_map:
             snapshot = await self._reader.map_snapshot(self._grant.actor, self._grant)
-            await self.ensure_current()
+            if self._chart is not None and snapshot != self._chart:
+                raise Denied()
             if snapshot:
                 if (
                     snapshot.scope != self._state.scope
@@ -348,13 +410,21 @@ class GameplayTools:
                     or snapshot.revision != self._state.revision
                 ):
                     raise Denied()
-                actors = {p.cell: p.actor for p in scene.grid.pieces}
-                return dict(
-                    entries=tuple(
-                        wire.Position(ref=self._ref("subject", actors[t.cell]), label=t.label, cell=t.cell)
-                        for t in snapshot.view.tokens
-                    )
+                self._chart = snapshot
+            await self.ensure_current()
+            return snapshot
+        return None
+
+    async def _positions(self):
+        snapshot = await self._map()
+        if snapshot:
+            actors = {p.cell: p.actor for p in self._scene.grid.pieces}
+            return dict(
+                entries=tuple(
+                    wire.Position(ref=self._ref("subject", actors[t.cell]), label=t.label, cell=t.cell)
+                    for t in snapshot.view.tokens
                 )
+            )
         return dict(status="unavailable", entries=())
 
     def _spells(self, offset):
@@ -400,7 +470,7 @@ class GameplayTools:
         if not scene:
             return {}
         # Include every visible subject, even across page boundaries or without a legal action.
-        labels = [s.label.casefold() for s in _visible(scene)]
+        labels = [s.label.casefold() for s in visible(scene)]
         options = {}
         for subject in subjects:
             for kind, label, request, definition, attempt in _preflight(self._state, scene, subject, self._interaction):
@@ -434,7 +504,7 @@ class GameplayTools:
         issued = self._issued.get(ref)
         if not issued or not self._scene:
             raise Denied()
-        selected = tuple(s for s in _visible(self._scene) if s.instance_id == issued.subject_id)
+        selected = tuple(s for s in visible(self._scene) if s.instance_id == issued.subject_id)
         for option, candidate in self._options(selected).items():
             if option.action_ref == ref and issued == candidate:
                 return candidate

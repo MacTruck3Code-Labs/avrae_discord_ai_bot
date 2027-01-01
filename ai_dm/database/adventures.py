@@ -12,14 +12,14 @@ from ai_dm import source_volume
 from ai_dm.adventure import Graph, Report
 from ai_dm.automation import JobId
 from ai_dm.content_review import digest
-from ai_dm.database.library import Job
+from ai_dm.database.library import Job, Library
 from ai_dm.database.confirmation import ConfirmationService
 from ai_dm.database.models import AdventureStart, CampaignState, Record, ReleaseDigest
 from ai_dm.database.releases import Audit, _scenes
 from ai_dm.database.review import ContentService
 from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.ingestion import LIMITS, adventure_graph
-from ai_dm.permissions import Actor, Denied, Grant
+from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
 
 
 class Template(Record):
@@ -132,6 +132,47 @@ def _select(request, campaign, approval):
         location=room.id,
         party=request.party,
     )
+
+
+async def approved_template(db, campaign: CampaignState, actor: Actor, session) -> Template:
+    """Resolve only the selected party's immutable approval. Never expose this record to a player."""
+    start = campaign.adventure
+    if (
+        not start
+        or actor.user_id not in start.party
+        or (actor.guild_id, actor.channel_id) != (campaign.scope.guild_id, campaign.scope.channel_id)
+        or campaign.role(start.owner_id) != OperatorRole.HOST
+    ):
+        raise Denied()
+    key = {**campaign.scope.query(), "owner_id": start.owner_id}
+    row = await db.dm_adventure_templates.find_one({**key, "version": start.version}, {"_id": 0}, session=session)
+    if not row:
+        raise Denied()
+    approval = Approval.parse_obj(row)
+    template = approval.template
+    request = Request("activate", start.version, start.chapter, start.party)
+    if (
+        approval.scope != campaign.scope
+        or approval.campaign_revision >= campaign.revision
+        or template.job.revision > approval.campaign_revision
+        or template.job.size > LIMITS["adventure"]
+        or _select(request, campaign, approval) != start
+    ):
+        raise Denied()
+    job = await db.dm_sourcebooks.find_one({**key, "_id": template.job_id}, {"_id": 0}, session=session)
+    if not job or Library._check(job, campaign.scope, start.owner_id) != template.job:
+        raise Denied()
+    return template
+
+
+def verified_graph(template: Template) -> Graph:
+    """Check the original outside transactions, including the hash and exact normalized graph."""
+    job = template.job
+    raw = source_volume.read(source_volume.ROOT, job.scope, job.owner_id, job.sha256, job.size)
+    graph = adventure_graph(raw, job.declaration.edition)
+    if graph != template.graph:
+        raise Denied()
+    return graph
 
 
 class AdventureService(ConfirmationService[Review]):

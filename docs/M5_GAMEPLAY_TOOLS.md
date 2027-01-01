@@ -56,7 +56,9 @@ logging payloads. Propagate cancellation.
 | `positions` | Only tokens authorized by the existing shared party map and linked roster checks. No fallback to the mechanical grid. |
 | `rules` | Exact ID or title words over player catalog citations. Host-only, excluded and hidden instance-specific references stay out. No resolution graph or DC. |
 | `content` | Enabled, player-cited spell and item metadata bound to visible subjects. No candidate prose, sentries, private packages or setup records. |
-| `history` | Earned owner clues in the current exploration scene. No journal dump or DM clues. |
+| `history` | Earned owner clues on visible subjects in the current exploration scene. No journal dump or DM clues. |
+| `context`, `terrain` | [Focused subject context and shared terrain](M5_CAMPAIGN_CONTEXT.md) from issued location references. |
+| `adventure`, `memory` | Require independent trusted visit and owner memory readers respectively. Both are unavailable by default. |
 | `legal_actions` | Exact-instance exploration preflight and the legacy combat subset below. |
 
 The selected adventure start is setup data. This base has no playable
