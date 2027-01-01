@@ -320,15 +320,19 @@ class Phase(Record):
         return {"phase.action_id": self.action_id, "phase.phase_id": self.phase_id}
 
 
+ReleaseDigest = constr(strict=True, regex=r"^[0-9a-f]{64}\Z")
+
+
 class CampaignState(Campaign):
     revision: Revision
     pending: Phase | None = None
     settings: Settings | None = None
+    automation_digest: ReleaseDigest | None = None
 
     @root_validator(skip_on_failure=True)
     def pinned_manifest(cls, values):
         rules = values["rules"]
-        if values["settings"] and rules.release_id != f"empty-{rules.edition}-v1":
+        if values["settings"] and (values["automation_digest"] or rules.release_id != f"empty-{rules.edition}-v1"):
             raise ValueError("Unsupported setup manifest")
         return values
 

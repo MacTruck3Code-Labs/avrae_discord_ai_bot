@@ -25,7 +25,7 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Invocation, Move, Stance
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.party_map import Snapshot, project
 from ai_dm.planning import Block
@@ -67,7 +67,7 @@ def _request_key(request: CombatAction | Drill | EndTurn | Move | Stance) -> dic
     if isinstance(request, Move):
         return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
     if isinstance(request, CombatAction):
-        return {"kind": request.kind, "target": request.target}
+        return request.dict()
     return {"kind": request.kind}
 
 
@@ -158,7 +158,11 @@ class Store:
         encounter: combat.Encounter | None = None,
     ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
-        initial = CampaignState(**campaign.dict(), revision=0)
+        initial = CampaignState(
+            **campaign.dict(),
+            revision=0,
+            automation_digest=encounter.automation.active_digest if encounter and encounter.automation else None,
+        )
         records = []
         for item in characters:
             pc = Character.parse_obj(item.dict())
@@ -226,6 +230,11 @@ class Store:
                     <= {(pc.owner_id, pc.character_id) for pc in characters if pc.staged}
                 ):
                     raise Denied()
+                if encounter.automation:
+                    encounter.automation.validate_scene(encounter, opening=True)
+                    encounter.automation.extend(facts.manifest)
+                    if initial.role(encounter.automation.package.host) != OperatorRole.HOST:
+                        raise Denied()
                 await self._db.dm_combat_state.insert_one(encounter.dict(), session=session)
 
             for allocation in loot:
@@ -352,6 +361,7 @@ class Store:
             )
             if combat_row is not None:
                 encounter = _scene(combat_row, True)
+                interrupts.validate_release(campaign, encounter)
                 if (
                     encounter.facts.manifest.scope != scope
                     or encounter.facts.manifest.rules != campaign.rules
@@ -425,7 +435,7 @@ class Store:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in (CombatAction, EndTurn, Drill, Move, Stance)
+            or type(request) not in (CombatAction, Invocation, EndTurn, Drill, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -470,7 +480,7 @@ class Store:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Explore, Drill, EndTurn, Move, Stance)
+            or type(request) not in (CombatAction, Invocation, Explore, Drill, EndTurn, Move, Stance)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -547,6 +557,10 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
+            if fighting:
+                interrupts.validate_release(campaign, scene)
+            if isinstance(request, Invocation) and not scene.automation:
+                return Block.EFFECT
             tactical = fighting and scene.turns and isinstance(scene.turns.reactions, initiative.Tactics)
             if isinstance(request, Stance) and not tactical:
                 return Block.EFFECT

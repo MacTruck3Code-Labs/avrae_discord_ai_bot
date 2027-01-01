@@ -4,9 +4,10 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, ValidationError, conint, root_validator, validator
 
+from ai_dm.automation import Approved, Conduit
 from ai_dm.database.models import Character, Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
 from ai_dm.initiative import Effects, Patrol, Round, Timed, Turns, authorize_turn, end_turn, spend
-from ai_dm.intent import CombatAction, Drill, EndTurn, Move
+from ai_dm.intent import CombatAction, Drill, EndTurn, Invocation, Move
 from ai_dm.narration import Fact
 from ai_dm.party_map import Chart
 from ai_dm.permissions import Denied
@@ -68,6 +69,7 @@ class Encounter(View):
     turns: Turns | None = None
     grid: Grid | None = None
     party_map: Chart | None = None
+    automation: Approved | None = None
 
     @validator("party_map", pre=True)
     def optional_chart(cls, value):
@@ -194,7 +196,7 @@ class Geometry(Record):
 class Attempt(Entry):
     encounter_id: Identifier
     public_result: StrictBool = False
-    request: CombatAction
+    request: Invocation | CombatAction
     grant: Timed | None = None
     round_num: Round | None = None
     definition: Definition
@@ -219,7 +221,7 @@ class CombatEntry(Attempt):
     def consistent(cls, values):
         targets, impacts = values["affected"], values["impacts"]
         rolls, faces = values["rolls"], values["faces"]
-        casting = values["request"].kind == "fireball"
+        casting = bool(values["request"].spell_id)
         if (
             not supported(values["definition"], values["request"])
             or not targets
@@ -352,6 +354,20 @@ def supported(rule: Definition, request: CombatAction) -> bool:
     effect = rule.resolution
     if rule.target != request.target:
         return False
+    if isinstance(request, Invocation):
+        if not rule.approval_id or rule.approval_id != rule.version or not rule.instance_id:
+            return False
+        if request.attack_id:
+            return (
+                request.target == "partner"
+                and rule.interrupts == ("hit",)
+                and isinstance(effect, Attack)
+                and effect.attack_id == request.attack_id
+                and effect.effect_id == "lightning-d8-v1"
+                and rule.max_distance == 60
+            )
+        if rule.interrupts != ("pre_cast",):
+            return False
     if rule.interrupts == ("pre_cast",):
         return (
             isinstance(effect, Cast)
@@ -443,6 +459,14 @@ def prepare(
 
     facts = encounter.facts
     grant = None
+    recipe = None
+    if isinstance(request, Invocation):
+        release = encounter.automation
+        recipe = release.lookup(request) if release else None
+        if not recipe or not state.character.sheet or state.character.sheet.beyond:
+            return Block.EFFECT
+        release.validate_scene(encounter)
+        facts = facts.copy(update={"manifest": release.extend(facts.manifest)})
     if encounter.turns:
         if encounter.blocked():
             return Block.INTERRUPT
@@ -482,6 +506,8 @@ def prepare(
     if isinstance(plan, Block):
         return plan
     rule = plan.definition
+    if recipe and rule != release.definition(recipe):
+        return Block.RULE
     effect = rule.resolution
     aim = next(s for s in encounter.facts.subjects if s.instance_id == plan.instance_id)
     center = next((npc for npc in encounter.targets if npc.instance_id == aim.instance_id), None)
@@ -535,14 +561,21 @@ def prepare(
                 if subject.distance <= 20:
                     return Block.EFFECT
             affected = tuple(t for t in encounter.targets if t.from_center <= 20)
+    item = recipe and isinstance(recipe.effect, Conduit)
     if isinstance(effect, Attack):
         source = state.character.sheet.beyond
-        if effect.attack_id not in (source.playable if source else encounter.known_attacks) or not any(
+        if effect.attack_id not in (source.playable if source else encounter.known_attacks):
+            return Block.PREREQUISITE
+        if (not item or recipe.effect.counter) and not any(
             c.name == effect.counter and c.value > 0 for c in state.character.sheet.counters
         ):
             return Block.PREREQUISITE
     if any(not t.eligible or not t.hp or t.defenses() is None for t in affected):
         return Block.EFFECT
+    proposed = costs(rule, grant)
+    if item:
+        charge = Cost(resource_id=f"charge:{rule.definition_id}", amount=1)
+        proposed = (proposed[0], charge, *proposed[1:]) if recipe.effect.counter else (proposed[0], charge)
     return Attempt(
         scope=plan.scope,
         rules=state.rules,
@@ -555,7 +588,7 @@ def prepare(
         waiting=False,
         hp=state.character.hp,
         rolls=(),
-        costs=costs(rule, grant),
+        costs=proposed,
         grant=grant,
         round_num=encounter.turns.round_num if encounter.turns else None,
         encounter_id=encounter.encounter_id,
