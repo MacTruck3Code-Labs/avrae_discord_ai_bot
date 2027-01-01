@@ -59,7 +59,7 @@ logging payloads. Propagate cancellation.
 | `history` | Earned owner clues on visible subjects in the current exploration scene. No journal dump or DM clues. |
 | `context`, `terrain` | [Focused subject context and shared terrain](M5_CAMPAIGN_CONTEXT.md) from issued location references. |
 | `adventure`, `memory` | Require independent trusted visit and owner memory readers respectively. Both are unavailable by default. |
-| `legal_actions` | Exact-instance exploration preflight and the legacy combat subset below. |
+| `legal_actions` | Exact-instance checks, aimed attacks, spells, charged items and charted movement. |
 
 The selected adventure start is setup data. This base has no playable
 adventure instance or general history service. It cannot supply adventure
@@ -94,15 +94,16 @@ clarify ambiguous player intent.
 
 Only an `action_ref` previously listed by this registry can be proposed.
 The server rechecks visibility and reruns preflight for that instance.
-The internal candidate carries the original interaction, grant, rules,
-subject and definition. `ExploreInstance` is for preflight only. The legacy
-command and execution service still take the original closed `Explore` intent.
+The internal candidate retains the original interaction, grant, rules and
+full review. `ExploreInstance` and server-aimed combat requests can reach
+execution only through a confirmed review. The registry itself never
+rolls, spends, reserves an interaction or commits.
 
-Combat remains limited to the legacy goblin target and its kind-based
-ambiguity checks for Spark Lance, Fireball and approved imported bursts.
-The registry does not propose movement, end turn, partner attacks, charged
-item use or reactions. The registry never parses the player's words,
-selects for a player, rolls, spends, reserves an interaction or commits.
+Use `group="movement"` on `legal_actions` for the separate page of
+charted routes. Other options use the default `group="actions"`.
+Charged item options carry an `item_ref` for the matching owned inventory
+entry. See [mechanical execution](M5_MECHANICAL_EXECUTION.md) for exact
+NPC targeting, player confirmation, supported profiles and recovery.
 
 The [coordinator](M5_ACTION_COORDINATOR.md) must bind the ordinary action text, handle
 read-only answers, ambiguity and unsupported requests, and verify the

@@ -72,6 +72,8 @@ Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage camp
 
 ## M5 — Adventure management
 
+[M5.AI.5 execution evidence](M5_MECHANICAL_EXECUTION.md#evidence) adds registered offline confirmation, scoped checks, aimed attacks and spells, charged inventory, charted movement, pending reactions and rollback cases. It covers portions of T07–T10, T13–T17, T25, T29 and T33 across G01–G07, G09, S07, A04 and O02. Real-model acceptance remains separate.
+
 [M5.AI.4 evidence](M5_CAMPAIGN_CONTEXT.md#evidence) covers scoped current-scene retrieval and portions of T24, T28 and T29. Adventure visits and broader memory have synthetic contract tests only.
 
 [M5.1 evidence](M5_ADVENTURES.md#evidence) maps T26 and A01 to private synthetic JSON import, dependency review, exact template approval and chapter and party selection. Instance creation remains separate.
