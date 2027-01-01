@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, conint, constr, root_validator
 
 from ai_dm import extraction
-from ai_dm.database.models import DiscordId, Identifier, Record, Rules, Scope
+from ai_dm.database.models import Activation, DiscordId, Identifier, Record, Rules, Scope
 from ai_dm.ingestion import Digest
 from ai_dm.initiative import Affinity, Effects, Order, Pulse, Timed
 from ai_dm.intent import Invocation, invocation_key
@@ -207,22 +207,45 @@ class Package(Record):
 
 
 class Approved(Record):
-    """Test bootstrap supplies both decisions. Hash equality alone is never operator authority."""
+    """The campaign independently pins the active manifest. Legacy fixtures keep their original shape."""
 
     package: Package
     approved_digest: Digest
     active_digest: Digest
-    origin: Literal["synthetic-fixture-v1"]
+    origin: Literal["synthetic-fixture-v1"] | Activation
 
     @root_validator(skip_on_failure=True)
     def pinned(cls, v):
-        if v["package"].digest != v["approved_digest"] or v["active_digest"] != v["approved_digest"]:
+        active, package = v["origin"], v["package"]
+        if isinstance(active, Activation):
+            book = active.automation
+            if (
+                not book
+                or book.source != package.sha256
+                or book.package != package.digest
+                or book.version != v["approved_digest"]
+                or active.rules.release_id != v["active_digest"]
+                or (active.scope, active.host, active.edition) != (package.scope, package.host, package.rules.edition)
+            ):
+                raise ValueError("Unbound publication")
+        elif package.digest != v["approved_digest"] or v["active_digest"] != v["approved_digest"]:
             raise ValueError("Unapproved or inactive package")
         return v
 
+    @property
+    def rules(self) -> Rules:
+        return self.origin.rules if isinstance(self.origin, Activation) else self.package.rules
+
+    @property
+    def enabled(self) -> tuple[Recipe, ...]:
+        if isinstance(self.origin, Activation):
+            excluded = self.origin.automation.exclude
+            return tuple(r for r in self.package.recipes if r.candidate.section not in excluded)
+        return self.package.recipes
+
     def lookup(self, request: Invocation) -> Recipe | None:
         kind = Burst if request.spell_id else Conduit
-        return next((r for r in self.package.recipes if r.key == request.key and isinstance(r.effect, kind)), None)
+        return next((r for r in self.enabled if r.key == request.key and isinstance(r.effect, kind)), None)
 
     def matches(self, recipe: Recipe, item: Item) -> bool:
         effect = recipe.effect
@@ -231,16 +254,20 @@ class Approved(Record):
             and item.kind == "gear"
             and not item.offered
             and item.scope == self.package.scope
-            and item.rules == self.package.rules
+            and recipe in self.enabled
+            and item.rules.edition == self.rules.edition
+            and (isinstance(self.origin, Activation) or item.rules == self.package.rules)
             and item.definition_id == recipe.candidate.candidate_id
-            and item.version == self.active_digest
+            and item.version == self.package.digest
             and item.slot == effect.slot
             and item.attunable == effect.attunement
             and item.max_charges == recipe.candidate.facts.charges
         )
 
     def definition(self, recipe: Recipe) -> Definition:
-        return self.package.definition(recipe)
+        if recipe not in self.enabled:
+            raise Denied()
+        return self.package.definition(recipe).copy(update={"rules": self.rules})
 
     def bound_definition(self, recipe: Recipe, manifest: Manifest) -> Definition:
         expected = self.definition(recipe)
@@ -259,10 +286,10 @@ class Approved(Record):
     def extend(self, manifest: Manifest) -> Manifest:
         """Compile into ordinary rules so approved house overrides and ties cannot be bypassed."""
         source = Source(
-            rules=self.package.rules,
+            rules=self.rules,
             source_id=self.package.sha256,
             origin="synthetic",
-            locators=tuple(r.candidate.candidate_id for r in self.package.recipes),
+            locators=tuple(r.candidate.candidate_id for r in self.enabled),
         )
         if isinstance(manifest, Catalog):
             # The approved catalog must already cite the exact package, including creature/event dependencies.
@@ -270,18 +297,18 @@ class Approved(Record):
             if (
                 not bound
                 or bound.excluded
-                or bound.revision != self.active_digest
+                or bound.revision != self.package.digest
                 or bound.locators != source.locators
                 or self.package.scope != manifest.scope
-                or self.package.rules != manifest.rules
+                or self.rules != manifest.rules
                 or self.package.host != manifest.host
             ):
                 raise Denied()
-            for recipe in self.package.recipes:
+            for recipe in self.enabled:
                 if not isinstance(recipe.effect, Sentry):
                     self.bound_definition(recipe, manifest)
             return manifest
-        definitions = tuple(self.definition(r) for r in self.package.recipes if not isinstance(r.effect, Sentry))
+        definitions = tuple(self.definition(r) for r in self.enabled if not isinstance(r.effect, Sentry))
         return Manifest(
             scope=manifest.scope,
             rules=manifest.rules,
@@ -296,14 +323,14 @@ class Approved(Record):
             or not isinstance(turns.reactions, Effects)
             or not encounter.board()
             or self.package.scope != turns.scope
-            or self.package.rules != turns.rules
+            or self.rules != turns.rules
             or self.package.encounter_id != encounter.encounter_id
         ):
             raise Denied()
         events = set()
         sentries = set()
         ids = [seat.character_id for seat in turns.order]
-        for recipe in self.package.recipes:
+        for recipe in self.enabled:
             effect, facts = recipe.effect, recipe.candidate.facts
             if isinstance(effect, Sentry):
                 npc = effect.order.npc

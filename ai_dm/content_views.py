@@ -56,7 +56,7 @@ def _line(report, row, choice=None, trial=None):
     return text
 
 
-def render(review: Review) -> str:
+def render(review: Review, manifest="empty") -> str:
     prepared, request = review.snapshot, review.request
     report, job = prepared.report, prepared.job
     counts = Counter(p.split(":")[0] if p else "validated" for p in report.problems)
@@ -95,7 +95,9 @@ def render(review: Review) -> str:
     if prepared.payload:
         lines.append(f"Decision SHA-256 `{digest(prepared.payload)}`")
     if prepared.receipt:
-        lines.append("Approved · not active. No publication or gameplay change.")
+        included = manifest != "empty" and any(b.version == prepared.receipt.digest for b in manifest.books)
+        status = "in manifest · check exclusions" if included else "not active"
+        lines.append(f"Approved · {status}. See `releases synthetic`. No gameplay change.")
     elif prepared.payload:
         lines.append("Not approved · not active. Confirm within two minutes or cancel.")
     else:
@@ -106,10 +108,10 @@ def render(review: Review) -> str:
     return message
 
 
-async def open_review(interaction, service, grant, number, instruction):
+async def open_review(interaction, service, grant, number, instruction, manifest):
     content = service.configuration.content
     review = await content.prepare(grant.actor, grant, number, instruction)
-    message = render(review)
+    message = render(review, manifest)
     options = {}
     if review.snapshot.payload and not review.snapshot.receipt:
         options["view"] = ContentView(service, review)
@@ -123,12 +125,12 @@ async def open_review(interaction, service, grant, number, instruction):
 
 
 class ContentView(disnake.ui.View):
-    def __init__(self, service, review):
+    def __init__(self, service, review, *, label=None):
         super().__init__(timeout=120)
         self.service = service
         self.review = review
         self.used = False
-        self._add("Save correction" if review.snapshot.correction else "Approve selection", True)
+        self._add(label or ("Save correction" if review.snapshot.correction else "Approve selection"), True)
         self._add("Cancel", False)
 
     def _add(self, label, confirm):
@@ -153,6 +155,7 @@ class ContentView(disnake.ui.View):
         def check():
             if (
                 not routed(interaction, grant.actor, number)
+                or number == review.interaction
                 or interaction.data.custom_id != key
                 or time.monotonic() >= review.deadline
                 or self.is_finished()
@@ -166,6 +169,12 @@ class ContentView(disnake.ui.View):
             raise Denied()
         check()
         self.used = True
+        message = await self.finish(actor, grant, number, review, confirm)
+        if not routed(interaction, actor, number) or interaction.data.custom_id != key:
+            raise Denied()
+        await private_reply(interaction, message)
+
+    async def finish(self, actor, grant, number, review, confirm):
         content = self.service.configuration.content
         receipt = await content.finish(actor, grant, number, review, confirm=confirm)
         self.stop()
@@ -178,6 +187,4 @@ class ContentView(disnake.ui.View):
                 "Approved" if receipt.operation == "approved" else f"Correction saved at revision {receipt.revision}"
             )
             message = f"{status} · not active. No gameplay change. SHA-256 `{receipt.digest}`"
-        if not routed(interaction, actor, number) or interaction.data.custom_id != key:
-            raise Denied()
-        await private_reply(interaction, message)
+        return message

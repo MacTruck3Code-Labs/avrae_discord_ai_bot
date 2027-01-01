@@ -1,9 +1,11 @@
 # Private content review and approval
 
+**M4.7 update.** See [publication, activation and rollback](M4_RELEASES.md) for the current operator steps, synthetic limits and fixture-only play prerequisites. The earlier evidence below is scoped to its original milestone.
+
 Refs #23. This headless workflow accepts **synthetic fixtures only**. Approval
 records a host decision. It leaves the campaign, empty manifest, gameplay,
 inventory and player delivery untouched. Publication, activation, exclusions
-and rollback belong to #24. No new role, provider, dependency or service.
+and rollback use [separate setup confirmations](M4_RELEASES.md). No new role, provider, dependency or service.
 
 ## Review through /avrae-setup
 
@@ -109,8 +111,8 @@ and its pypdf 7.4.2 isolation, limits and refusal behavior remain unchanged.
   reproduces the extraction and compares the snapshot and index. It rechecks
   current scope, ownership, conflicts, corrections and the exact review in
   a transaction. A restart drops outstanding controls. Durable decisions
-  survive. A future release service can call `ContentService.approved` with
-  current host authority and the full selection to revalidate a receipt.
+  survive. The release service reuses the same snapshot checks as
+  `ContentService.approved` to revalidate each full selection.
   Its package has no activation pin. `Decision.check_catalog()` derives
   host-only [M4.5 citations](M4_RULES.md) and scoped audits from the receipt.
   A stale or superseded approval remains historical and cannot pass that read.
@@ -127,7 +129,7 @@ and its pypdf 7.4.2 isolation, limits and refusal behavior remain unchanged.
 | Acceptance | Automated checks |
 | --- | --- |
 | T21, S03 | [Unit cases](../tests/unit/managed_content_review_test.py) cover both editions, changed scope, source and mechanics, corrections, bounds, invalid dice, timing, conflicts, simulations and valid transitive closure. |
-| T22, S04 | [Registered content checks](../tests/selfhost/persistence.py#L5894) exercise real staged jobs and CLI extraction, unconfirmed and mixed reports, original preservation, conflicting writes, duplicate clicks, lost replies, stale corrections, receipt revalidation and unchanged campaigns on both boots. |
+| T22, S04 | [Registered content checks](../tests/selfhost/persistence.py#L6337) exercise real staged jobs and CLI extraction, unconfirmed and mixed reports, original preservation, conflicting writes, duplicate clicks, lost replies, stale corrections, receipt revalidation and unchanged campaigns on both boots. |
 | T23, S01 | The same checks cover host ownership, another host, delegate, player, stale and forged controls, missing delivery, pending locks, changed rights, late revocation and explicit confirmation. [Command boundaries](../tests/unit/managed_commands_test.py) and [model isolation](../tests/unit/managed_intent_test.py) remain in the managed suite. |
 | T14, T16, T25, T36, T37 regressions | [Full probe](../tests/selfhost/persistence.py) includes overlapping identities, private mechanics, observable actions in the originating channel, delivery checks, maps, reactions, character refresh and restart. |
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import disnake
 
-from ai_dm import content_views, source_upload
+from ai_dm import content_views, release_views, source_upload
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
@@ -23,7 +23,7 @@ INVALID = (
 def _settings(rules, settings):
     policy = f"auto-decline after {settings.auto_decline_seconds}s" if settings.auto_decline_seconds else "pause"
     return (
-        f"Edition {rules.edition} • {settings.manifest} manifest (`{rules.release_id}`)\n"
+        f"Edition {rules.edition} • {settings.label} manifest (`{rules.release_id}`)\n"
         f"Party IDs {', '.join(map(str, settings.party))}\nReaction policy — {policy}"
     )
 
@@ -50,7 +50,7 @@ def _status(grant, status):
         text += "\n" + (
             "Delegates can change only the timeout."
             if grant.operator_role is OperatorRole.DELEGATED
-            else "Only an empty manifest is available. Party membership grants no access."
+            else "Start empty. Use `releases synthetic` to manage published content. Party membership grants no access."
         )
     return text
 
@@ -144,8 +144,12 @@ async def open_setup(interaction, service, grant, number, instruction, attachmen
 
             job = await service.configuration.library.stage(grant, declaration, read, interaction_id=number)
             return await _library_reply(interaction, service, grant, number, status, staged=job)
+        if release_views.accepts(instruction):
+            return await release_views.open_release(interaction, service, grant, number, instruction)
         if (instruction or "").strip().startswith(("review synthetic ", "correct synthetic ")):
-            return await content_views.open_review(interaction, service, grant, number, instruction)
+            return await content_views.open_review(
+                interaction, service, grant, number, instruction, status.settings.manifest
+            )
         if (instruction or "").strip().casefold().removesuffix(".") in (
             "library",
             "show library",
@@ -282,10 +286,10 @@ class CampaignForm(disnake.ui.Modal):
                     value=", ".join(map(str, settings.party)) if settings else None,
                 ),
                 disnake.ui.TextInput(
-                    label="Content manifest (type empty)",
+                    label="Manifest (empty at creation, then keep)",
                     custom_id="manifest",
-                    max_length=5,
-                    value=settings.manifest if settings else None,
+                    max_length=9,
+                    value=settings.label if settings else None,
                 ),
             ])
         fields.append(

@@ -1,10 +1,12 @@
 # M4.4 imported automation in headless encounters
 
+**M4.7 update.** See [publication, activation and rollback](M4_RELEASES.md) for the current operator steps, synthetic limits and fixture-only play prerequisites. The earlier evidence below is scoped to its original milestone.
+
 **M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
 
 [Refs #21](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/21).
-Only the synthetic bootstrap below supplies approvals. Normal startup has none.
-The [host library](M4_INGESTION.md) and [extraction CLI](M4_EXTRACTION.md) supply the separate M4.6 review path. Do not edit Mongo to activate a job. Publication and campaign activation remain future work under #24.
+Only the original M4.4 scenarios below use bootstrap approvals. Normal startup has none.
+The [host library](M4_INGESTION.md) and [extraction CLI](M4_EXTRACTION.md) supply the separate M4.6 review path. Do not edit Mongo to activate a job. Use [separate publication and activation](M4_RELEASES.md).
 
 ## Play the synthetic examples
 

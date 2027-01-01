@@ -1,5 +1,7 @@
 # M4.1 private campaign setup
 
+**M4.7 update.** See [publication, activation and rollback](M4_RELEASES.md) for the current operator steps, synthetic limits and fixture-only play prerequisites. The earlier evidence below is scoped to its original milestone.
+
 **M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
 
 [Refs #18](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/18).
@@ -43,14 +45,14 @@ and the [audited reaction skip](M3_REACTIONS.md) remains available separately.
    to apply it or **Cancel** to discard it. Each control expires after two minutes.
    Submit a new form to correct an entry. No changes occur on opening or reviewing.
 4. Reopen setup to verify the revision and values. The host can use **Configure
-   campaign** to update the roster or timeout. The edition and empty release pin
-   stay fixed. A scoped delegate can read the configuration and use **Change timeout**
+   campaign** to update the roster or timeout. The edition and current manifest
+   stay fixed in this form. A scoped delegate can read the configuration and use **Change timeout**
    only. Both roles must review and confirm every update. Any pending action locks changes.
 
 The roster grants neither a player binding nor an operator role. Gameplay still
 requires an independently provisioned, owned PC in that exact scope. A bound owner
 cannot be dropped by editing the roster. This slice does not provision playable
-scenes or attach sheets to new campaigns. The only selectable manifest is empty
+scenes or attach sheets to new campaigns. At creation the only selectable manifest is empty
 (`empty-2014-v1` or `empty-2024-v1`, no sources or definitions). A setup instruction can now open a private content review. Only the owner's explicit confirmation can approve the reviewed selection. Nothing here activates content.
 
 Instructions use local phrases such as `show campaign status`, `configure campaign`,
@@ -58,8 +60,8 @@ Instructions use local phrases such as `show campaign status`, `configure campai
 attachments only for hosts of configured campaigns, plus a private local CLI.
 The catalog host can [inspect synthetic rule citations](M4_RULES.md#look-up-a-rule-privately) by instruction.
 Adventures, items, spells, creatures, rule editing, backup and recovery remain unavailable.
-No general language model, activation, exclusion, rollback, adventure start,
-backup or restore is provided. Keep all administrative requests away from
+Use [release management](M4_RELEASES.md) for activation, exclusions and rollback.
+No general language model, adventure start, backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 
 ## Private delivery and revocation

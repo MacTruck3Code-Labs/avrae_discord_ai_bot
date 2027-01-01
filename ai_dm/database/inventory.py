@@ -1,6 +1,8 @@
 """Inventory reads and writes within the caller's authenticated campaign transaction."""
 
-from ai_dm.database.models import CampaignState, Character, Cost, Phase, Scope
+from typing import Literal
+
+from ai_dm.database.models import Activation, CampaignState, Character, Cost, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict
 from ai_dm.inventory import (
     Claim,
@@ -18,17 +20,55 @@ from ai_dm.inventory import (
 from ai_dm.permissions import Denied
 
 
-async def owned(db, owner: Owner, campaign: CampaignState, session) -> dict[str, Item]:
-    items = {}
+Origin = Activation | Literal["empty"]
+
+
+async def _origin(db, campaign: CampaignState, rules: Rules, session) -> Origin:
+    """Prove the exact earlier campaign pin, including the empty manifest before first activation."""
+    from ai_dm.database.releases import Change
+
+    if not campaign.settings or rules.edition != campaign.rules.edition:
+        raise Denied()
+    empty = rules.release_id == f"empty-{rules.edition}-v1"
+    match = {"before": "empty"} if empty else {"release_id": rules.release_id}
+    row = await db.dm_content_changes.find_one({**campaign.scope.query(), **match}, {"_id": 0}, session=session)
+    if not row:
+        raise Denied()
+    audit = Change.parse_obj(row)
+    if audit.scope != campaign.scope or audit.campaign_revision > campaign.revision or audit.after == "empty":
+        raise Denied()
+    if empty:
+        if audit.before != "empty" or audit.after.edition != rules.edition:
+            raise Denied()
+        return "empty"
+    if audit.after.rules != rules:
+        raise Denied()
+    return audit.after
+
+
+async def owned_with_history(
+    db, owner: Owner, campaign: CampaignState, session
+) -> tuple[dict[str, Item], dict[Rules, Origin]]:
+    """Validate the whole container graph. An old rules pin proves custody, never permission to use a recipe."""
+    if owner.scope != campaign.scope:
+        raise Denied()
+    items, history = {}, {}
     cursor = db.dm_inventory.find({**owner.query(), "offered": False}, {"_id": 0}, session=session)
     async for row in cursor:
         item = Item.parse_obj(row)
-        if item.scope != campaign.scope or item.rules != campaign.rules or item.offered or item.instance_id in items:
+        if item.scope != campaign.scope or item.offered or item.instance_id in items:
             raise Denied()
         if item.owner_id != owner.owner_id or item.character_id != owner.character_id:
             raise Denied()
+        if item.rules != campaign.rules and item.rules not in history:
+            history[item.rules] = await _origin(db, campaign, item.rules, session)
         items[item.instance_id] = item
     validate_pack(items)
+    return items, history
+
+
+async def owned(db, owner: Owner, campaign: CampaignState, session) -> dict[str, Item]:
+    items, _ = await owned_with_history(db, owner, campaign, session)
     return items
 
 
@@ -73,6 +113,8 @@ async def item_change(db, request: Request, campaign: CampaignState, session) ->
         original = items.pop(change.instance_id, None)
         if original is None:
             raise Denied()
+    if original.rules != request.rules:
+        raise Denied()  # A generic inventory edit cannot migrate an old pin.
     replacement = update_item(original, change)
     if replacement:
         items[replacement.instance_id] = replacement

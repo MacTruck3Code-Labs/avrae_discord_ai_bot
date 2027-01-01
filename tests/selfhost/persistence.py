@@ -5890,6 +5890,615 @@ async def setup_checks(bot, store, stage):
 
     await content_checks(bot, store, stage, menu, press, submit, extract, numbers)
 
+    await release_checks(bot, store, stage, menu, press, submit, extract, numbers)
+
+
+async def playable_fixture(store, service, host, *, spell):
+    """Disposable encounter and ownership only. Read every content pin back from the confirmed activation."""
+    from ai_dm.combat import Encounter
+    from ai_dm.database.releases import installed
+    from ai_dm.database.schema import transaction
+
+    grant = await service.dispatch(host, "setup")
+    async with transaction(store._db) as session:
+        campaign, _ = await service.configuration._current(host, grant, session)
+        projection = await installed(store._db, campaign, grant, session)
+        scope, rules, active = campaign.scope, campaign.rules, projection.automation
+        flare, rod = active.enabled
+        raw = patrol(scope, rules.edition).dict()
+        raw["automation"] = active
+        for view in (raw, *raw["others"]):
+            view["facts"]["manifest"] = projection.catalog
+        raw["facts"]["prepared"] = (flare.key,)
+        raw["known_attacks"] = (rod.key,)
+        raw["others"][0]["facts"]["prepared"] = ("counterspell", "shield")
+        raw["others"][0]["facts"]["subjects"][1]["instance_id"] = "friend"
+        raw["grid"]["pieces"][1]["cell"] = (1, 9)
+        # Keep the patrol outside melee reach through round two so the next ranged attack stays legal.
+        raw["grid"]["pieces"][2]["cell"] = (8, 6)
+        raw["turns"]["reactions"]["profile"] = "effects-v1"
+        raw["turns"].update(rules=rules, events=rod.events)
+        scene = Encounter.parse_obj(raw)
+        pc = local_pc(1).dict()
+        pc["staged"].update(slots={"1": 1, "3": 2}, max_slots={"1": 1, "3": 2})
+        party = tuple(
+            Character.parse_obj({**pc, "owner_id": s.owner_id, "character_id": s.character_id})
+            for s in scene.turns.order
+        )
+        if spell:
+            reserve = beyond_pc().dict()
+            reserve["staged"]["beyond"]["rules"] = rules
+            party += (Character.parse_obj({**reserve, "owner_id": 7, "character_id": "reserve"}),)
+        item = Item(
+            scope=scope,
+            character_id="same",
+            owner_id=PLAYER.user_id,
+            rules=rules,
+            instance_id="rod",
+            definition_id=rod.candidate.candidate_id,
+            version=active.package.digest,
+            kind="gear",
+            quantity=1,
+            slot=rod.effect.slot,
+            attunable=True,
+            max_charges=rod.candidate.facts.charges,
+            charges=2,
+        )
+
+        def ordinary(key, kind, quantity=1):
+            return Item(
+                scope=scope,
+                character_id=item.character_id,
+                owner_id=item.owner_id,
+                rules=rules,
+                instance_id=key,
+                definition_id=kind,
+                version="synthetic-v1",
+                kind=kind,
+                quantity=quantity,
+            )
+
+        loot = (
+            item,
+            ordinary("pack", "container"),
+            ordinary("quiver", "container"),
+            ordinary("stack", "arrows", 12 if spell else 17),
+            ordinary("loose", "arrows", 3),
+            ordinary("unclaimed", "arrows", 47),
+            ordinary("light", "torches", 4 if spell else 6),
+            ordinary("compass", "gear"),
+            ordinary("ration", "consumable"),
+        )
+        await store._insert_play_state(campaign, party, loot, (), scene, session)
+
+
+async def release_checks(bot, store, stage, menu, press, submit, extract, numbers):
+    """T22–25/S04–08. No release, approval, active manifest or historical state is planted by the fixture."""
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from ai_dm import source_upload
+    from ai_dm.commands import UNSUPPORTED_EFFECT
+    from ai_dm.stage_refresh import stage as stage_candidate
+
+    source = b"""Spell: Ember Wake
+Level: 3
+Range-ft: 150
+Text: A ribbon of light curls through the rushes.
+Item: Hollow Reed
+Id: rod
+Charges: 2
+Text: A sealed brass stem.
+Rule: Silt
+Id: silt
+Requires: rod
+DC: 15
+Text: Watermark.
+Rule: Rain
+Requires: silt
+DC: 10
+Text: Silver rain.
+"""
+    profiles = "1=burst/8d6/pre_cast 2=conduit/1d8/hit 3=general/1d20/action 4=house/1d20/action"
+    db, cog = bot.mdb, bot.get_cog("ManagedCommands")
+    service = cog.service
+    config = service.configuration
+    releases = config.releases
+    dice = "d20.expression.random.randrange"
+    versions = set()
+    original_campaigns = {}
+
+    async def invoke(who, phrase="Check my reaction", *, view=None, index=0, number=None):
+        inter = synthetic_interaction(cog, who, number or next(numbers), action=phrase)
+        if view is None:
+            await bot.get_slash_command("avrae-dm").invoke(inter)
+        else:
+            button = view.children[index]
+            inter.data.custom_id = button.custom_id
+            await view._scheduled_task(button, inter)
+        inter.followup.send.assert_awaited_once()
+        reply = inter.followup.send.await_args
+        check.assertTrue(reply.kwargs["ephemeral"])
+        post = inter.channel.send
+        if post.await_count:
+            post.assert_awaited_once()
+            check.assertEqual((inter.channel.guild.id, inter.channel.id), (who.guild_id, who.channel_id))
+            for secret in (
+                "hp",
+                "slot",
+                "roll",
+                "charge",
+                "cost",
+                "hollow reed",
+                "shield",
+                "counterspell",
+                "inventory",
+                "arrow",
+                "torch",
+                "quiver",
+                "ember wake",
+                "silt",
+                "friend",
+                "aim",
+            ):
+                check.assertNotIn(secret, post.await_args.args[0].lower())
+        return reply.args[0], reply.kwargs.get("view"), post
+
+    for channel, edition in ((63001, "2014"), (63002, "2024")):
+        spell = edition == "2014"
+        host, actor, peer, delegate = (replace(w, channel_id=channel) for w in (HOST, PLAYER, PEER, DELEGATE))
+        other = replace(host, channel_id=63002 if spell else 63001)
+        reserve = replace(host, user_id=7)
+        scope = Scope(guild_id=host.guild_id, channel_id=channel, campaign_id=f"marsh-{channel}")
+        key = scope.query()
+        scene_key = {"facts.manifest.scope": scope.dict()}
+        shot = "I use my Hollow Reed on my sparring partner."
+
+        async def setup(instruction):
+            return await menu(host, instruction=instruction)
+
+        async def campaign():
+            return await db.dm_campaigns.find_one(key)
+
+        async def scene():
+            return await db.dm_combat_state.find_one(scene_key)
+
+        async def journal():
+            return await db.dm_action_journal.find(key).sort("committed_revision", 1).to_list(None)
+
+        async def gear():
+            return await db.dm_inventory.find_one({**key, "instance_id": "rod"})
+
+        async def inventory():
+            return await db.dm_inventory.find(key).sort("instance_id", 1).to_list(None)
+
+        async def check_pack():
+            before = await state()
+            pack = {i["instance_id"]: i for i in before[2]}
+            check.assertEqual(pack["stack"]["container_id"], "quiver")
+            check.assertEqual(pack["quiver"]["container_id"], "pack")
+            check.assertEqual(pack["light"]["container_id"], "pack")
+            check.assertEqual(pack["ration"]["container_id"], "pack")
+            check.assertEqual(pack["compass"]["kind"], "gear")
+            check.assertTrue(pack["unclaimed"]["offered"])
+            claim = next(
+                row["original"] for row in before[3] if row.get("change") == {"kind": "claim", "instance_id": "rod"}
+            )
+            check.assertTrue(all(i["rules"] == claim["rules"] for i in pack.values()))
+            check.assertEqual(pack["rod"]["version"], claim["version"])
+            check.assertTrue(all(i["version"] == "synthetic-v1" for key, i in pack.items() if key != "rod"))
+            with patch(dice, side_effect=AssertionError) as draws:
+                for who, arrows, torches in ((actor, 12 if spell else 17, 3 if spell else 5), (peer, 2, 0)):
+                    for phrase, answer in (
+                        ("How many arrows do I have?", f"Arrows: {arrows}"),
+                        ("Count my torches", f"Torches: {torches}"),
+                    ):
+                        reply, view, post = await invoke(who, phrase)
+                        check.assertEqual((reply, view), (answer, None))
+                        post.assert_not_awaited()
+                draws.assert_not_called()
+            check.assertEqual(await state(), before)
+
+        async def state():
+            return (
+                await campaign(),
+                await scene(),
+                await inventory(),
+                await journal(),
+                await db.dm_character_state.find(key).sort("owner_id", 1).to_list(None),
+            )
+
+        async def check_migration(current, incompatible):
+            audit = await db.dm_content_changes.find_one({**key, "campaign_revision": current["revision"]})
+            check.assertIs(audit["migration"]["incompatible_gear"], incompatible)
+
+        async def switch(instruction, *, fail=False, incompatible=False):
+            preview, control = await setup(instruction)
+            check.assertIn("Retain all sheet and gear versions", preview)
+            warning = "Existing gear would lose access to imported actions or recharge."
+            check.assertEqual(warning in preview, incompatible)
+            check.assertNotIn("compass", preview.lower())
+            button = "Roll back and retain pins" if instruction.startswith("rollback") else "Activate and retain pins"
+            msg, _ = await press(control, button, host, fail=fail)
+            check.assertIn("Manifest saved", msg)
+            current = await campaign()
+            await check_migration(current, incompatible)
+            return current
+
+        async def refused(who, action, reason, number=None):
+            before = await state()
+            with patch(dice, side_effect=AssertionError) as draws:
+                reply, view, post = await invoke(who, action, number=number)
+                check.assertEqual((reply, view), (reason, None))
+                post.assert_not_awaited()
+                draws.assert_not_called()
+            check.assertEqual(await state(), before)
+
+        if stage == "before":
+            await store.reserve_setup(
+                scope,
+                (
+                    dict(user_id=host.user_id, role="host"),
+                    dict(user_id=delegate.user_id, role="delegated"),
+                    dict(user_id=8, role="host"),
+                ),
+            )
+            form = await press((await menu(host))[1], "Create campaign", host)
+            _, create = await submit(
+                form, dict(edition=edition, party=f"{actor.user_id},4,7", timeout="pause", manifest="empty"), host
+            )
+            check.assertIn("saved", (await press(create, "Confirm changes", host))[0])
+            empty = await campaign()
+            with patch.object(source_upload, "read_attachment", return_value=source):
+
+                async def upload():
+                    text, _ = await menu(
+                        host,
+                        instruction=f"stage {edition} md marsh local-processing host-record",
+                        attachment=SimpleNamespace(),
+                    )
+                    return text.split("`")[1]
+
+                job_id = await upload()
+                check.assertEqual(job_id, await upload())
+            job = await db.dm_sourcebooks.find_one({**key, "_id": job_id})
+            await extract(job)
+            full = f"synthetic {job_id} {profiles}"
+            publish = f"publish {full}"
+            check.assertEqual(await setup(publish), (DENIAL, None))
+            preview, approve = await setup("review " + full)
+            check.assertIn("4 validated", preview)
+            approved, _ = await press(approve, "Approve selection", host)
+            version = approved.split("`")[1]
+            check.assertEqual(await setup(f"activate synthetic {version}=none"), (DENIAL, None))
+            preview, control = await setup(publish)
+            check.assertIn(job["sha256"], preview)
+            check.assertNotIn("host-record", preview)
+            check.assertNotIn("brass", preview)
+            for wrong in (delegate, actor, other, replace(host, user_id=8)):
+                check.assertEqual(await press(control, "Publish release", wrong), (DENIAL, None))
+            check.assertEqual(await press(control, "Publish release", host, key="forged"), (DENIAL, None))
+            check.assertEqual(await db.dm_content_releases.count_documents(key), 0)
+            published, _ = await press(control, "Publish release", host, fail=True)
+            check.assertIn(version, published)
+            check.assertIn("Already published", (await setup(publish))[0])
+            check.assertEqual(await press(control, "Publish release", host), (DENIAL, None))
+            check.assertEqual(await db.dm_content_releases.count_documents(key), 1)
+            check.assertEqual(await campaign(), empty)
+            # A distinct current selection from the same job is a different immutable release.
+            alternate = f"synthetic {job_id} {profiles.split()[0]}"
+            await press((await setup("review " + alternate))[1], "Approve selection", host)
+            other_version = (await press((await setup("publish " + alternate))[1], "Publish release", host))[0].split(
+                "`"
+            )[1]
+            check.assertNotEqual(other_version, version)
+            check.assertEqual(await campaign(), empty)
+            check.assertEqual(await setup(f"activate synthetic {version}=2"), (DENIAL, None))
+            check.assertEqual(await setup(f"activate synthetic {version}=3"), (DENIAL, None))
+            check.assertEqual(await setup(f"activate synthetic {version}=none {other_version}=none"), (DENIAL, None))
+            activate = f"activate synthetic {version}=none"
+            preview, control = await setup(activate)
+            check.assertIn(version, preview)
+            check.assertEqual(await press(control, "Activate and retain pins", delegate), (DENIAL, None))
+            check.assertEqual(await press(control, "Activate and retain pins", other), (DENIAL, None))
+            check.assertEqual(await press(control, "Activate and retain pins", host, key="forged"), (DENIAL, None))
+            check.assertEqual(
+                await press(control, "Activate and retain pins", host, number=control.review.interaction),
+                (DENIAL, None),
+            )
+            check.assertIn("cancelled", (await press(control, "Cancel", host))[0])
+            check.assertEqual(await campaign(), empty)
+            # An undelivered review, a copied object and a stale file cannot authorize anything.
+            grant = await service.dispatch(host, "setup")
+            prepared = await releases.prepare(host, grant, next(numbers), activate)
+            with check.assertRaises(Denied):
+                await releases.finish(host, grant, next(numbers), prepared, confirm=True)
+            control = (await setup(activate))[1]
+            with check.assertRaises(Denied):
+                await releases.finish(host, grant, next(numbers), replace(control.review), confirm=True)
+            with patch("ai_dm.source_volume.read", return_value=b"changed original"):
+                check.assertEqual(await press(control, "Activate and retain pins", host), (DENIAL, None))
+            check.assertEqual(await campaign(), empty)
+            check.assertNotIn(version, (await menu(replace(host, user_id=8), instruction=activate))[0])
+            first = await switch(activate, fail=True)
+            check.assertEqual(first["revision"], 2)
+            check.assertEqual(await db.dm_inventory.count_documents(key), 0)
+            check.assertEqual(await db.dm_character_state.count_documents(key), 0)
+            check.assertIn("Already current", (await setup(activate))[0])
+            check.assertIn(version, (await setup("releases synthetic"))[0])
+            check.assertIn("Rain (house)", (await setup("Find rules about Rain"))[0])
+            if not spell:
+                # A charged local tool is the only inventory in this channel. No rod has been offered yet.
+                from ai_dm.database.schema import transaction
+
+                scout = local_pc(1).copy(update={"owner_id": reserve.user_id, "character_id": "scout"})
+                grant = await service.dispatch(host, "setup")
+                async with transaction(db) as session:
+                    initial, _ = await config._current(host, grant, session)
+                    tool = Item(
+                        scope=scope,
+                        rules=initial.rules,
+                        character_id=scout.character_id,
+                        owner_id=scout.owner_id,
+                        instance_id="tool",
+                        definition_id="local-tool",
+                        version="synthetic-v1",
+                        kind="gear",
+                        quantity=1,
+                        slot="hand",
+                        attunable=True,
+                        max_charges=2,
+                        charges=1,
+                    )
+                    await store._insert_play_state(initial, (scout,), (tool,), (), None, session)
+                check.assertEqual((await invoke(reserve, "associate my character"))[0], ASSOCIATED)
+                request = inventory_request(
+                    await store.read(reserve, scope), next(numbers), kind="claim", instance_id="tool"
+                )
+                await store.change_inventory(reserve, request)
+                ordinary = await inventory()
+                check.assertEqual([(i["instance_id"], i["offered"]) for i in ordinary], [("tool", False)])
+                await switch("rollback synthetic 0")
+                first = await switch("rollback synthetic 2")
+                check.assertEqual(await inventory(), ordinary)
+            await playable_fixture(store, service, host, spell=spell)
+            check.assertEqual(await campaign(), first)
+            for who in (actor, peer, reserve) if spell else (actor, peer):
+                check.assertEqual((await invoke(who, "associate my character"))[0], ASSOCIATED)
+
+            async def edit(kind, instance_id, **fields):
+                current = await store.read(actor, scope)
+                request = inventory_request(current, next(numbers), kind=kind, instance_id=instance_id, **fields)
+                return await store.change_inventory(actor, request)
+
+            for instance in ("rod", "pack", "quiver", "stack", "loose", "light", "compass", "ration"):
+                await edit("claim", instance)
+            await edit("equip", "rod")
+            await edit("attune", "rod")
+            for child, parent in (("quiver", "pack"), ("stack", "quiver"), ("light", "pack"), ("ration", "pack")):
+                await edit("move", child, container_id=parent)
+            recipient = Owner(scope=scope, owner_id=peer.user_id, character_id="friend")
+            await edit("transfer", "loose", amount=2, recipient=recipient)
+            await edit("consume", "stack", amount=1)
+            await edit("consume", "light", amount=1)
+            await check_pack()
+            if spell:
+                export = await beyond_export()
+                export["owner"] = str(reserve.user_id)
+                await stage_candidate(
+                    store,
+                    host.user_id,
+                    beyond_input(
+                        scope,
+                        export,
+                        owner_id=reserve.user_id,
+                        character_id="reserve",
+                        rules=first["rules"],
+                    ),
+                )
+                check.assertIsNotNone((await invoke(reserve, "Refresh my character"))[1])
+            check.assertIn(edition, (await invoke(actor, "Find rules about Ember Wake"))[0])
+            check.assertEqual((await invoke(actor, "Find rules about Rain"))[0], "No matching rule is available here.")
+            # Concurrent confirmations have one winner. No activation ever grants a second instance.
+            reduced = f"activate synthetic {version}=1"
+            previews = [await setup(reduced) for _ in range(2)]
+            for preview, _ in previews:
+                check.assertNotIn("Existing gear", preview)
+            controls = [view for _, view in previews]
+            outcomes = await asyncio.gather(*(press(view, "Activate and retain pins", host) for view in controls))
+            check.assertEqual(sum("Manifest saved" in msg for msg, _ in outcomes), 1)
+            check.assertEqual(await db.dm_content_changes.count_documents(key), 2 if spell else 4)
+            await check_migration(await campaign(), False)
+            stale = (await setup("rollback synthetic 2"))[1]
+            check.assertEqual(
+                (await invoke(actor, "Find rules about Ember Wake"))[0], "No matching rule is available here."
+            )
+            with patch(dice, side_effect=AssertionError) as draws:
+                check.assertEqual((await invoke(actor, "I cast Ember Wake at the goblin."))[0], UNSUPPORTED_EFFECT)
+                draws.assert_not_called()
+            await check_pack()
+            with check.assertRaises(Denied):
+                await edit("consume", "stack", amount=1)
+            restored = await switch("rollback synthetic 2")
+            check.assertEqual(restored["rules"], first["rules"])
+            await check_pack()
+            check.assertEqual(await press(stale, "Roll back and retain pins", host), (DENIAL, None))
+            if not spell:
+                await switch(f"activate synthetic {version}=2,3,4", incompatible=True)
+                await check_pack()
+                await refused(actor, shot, UNSUPPORTED_EFFECT)
+                compatible = await switch(reduced)
+                check.assertNotEqual(compatible["rules"], (await gear())["rules"])
+                await check_pack()
+            stale = (await setup(reduced if spell else activate))[1]
+            action = "I cast Ember Wake at the goblin." if spell else shot
+            with patch(dice, side_effect=[] if spell else [9]):
+                private, _, post = await invoke(actor, action, number=81000)
+            check.assertIn("Waiting for a decision", private)
+            check.assertIn("paused", post.await_args.args[0])
+            check.assertEqual(await press(stale, "Activate and retain pins", host), (DENIAL, None))
+        published = await db.dm_content_releases.find(key).sort("at_ms", 1).to_list(None)
+        check.assertEqual(len(published), 2)
+        version, other_version = [p["version"] for p in published]
+        check.assertNotIn(version, versions)
+        versions.add(version)
+        activate = f"activate synthetic {version}=none"
+        saved = await db.dm_content_changes.find_one({**key, "release_id": (await campaign())["rules"]["release_id"]})
+        rollback = f"rollback synthetic {saved['campaign_revision']}"
+        await check_pack()
+        journal_before = await journal()
+        pending = journal_before[-1]
+        check.assertTrue(pending["waiting"])
+        check.assertEqual(pending["automation"]["approved_digest"], version)
+        check.assertEqual(pending["automation"]["active_digest"], (await campaign())["rules"]["release_id"])
+        check.assertEqual(pending["eligible"], ["friend"])
+        check.assertEqual((await gear())["charges"], 2 if spell else 1)
+        for instruction in (activate, rollback, f"activate synthetic {other_version}=none"):
+            check.assertEqual(await setup(instruction), (DENIAL, None))
+        if spell:
+            check.assertEqual((await invoke(reserve, "Refresh my character"))[0], DENIAL)
+        choice = (await invoke(peer))[1]
+        check.assertEqual([b.label for b in choice.children], ["Counterspell" if spell else "Shield", "Decline"])
+        check.assertEqual((await invoke(actor, view=choice))[0], DENIAL)
+        check.assertEqual(await journal(), journal_before)
+        if stage == "after":
+            with patch(dice, side_effect=[2] * 8 + [4] if spell else []):
+                _, _, post = await invoke(peer, view=(await invoke(peer))[1], index=int(spell))
+            check.assertIn("burst of flame" if spell else "misses", post.await_args.args[0])
+            check.assertEqual((await journal())[-1]["outcome"], "blast" if spell else "miss")
+            check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1 if spell else 2)
+            check.assertEqual((await store.read(peer, scope)).character.sheet.slots["1"], 1 if spell else 0)
+            check.assertFalse((await scene())["turns"]["action"])
+            await check_pack()
+            if not spell:
+                await refused(actor, shot, DENIAL, number=81000)
+            if spell:
+                refresh = (await invoke(reserve, "Refresh my character"))[1]
+                check.assertIsNotNone(refresh)
+            before = await state()
+            # Fail the final immutable audit insert, after the manifest, scene views and turn pin have changed.
+            new_version = f"activate synthetic {other_version}=none"
+            preview, change = await setup(new_version)
+            check.assertIn("Existing gear", preview)
+            check.assertEqual("prevent refresh" in preview, spell)
+            with patch("motor.motor_asyncio.AsyncIOMotorCollection.insert_one", side_effect=RuntimeError):
+                check.assertEqual(await press(change, "Activate and retain pins", host), (DENIAL, None))
+            check.assertEqual(await state(), before)
+            changed = await switch(new_version, incompatible=True)
+            audit = await db.dm_content_changes.find_one({**key, "campaign_revision": changed["revision"]})
+            check.assertEqual(
+                audit["migration"], dict(decision="retain", incompatible_gear=True, incompatible_sheets=spell)
+            )
+            protection = await releases.protection(host, await service.dispatch(host, "setup"), version)
+            check.assertFalse(protection.deletion_allowed)
+            check.assertEqual((await setup(f"delete synthetic {version}"))[1], None)
+            check.assertEqual((await setup(f"migrate synthetic {version}"))[1], None)
+            check.assertEqual(
+                (await invoke(actor, "Find rules about Hollow Reed"))[0], "No matching rule is available here."
+            )
+            await check_pack()
+            retention = (await setup(f"retention synthetic {version}"))[0]
+            check.assertIn("inactive", retention)
+            check.assertIn("gear instances 1", retention)
+            check.assertIn("automation checkpoints 2", retention)
+            if spell:
+                check.assertEqual((await invoke(reserve, view=refresh))[0], DENIAL)
+                check.assertEqual((await invoke(reserve, "Refresh my character"))[0], DENIAL)
+            check.assertEqual((await state())[2:], before[2:])
+            await switch(rollback)
+            check.assertEqual((await state())[1:], before[1:])
+            check.assertEqual((await gear())["charges"], 2 if spell else 1)
+            await check_pack()
+            if spell:
+                refresh = (await invoke(reserve, "Refresh my character"))[1]
+                check.assertIn("Applied character v2", (await invoke(reserve, view=refresh))[0])
+                check.assertEqual((await state())[1:3], before[1:3])
+            else:
+                with patch(dice, side_effect=[]):
+                    _, _, post = await invoke(actor, "I end my turn.")
+                map_bytes(post)
+                check.assertEqual((await gear())["charges"], 1)
+                check.assertNotEqual((await campaign())["rules"], (await gear())["rules"])
+                check.assertIn("ended", (await invoke(peer, "I end my turn.", number=81001))[0])
+                check.assertEqual((await gear())["charges"], 2)
+                check.assertEqual((await journal())[-1]["balances"][0]["event"]["event_id"], "spring")
+                await refused(peer, "I end my turn.", DENIAL, number=81001)
+                await check_pack()
+                after = await state()
+                await switch("rollback synthetic 0", incompatible=True)
+                check.assertEqual((await scene())["automation"], None)
+                await check_pack()
+                await switch(rollback)
+                check.assertEqual((await state())[1:], after[1:])
+            check.assertEqual(await db.dm_content_releases.find(key).sort("at_ms", 1).to_list(None), published)
+            if not spell:
+                # A second, independent book can be enabled alongside an automation package.
+                original = await state()
+                with patch.object(source_upload, "read_attachment", return_value=b"Rule: Ripple\nDC: 8\nText: Mist."):
+                    msg, _ = await menu(
+                        host,
+                        instruction=f"stage {edition} md tide local-processing host-record",
+                        attachment=SimpleNamespace(),
+                    )
+                extra = msg.split("`")[1]
+                await extract(await db.dm_sourcebooks.find_one({**key, "_id": extra}))
+                add = f"synthetic {extra} 1=supplement/1d20/action"
+                await press((await setup("review " + add))[1], "Approve selection", host)
+                extra_version = (await press((await setup("publish " + add))[1], "Publish release", host))[0].split(
+                    "`"
+                )[1]
+                both = f"{activate} {extra_version}=none"
+                together = await switch(both)
+                await check_pack()
+                check.assertIn("Ripple (supplement)", (await setup("Find rules about Ripple"))[0])
+                check.assertEqual(len(together["settings"]["manifest"]["books"]), 2)
+                await switch(rollback)
+                check.assertEqual((await state())[1:], original[1:])
+                # Supersede the approval between preview and commit through the correction path.
+                old = (await setup(both))[1]
+                change = (await setup(f"correct synthetic {extra} 0 1.dc=9"))[1]
+                check.assertIn("Correction saved", (await press(change, "Save correction", host))[0])
+                check.assertEqual(await press(old, "Activate and retain pins", host), (DENIAL, None))
+                check.assertEqual(await setup(f"rollback synthetic {together['revision']}"), (DENIAL, None))
+                check.assertEqual((await state())[1:], original[1:])
+                check.assertIn("Protected release", (await setup(f"retention synthetic {extra_version}"))[0])
+                check.assertEqual(await db.dm_content_releases.count_documents(key), 3)
+                # A different package with the same conduit name and candidate cannot operate the original rod.
+                rod_only = f"synthetic {published[0]['approval']['job_id']} {profiles.split()[1]}"
+                await press((await setup("review " + rod_only))[1], "Approve selection", host)
+                receipt, _ = await press((await setup("publish " + rod_only))[1], "Publish release", host)
+                alternate = await switch(f"activate synthetic {receipt.split('`')[1]}=none", incompatible=True)
+                check.assertNotEqual(
+                    alternate["settings"]["manifest"]["books"][0]["package"], (await gear())["version"]
+                )
+                await check_pack()
+                await refused(actor, shot, BLOCKED)
+                await switch(rollback)
+                with patch(dice, side_effect=[0]):
+                    _, _, post = await invoke(actor, shot, number=81002)
+                check.assertIn("misses", post.await_args.args[0])
+                check.assertEqual((await gear())["charges"], 1)
+                await refused(actor, shot, DENIAL, number=81002)
+                spent = await state()
+                await switch("rollback synthetic 0", incompatible=True)
+                await check_pack()
+                await switch("rollback synthetic 2")
+                await check_pack()
+                check.assertEqual((await state())[2:], spent[2:])
+                check.assertFalse((await scene())["turns"]["action"])
+                check.assertEqual((await gear())["charges"], 1)
+        job = await db.dm_sourcebooks.find_one({**key, "declaration.source_ref": "marsh"})
+        check.assertEqual((config.library.root / job["object_key"]).read_bytes(), source)
+        for earlier, old in original_campaigns.items():
+            check.assertEqual(await db.dm_campaigns.find_one({"scope.channel_id": earlier}), old)
+        original_campaigns[channel] = await campaign()
+    print("PASS T23/T24/S05/S08: scoped gear warnings and retained migration audits", stage)
+    print("PASS T08/G02/T24/T25/S07/S08: mixed packs, private counts and retained pins", stage)
+    print(
+        "PASS T22/T23/T24/T25/S04-S08/T36/T37: approved publication, exclusions, reaction pins, rollback and retention",
+        stage,
+    )
+
 
 async def content_checks(bot, store, stage, menu, press, submit, extract, numbers):
     """T21/T22/T23, S01/S03/S04. No prior approval, catalog or activation from the fixture."""
