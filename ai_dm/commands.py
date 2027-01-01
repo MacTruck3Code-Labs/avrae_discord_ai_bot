@@ -9,7 +9,7 @@ from weakref import WeakValueDictionary
 import disnake
 from disnake.ext import commands
 
-from ai_dm import map_delivery
+from ai_dm import map_delivery, world
 from ai_dm.catalog import Lookup, Reference, lookup_request
 from ai_dm.database.models import Delivery
 from ai_dm.gameplay import GameplayResult, GameplayService, Replies
@@ -118,6 +118,9 @@ class CommandService:
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
             return result
+        adventure = world.parse(action)
+        if adventure and self.gameplay is not None and self.planner is None:
+            return await self.gameplay.adventure(actor, grant, adventure, interaction_id)
         # Resource-spending requests require a complete local match. No model receives encounter state.
         combat = self.combat_request(action)
         if combat is not None:
@@ -229,7 +232,8 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
             not isinstance(result.message, Narration)
             or not result.delivery.public_result
             or result.delivery.status != "sending"
-            or result.delivery.phase.action_id not in (f"combat:{interaction.id}", f"explore:{interaction.id}")
+            or result.delivery.phase.action_id
+            not in (f"combat:{interaction.id}", f"explore:{interaction.id}", f"world:{interaction.id}")
             or result.delivery.phase.phase_id != "party"
             or channel.id != scope.channel_id
             or channel.guild.id != scope.guild_id

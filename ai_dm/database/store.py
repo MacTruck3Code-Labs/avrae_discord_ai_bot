@@ -8,7 +8,8 @@ from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
-from ai_dm.database import inventory, interrupts
+from ai_dm.database import inventory, interrupts, worlds
+from ai_dm.world import WorldEntry
 from ai_dm.catalog import Lookup, Reference, references
 from ai_dm.rules import Catalog, verify_catalog
 from ai_dm.reactions import Ticket
@@ -861,6 +862,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "world_digest" in doc:
+                return WorldEntry.parse_obj(doc)
             if doc and "review" in doc:
                 return refresh.RefreshEntry.parse_obj(doc)
             if doc and "encounter_id" in doc:
@@ -918,7 +921,11 @@ class Store:
             delivery = Delivery.parse_obj(row)
             if target == "sending" and delivery.public_result != (public_fact is not None):
                 raise Denied()
-            if target == "sending" and public_fact is not None:
+            if target == "sending" and phase.action_id.startswith("world:"):
+                fact = await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
+                if delivery.public_result and fact is not public_fact:
+                    raise Denied()
+            elif target == "sending" and public_fact is not None:
                 entry = await self._party_entry(campaign, pc, delivery, session)
                 if await self._public_fact(campaign, entry, session) is not public_fact:
                     raise Denied()
@@ -1023,6 +1030,10 @@ class Store:
             row = await self._db.dm_outbox.find_one(key, {"_id": 0}, session=session)
             if Delivery.parse_obj(row) != delivery:
                 raise Denied()
+            if delivery.phase.action_id.startswith("world:"):
+                if not delivery.public_result:
+                    raise Denied()
+                return await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
         return await self._public_fact(campaign, entry, session=None)

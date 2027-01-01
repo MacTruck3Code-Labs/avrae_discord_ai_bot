@@ -18,6 +18,7 @@ from ai_dm.database.models import AdventureStart, CampaignState, Record, Release
 from ai_dm.database.releases import Audit, _scenes
 from ai_dm.database.review import ContentService
 from ai_dm.database.schema import Conflict, content_fence, transaction
+from ai_dm.database.worlds import saved
 from ai_dm.ingestion import LIMITS, adventure_graph
 from ai_dm.permissions import Actor, Denied, Grant
 
@@ -206,6 +207,8 @@ class AdventureService(ConfirmationService[Review]):
                 if source != await self._source(grant, request, session):
                     raise Denied()
                 await _scenes(self.db, campaign, None, session)
+                if selection:
+                    await saved(self.db, selection, session)
                 if review is None:
                     return plan
                 self._check(grant, number, review)

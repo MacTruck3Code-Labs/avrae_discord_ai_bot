@@ -52,6 +52,7 @@ def unique(*fields, **options):
 
 SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_worlds": [unique(*(f"start.{key}" for key in SCOPE), "start.version")],
     "dm_adventure_templates": [
         unique(*SCOPE, "version"),
         unique(*SCOPE, "owner_id", "template.job_id"),
@@ -99,6 +100,10 @@ INDEXES = {
         unique(*PHASE),
         unique(*SCOPE, "interaction_id"),
         unique(*SCOPE, "committed_revision"),
+        IndexModel(
+            [(key, 1) for key in (*SCOPE, "start.version", "committed_revision")],
+            partialFilterExpression={"start.version": {"$exists": True}},
+        ),
     ],
     "dm_refresh": [unique(*(f"approval.{key}" for key in (*SCOPE, "owner_id", "character_id")))],
     "dm_outbox": [

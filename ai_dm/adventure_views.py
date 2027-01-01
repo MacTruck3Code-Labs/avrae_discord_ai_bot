@@ -14,7 +14,8 @@ BUTTONS = {"review": "Approve template", "activate": "Activate template", "clear
 HELP = (
     "Attach synthetic adventure-v1 JSON with `stage EDITION adventure SOURCE_REF local-processing RIGHTS_REF`. "
     "Only upload content you may process locally and share with Discord. "
-    "Use `review adventure JOB`, then `activate adventure VERSION CHAPTER ID,ID` or `clear adventure VERSION`."
+    "Use `review adventure JOB`, then `activate adventure VERSION CHAPTER ID,ID` or `clear adventure VERSION`. "
+    "After all selected characters associate, use `/avrae-dm action:Begin the adventure` to start or resume."
 )
 
 
@@ -86,7 +87,7 @@ def render(review: Review) -> str:
         lines.extend([f"Current · {_start(campaign.adventure)}", f"Proposed · {_start(plan.selection)}"])
         if plan.selection:
             lines.append(f"Approved job `{plan.template.job_id}` · party order assigns the first spawn cells.")
-        lines.append("Only the selection changes. No instance, player access, combat or rewards.")
+        lines.append("Selection preserves saved progress. Use the same start to resume. No grants or reset.")
         if not plan.actionable(request):
             lines.append("Already current.")
     if plan.actionable(request):

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ai_dm import world
+from ai_dm.database import worlds
 from ai_dm.database.models import Delivery, Phase, Scope
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
@@ -57,6 +59,15 @@ class GameplayService:
         entry, private, observable = result
         party = await narrate(observable, self._narrator) if observable else None
         return Replies(entry.scope, entry.phase, private, party)
+
+    async def adventure(self, actor: Actor, grant: Grant, action: world.Action, interaction_id: int) -> Replies | str:
+        result = await worlds.play(self._store, actor, grant, action, interaction_id)
+        if isinstance(result, str):
+            if await authorize(self._store.authority, actor, "dm") != grant:
+                raise Denied()
+            return result
+        entry, private = result
+        return Replies(entry.scope, entry.phase, private, Narration(world.OBSERVABLE[entry.action]))
 
     async def claim(self, actor: Actor, grant: Grant, replies: Replies, *, public: bool) -> GameplayResult:
         message = replies.party if public else replies.private

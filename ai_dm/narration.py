@@ -9,6 +9,12 @@ from ai_dm.integrations.provider import Provider, Request, document
 
 
 class Fact(Enum):
+    ARRIVE = "The party arrives in the opening room."
+    OPEN = "A party member opens the door."
+    CROSS = "The party passes through the open door."
+    SEARCH = "A party member examines the desk."
+    OFFER = "A party member leaves a peace offering."
+    WAIT = "The party waits for ten minutes."
     MOVE = "A party member moves."
     END = "A party member ends their turn."
     SIGNAL = "A party member gives the signal."
