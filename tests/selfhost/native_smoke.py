@@ -329,6 +329,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mongod", required=True)
     parser.add_argument("--redis-server", required=True)
-    parser.add_argument("--adventure", action="store_true", help="Run just the M4 release and T26 scenario")
+    parser.add_argument("--adventure", action="store_true", help="Run the M4 release and T26–T28 adventure scenarios")
     args = parser.parse_args()
     native(args.mongod, args.redis_server, adventure=args.adventure)
