@@ -10,8 +10,8 @@ from pydantic import StrictBool, conint, root_validator
 
 from ai_dm import content_review, releases
 from ai_dm.automation import Sentry
-from ai_dm.database import interrupts
-from ai_dm.database.models import Activation, CampaignState, DiscordId, Record, ReleaseDigest, Revision, Scope
+from ai_dm.database import interrupts, inventory
+from ai_dm.database.models import Activation, CampaignState, DiscordId, Record, ReleaseDigest, Revision, Rules, Scope
 from ai_dm.database.review import ContentService, Decision, _number
 from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.database.store import _scene
@@ -56,21 +56,55 @@ class Migration(Record):
     incompatible_sheets: StrictBool
 
 
-async def _migration(db, scope, projection, session):
+def _conduit_keys(version, recipes, excluded=()) -> set[tuple[str, str]]:
+    return {
+        (version, recipe.candidate.candidate_id)
+        for recipe in recipes
+        if recipe.effect.kind == "conduit" and recipe.candidate.section not in excluded
+    }
+
+
+async def _original_conduits(db, campaign, rules, session) -> set[tuple[str, str]]:
+    """Identify imports by the exact package and enabled definition at the instance's original pin."""
+    origin = (
+        campaign.settings.manifest if rules == campaign.rules else await inventory._origin(db, campaign, rules, session)
+    )
+    if origin == "empty" or not origin.automation:
+        return set()
+    book = origin.automation
+    publication = await published_version(db, campaign, origin.host, book.version, session)
+    if not publication or releases.pin(publication.approval, book.exclude) != book:
+        raise Denied()
+    return _conduit_keys(book.package, publication.approval.payload.package.recipes, book.exclude)
+
+
+async def _incompatible_gear(db, campaign, active, session) -> bool:
+    """Compare imported definitions only. The host needs no owner, equipment or balance details."""
+    enabled = _conduit_keys(active.package.digest, active.enabled) if active else set()
+    origins = {}
+    fields = {"_id": 0, "rules": 1, "version": 1, "definition_id": 1}
+    async for row in db.dm_inventory.find({**campaign.scope.query(), "kind": "gear"}, fields, session=session):
+        key = row["version"], row["definition_id"]
+        if key in enabled:
+            continue
+        rules = Rules.parse_obj(row["rules"])
+        if rules not in origins:
+            origins[rules] = await _original_conduits(db, campaign, rules, session)
+        if key in origins[rules]:
+            return True
+    return False
+
+
+async def _migration(db, campaign, projection, session):
     rules = projection.catalog.rules
-    query = scope.query()
-    active = projection.automation
-    ids = [r.candidate.candidate_id for r in active.enabled if r.effect.kind == "conduit"] if active else []
-    gear = {**query, "kind": "gear"}
-    if ids:
-        gear["$or"] = [{"version": {"$ne": active.package.digest}}, {"definition_id": {"$nin": ids}}]
+    query = campaign.scope.query()
     sheets = [
         {f"{field}.beyond": {"$ne": None}, f"{field}.beyond.rules": {"$ne": rules.dict()}}
         for field in ("staged", "sheet")
     ]
     return Migration(
         decision="retain",
-        incompatible_gear=bool(await db.dm_inventory.find_one(gear, {"_id": 1}, session=session)),
+        incompatible_gear=await _incompatible_gear(db, campaign, projection.automation, session),
         incompatible_sheets=bool(
             await db.dm_character_state.find_one({**query, "$or": sheets}, {"_id": 1}, session=session)
         ),
@@ -329,7 +363,7 @@ class ReleaseService:
                 tuple(decisions),
                 projection,
                 projection.manifest == campaign.settings.manifest,
-                await _migration(self.db, campaign.scope, projection, session),
+                await _migration(self.db, campaign, projection, session),
             )
         await _scenes(self.db, campaign, plan.projection, session)
         return plan

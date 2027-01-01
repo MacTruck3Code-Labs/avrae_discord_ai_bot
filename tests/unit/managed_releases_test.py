@@ -8,7 +8,7 @@ from ai_dm import releases
 from ai_dm.content_review import digest
 from ai_dm.database import automation, inventory
 from ai_dm.database.models import CampaignState, Settings
-from ai_dm.database.releases import Change
+from ai_dm.database.releases import Change, Publication, _incompatible_gear
 from ai_dm.database.review import Decision
 from ai_dm.database.setup import Status, proposal
 from ai_dm.inventory import Item, Owner
@@ -167,6 +167,40 @@ class HistoricalInventory(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(Denied):
                 await inventory.owned(self.reader(self.full, bag, stack.copy(update=bad)), self.owner, current, None)
+
+    async def test_gear_warning_requires_the_original_package_and_enabled_conduit_pair(self):
+        package = self.full.automation.package
+        spell, rod, _ = package.recipes
+        version = package.digest
+        definition = rod.candidate.candidate_id
+        publication = Publication(
+            scope=self.owner.scope,
+            owner_id=3,
+            interactions=(17, 18),
+            at_ms=150,
+            campaign_revision=1,
+            version=self.approval.digest,
+            approval=self.approval,
+        )
+        keys = [(version, "local-tool"), ("local", definition), (version, spell.candidate.candidate_id)]
+
+        async def gear(query, fields, session):
+            self.assertEqual(query, {**self.owner.scope.query(), "kind": "gear"})
+            self.assertEqual({k for k, v in fields.items() if v}, {"rules", "version", "definition_id"})
+            for item_version, candidate in keys:
+                yield dict(rules=origin.manifest.rules.dict(), version=item_version, definition_id=candidate)
+
+        for origin in (self.full, self.excluded):
+            current = origin.install(self.empty)
+            db = self.reader(origin)
+            db.dm_inventory.find = gear
+            db.dm_content_releases = SimpleNamespace(find_one=AsyncMock(return_value=publication.dict()))
+            self.assertFalse(await _incompatible_gear(db, current, None, None))
+            db.dm_content_releases.find_one.assert_awaited_once()
+            keys.append((version, definition))
+            self.assertEqual(await _incompatible_gear(db, current, None, None), origin == self.full)
+            self.assertFalse(await _incompatible_gear(db, current, self.full.automation, None))
+            keys.pop()
 
     async def test_excluded_or_incompatible_gear_is_readable_without_recharge(self):
         recipe = self.full.automation.package.recipes[1]
