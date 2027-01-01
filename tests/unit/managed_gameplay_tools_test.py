@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from ai_dm.combat import Encounter
 from ai_dm.database.models import CampaignState, Character
 from ai_dm.database.store import Store
+from ai_dm.exploration import Scene, prepare
 from ai_dm.gameplay_payloads import Empty, Page, Proposal
 from ai_dm.gameplay_tools import GameplayTools
 from ai_dm.integrations.avrae import import_local
@@ -38,6 +39,87 @@ from tests.selfhost.persistence import (
 )
 from tests.unit.managed_commands_test import interaction, invoke, registered_cog
 from tests.unit.managed_tool_provider_test import answer, batch, call
+
+
+def object_scene(scope, labels, distances):
+    """Two visible instances and a closer, undisclosed one. All mechanics come from the catalog."""
+    subjects, definitions = [], []
+    for index, (label, distance) in enumerate(zip((*labels, "Veiled Reliquary"), (*distances, 1), strict=True)):
+        instance = f"internal-{index}"
+        subjects.append(
+            dict(
+                target="object",
+                label=label,
+                instance_id=instance,
+                distance=distance,
+                eligible=True,
+                visible=index != 2,
+                discretionary_allowed=False,
+            )
+        )
+        definitions.append(
+            dict(
+                rules=RULES,
+                definition_id=f"examine-{index}",
+                version="v1",
+                source_id="folio",
+                locator="study",
+                layer="specific",
+                target="object",
+                instance_id=instance,
+                max_distance=5,
+                timing="action",
+                resolution=dict(
+                    kind="check", skill="perception", dc=dict(value=12, origin="authored", record_id="silent")
+                ),
+                interrupts=(),
+                title=f"Examine {label}",
+                page=index + 1,
+                source_revision="r1",
+                visibility="player",
+                audit=None,
+            )
+        )
+    return Scene(
+        scene_id="private-study",
+        effects=(),
+        discovered=(),
+        clues=[
+            dict(
+                clue_id="secret",
+                instance_id="internal-0",
+                definition_id="examine-0",
+                visibility="owner",
+                text="The trellis conceals a passage.",
+            )
+        ],
+        facts=dict(
+            owner_id=PLAYER.user_id,
+            character_id="same",
+            subjects=subjects,
+            can_act=True,
+            turn="outside_combat",
+            action_available=True,
+            interrupts=(),
+            manifest=dict(
+                scope=scope,
+                rules=RULES,
+                host=HOST.user_id,
+                definitions=definitions,
+                sources=[
+                    dict(
+                        rules=RULES,
+                        source_id="folio",
+                        revision="r1",
+                        compatible_with=RULES.edition,
+                        origin="synthetic",
+                        locators=("study",),
+                        excluded=False,
+                    )
+                ],
+            ),
+        ),
+    )
 
 
 class Rows:
@@ -379,16 +461,17 @@ class GameplayRegistryTests(IsolatedAsyncioTestCase):
                 )
             post.assert_awaited_once()
 
-    async def test_duplicate_subjects_are_distinct_but_not_automatically_targetable(self):
+    async def test_legacy_subjects_keep_typed_labels_and_require_applicable_rules(self):
         scene = exploration_scene(A, 12, "A lantern.")
         row = scene.dict()
         row["facts"]["subjects"] += (dict(row["facts"]["subjects"][0], instance_id="other-shelf"),)
         self.add(type(scene).parse_obj(row))
         registry = await self.bind()
         subjects = (await read(registry, "location")).entries
-        self.assertEqual([s.kind for s in subjects], ["bookshelf", "door", "bookshelf"])
+        self.assertEqual([s.label for s in subjects], ["bookshelf", "door", "bookshelf"])
         self.assertNotEqual(subjects[0].ref, subjects[2].ref)
-        self.assertEqual([o.target for o in (await read(registry, "legal_actions")).entries], ["door"])
+        options = (await read(registry, "legal_actions")).entries
+        self.assertEqual([o.target_ref for o in options], [s.ref for s in subjects[:2]])
         with self.assertRaises(Denied):
             await registry.validate_proposal(Proposal(action_ref=subjects[0].ref))
 
@@ -476,3 +559,116 @@ class GameplayRegistryTests(IsolatedAsyncioTestCase):
         campaign["settings"]["party"] = [PEER.user_id]
         with self.assertRaises(Denied):
             await read(tools, "character")
+
+    async def test_data_only_objects_through_location_options_and_proposal(self):
+        request = Request("test", "Propose a visible option.", "Let me get a closer look at the nearest one.", 500)
+        for scope, labels, distances in (
+            (A, ("Cobalt Orrery", "Fluted Aeolipile"), (5, 2)),
+            (B, ("Amber Clepsydra", "Verdigris Armillary"), (3, 4)),
+        ):
+            scene = object_scene(scope, labels, distances)
+            actor = self.add(scene)
+            before = deepcopy(vars(self.db))
+            registry = await self.bind(actor)
+            posts = []
+
+            async def transport(body):
+                self.assertFalse(self.db.active)
+                posts.append(body)
+                results = {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
+                if not results:
+                    return batch(chat_call("location"))
+                visible = results["location"]["entries"]
+                self.assertEqual([s["label"] for s in visible], list(labels))
+                self.assertEqual(len({s["ref"] for s in visible}), 2)
+                nearest = min(visible, key=lambda s: s["distance_ft"])
+                if "legal_actions" not in results:
+                    return batch(chat_call("legal_actions"), chat_call("rules", mode="title", query="Examine"))
+                self.assertEqual(len(results["rules"]["entries"]), 2)
+                options = results["legal_actions"]["entries"]
+                self.assertEqual(len({o["action_ref"] for o in options}), 2)
+                self.assertEqual(
+                    {o["target_ref"]: o["target_label"] for o in options}, {s["ref"]: s["label"] for s in visible}
+                )
+                (chosen,) = (o for o in options if o["target_ref"] == nearest["ref"])
+                return answer(json.dumps({"action_ref": chosen["action_ref"]}))
+
+            proposal = await ChatCompletions("offline", transport).complete_with_tools(
+                request, tools=registry.tools, lookup=registry.lookup, final=Proposal
+            )
+            candidate = await registry.validate_proposal(proposal)
+            index = distances.index(min(distances))
+            self.assertEqual(candidate.subject_id, f"internal-{index}")
+            self.assertEqual(candidate.request.instance_id, candidate.subject_id)
+            self.assertEqual(candidate.definition_id, f"examine-{index}")
+            self.assertEqual(candidate.scope, scope)
+            self.assertEqual(len(posts), 3)
+            for withheld in (
+                "internal-",
+                "Veiled",
+                "examine-2",
+                "trellis",
+                "silent",
+                "private-study",
+                "bookshelf",
+                "door",
+                "goblin",
+            ):
+                self.assertNotIn(withheld, json.dumps(posts))
+            for key, table in before.items():
+                if isinstance(table, Rows):
+                    self.assertEqual(table.rows, getattr(self.db, key).rows)
+            state, _ = await self.store.read_gameplay(actor, candidate.grant, 777)
+            with self.assertRaises(Denied):
+                prepare(state, scene, candidate.request, 777)
+
+    async def test_same_display_label_exact_rule_and_visibility_recheck(self):
+        scene = object_scene(A, ("Quartz Prism", "Quartz Prism"), (2, 2))
+        self.add(scene)
+        registry = await self.bind()
+        entries = (await read(registry, "legal_actions")).entries
+        self.assertEqual([e.target_label for e in entries], ["Quartz Prism", "Quartz Prism"])
+        self.assertNotEqual(entries[0].target_ref, entries[1].target_ref)
+        for index, option in enumerate(entries):
+            proposal = Proposal(action_ref=option.action_ref)
+            self.assertEqual((await registry.validate_proposal(proposal)).subject_id, f"internal-{index}")
+        self.db.dm_scenes.rows[0]["facts"]["subjects"][1]["visible"] = False
+        with self.assertRaises(Denied):
+            await registry.validate_proposal(proposal)
+        self.assertEqual(len((await read(await self.bind(), "legal_actions")).entries), 1)
+
+    async def test_new_objects_require_labels_current_citations_and_legal_geometry(self):
+        raw = object_scene(A, ("Quiet Gyre", "Sable Astrolabe"), (6, 3)).dict()
+        facts = raw["facts"]
+        first = facts["subjects"][0]
+        del first["label"]
+        with self.assertRaises(ValidationError):
+            Scene.parse_obj(raw)
+        first["label"] = "Quiet Gyre"
+        second_rule = facts["manifest"]["definitions"][1]
+        second_rule["visibility"] = "host"
+        scene = Scene.parse_obj(raw)
+        self.add(scene)
+        registry = await self.bind()
+        self.assertEqual(len((await read(registry, "location")).entries), 2)
+        self.assertFalse((await read(registry, "legal_actions")).entries)
+        self.db.dm_scenes.rows[0]["facts"]["manifest"]["definitions"][1]["visibility"] = "player"
+        with self.assertRaises(Denied):
+            await self.bind()
+
+    async def test_paging_counts_only_visible_instances_and_can_reach_later_options(self):
+        raw = object_scene(A, ("Jade Disc", "Jade Disc"), (2, 2)).dict()
+        subjects = raw["facts"]["subjects"]
+        raw["facts"]["subjects"] = (*subjects, *(dict(subjects[0], instance_id=f"disc-{i}") for i in range(7)))
+        rule = raw["facts"]["manifest"]["definitions"][0]
+        rule.update(layer="general", instance_id=None)
+        self.add(Scene.parse_obj(raw))
+        registry = await self.bind()
+        first = await read(registry, "legal_actions")
+        self.assertEqual(first.next_offset, 8)
+        last = await read(registry, "legal_actions", offset=first.next_offset)
+        self.assertIsNone(last.next_offset)
+        (option,) = last.entries
+        self.assertEqual(option.target_ref, (await read(registry, "location", offset=8)).entries[0].ref)
+        candidate = await registry.validate_proposal(Proposal(action_ref=option.action_ref))
+        self.assertEqual((candidate.subject_id, candidate.definition_id), ("disc-6", "examine-0"))

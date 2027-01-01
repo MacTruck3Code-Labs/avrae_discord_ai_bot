@@ -9,7 +9,7 @@ from pydantic import StrictBool, conint, root_validator
 from ai_dm.database.models import DiscordId, Identifier, PlayerState, Record, Revision, Scope
 from ai_dm.intent import CombatAction, Explore
 from ai_dm.permissions import Actor, Denied, Grant, authorize
-from ai_dm.rules import Cast, Catalog, Check, Definition, Manifest, Save, Step, Subject, Target, select
+from ai_dm.rules import Cast, Catalog, Check, Definition, Manifest, Save, SceneObject, Step, Subject, Target, select
 
 
 if TYPE_CHECKING:
@@ -23,13 +23,19 @@ class CastRequest(Record):
     target: Target
 
 
+class ExploreInstance(Record):
+    """Exact server-side selection for preflight only. Never accepted as an executable intent."""
+
+    instance_id: Identifier
+
+
 class SceneFacts(Record):
     """Scoped, disclosable candidates and server-only prerequisites."""
 
     manifest: Catalog | Manifest
     character_id: Identifier
     owner_id: DiscordId
-    subjects: tuple[Subject, ...]
+    subjects: tuple[Subject | SceneObject, ...]
     can_act: StrictBool
     turn: Literal["outside_combat", "own", "other", "initiative"]
     action_available: StrictBool
@@ -91,7 +97,7 @@ class Plan:
 def validate(
     state: PlayerState,
     frame: Frame,
-    request: Explore | CastRequest | CombatAction,
+    request: Explore | ExploreInstance | CastRequest | CombatAction,
     interaction_id: int,
     *,
     window: Step | None = None
@@ -109,12 +115,17 @@ def validate(
         return Block.PREREQUISITE
     if frame.turn in ("other", "initiative"):
         return Block.TIMING
-    subjects = [item for item in frame.subjects if item.target == request.target]
+    if isinstance(request, ExploreInstance):
+        subjects = [item for item in frame.subjects if item.instance_id == request.instance_id]
+    else:
+        subjects = [item for item in frame.subjects if item.target == request.target]
     if not subjects:
-        return Block.TARGET if isinstance(request, Explore) else Block.PREREQUISITE
+        return Block.TARGET if isinstance(request, (Explore, ExploreInstance)) else Block.PREREQUISITE
     if len(subjects) != 1:
         return Block.TARGET
     subject = subjects[0]
+    if isinstance(subject, SceneObject) and not isinstance(frame.manifest, Catalog):
+        return Block.RULE
     spell_id = request.spell_id if isinstance(request, (CastRequest, CombatAction)) else None
     attack_id = request.attack_id if isinstance(request, CombatAction) else None
     rule = select(frame.manifest, subject, spell_id, attack_id)

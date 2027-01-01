@@ -1,6 +1,5 @@
 """Read-only, single-exchange player tools. Only wire payloads leave this boundary."""
 
-from collections import Counter
 from dataclasses import dataclass
 from secrets import token_hex
 from typing import Protocol
@@ -10,15 +9,15 @@ from ai_dm.automation import Burst, Conduit
 from ai_dm.catalog import Lookup, references
 from ai_dm.database.models import PlayerState, Rules, Scope
 from ai_dm.integrations.tool_calls import ToolCall, ToolDefinition, ToolResult, validate
-from ai_dm.intent import CombatAction, Explore, Invocation
+from ai_dm.intent import CombatAction, Invocation
 from ai_dm.inventory import Item
 from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Authority, Denied, Grant, authorize
-from ai_dm.planning import Block
-from ai_dm.rules import Catalog, NoRoll, Subject
+from ai_dm.planning import Block, ExploreInstance
+from ai_dm.rules import Catalog, NoRoll, SceneObject, Subject
 
 Scene = combat.Encounter | exploration.Scene
-Request = Explore | CombatAction | Invocation
+Request = ExploreInstance | CombatAction | Invocation
 
 
 class Reader(Protocol):
@@ -49,7 +48,7 @@ class Candidate:
     request: Request
 
 
-def _visible(scene: Scene) -> tuple[Subject, ...]:
+def _visible(scene: Scene) -> tuple[Subject | SceneObject, ...]:
     subjects = (s for s in scene.facts.subjects if s.visible is True)
     if isinstance(scene, exploration.Scene):
         return tuple(subjects)
@@ -84,18 +83,31 @@ def _content(scene: Scene | None):
                 yield recipe, row
 
 
-def _requests(scene: Scene, subject: Subject):
-    # Translate trusted capabilities to the existing closed mechanics vocabulary.
-    # No parsing or matching the player's action text.
-    if isinstance(scene, exploration.Scene):
-        if subject.target in ("bookshelf", "door"):
-            yield "explore", "Explore", Explore(kind="explore", target=subject.target)
-    elif subject.target == "goblin":
+def _combat_requests(scene: combat.Encounter, subject: Subject):
+    """Compatibility with the existing kind-targeted, NPC-only combat preflight."""
+    if subject.target == "goblin":
         yield "cast", "Fireball", CombatAction(kind="fireball", target=subject.target)
         yield "attack", "Spark Lance", CombatAction(kind="spark_lance", target=subject.target)
         for recipe, row in _content(scene):
             if isinstance(recipe.effect, Burst) and row.instance_id == subject.instance_id:
                 yield "cast", row.title, Invocation(kind="import_spell", key=recipe.key, target=subject.target)
+
+
+def _preflight(state: PlayerState, scene: Scene, subject: Subject | SceneObject, interaction_id: int):
+    if isinstance(scene, exploration.Scene):
+        request = ExploreInstance(instance_id=subject.instance_id)
+        plan = exploration.preflight(state, scene, request, interaction_id)
+        if isinstance(plan, Block) or plan.instance_id != subject.instance_id:
+            return
+        result = plan.definition.resolution
+        if isinstance(result, NoRoll) and result.kind == "impossible":
+            return
+        yield "explore", "Explore", request, plan.definition
+    elif isinstance(subject, Subject):
+        for kind, label, request in _combat_requests(scene, subject):
+            attempt = combat.prepare(state, scene, request, interaction_id)
+            if not isinstance(attempt, Block) and attempt.subject == subject:
+                yield kind, label, request, attempt.definition
 
 
 class GameplayTools:
@@ -221,14 +233,15 @@ class GameplayTools:
             if not scene:
                 return dict(status="unavailable", source="none", location_ref=None, entries=())
             fighting = isinstance(scene, combat.Encounter)
-            entries = [
-                wire.Subject(ref=self._ref("subject", s.instance_id), kind=s.target, distance_ft=s.distance)
-                for s in _visible(scene)
+            page = self._page(_visible(scene), args.offset)
+            page["entries"] = [
+                wire.Subject(ref=self._ref("subject", s.instance_id), label=s.label, distance_ft=s.distance)
+                for s in page["entries"]
             ]
             return dict(
                 source="encounter" if fighting else "scene",
                 location_ref=self._ref("location", scene.encounter_id if fighting else scene.scene_id),
-                **self._page(entries, args.offset),
+                **page,
             )
         if name == "positions":
             return await self._positions()
@@ -269,8 +282,16 @@ class GameplayTools:
             if entries:
                 return self._page(entries, args.offset)
         if name == "legal_actions" and scene:
-            choices = self._options()
-            page = self._page(list(choices), args.offset)
+            subjects = _visible(scene)
+            if isinstance(scene, exploration.Scene):
+                # One possible exploration action per subject. Bound preflight work
+                # to the same visible page as location, including ineligible rows.
+                page = self._page(subjects, args.offset)
+                choices = self._options(page["entries"])
+                page["entries"] = tuple(choices)
+            else:
+                choices = self._options(subjects)
+                page = self._page(list(choices), args.offset)
             for option in page["entries"]:
                 self._issued[option.action_ref] = choices[option]
             return page
@@ -371,31 +392,19 @@ class GameplayTools:
             **self._page(entries, offset),
         )
 
-    def _options(self) -> dict[wire.Option, Candidate]:
+    def _options(self, subjects: tuple[Subject | SceneObject, ...]) -> dict[wire.Option, Candidate]:
         scene = self._scene
         if not scene:
             return {}
         options = {}
-        # The current deterministic preflight resolves by target kind. Never pick a
-        # first match or discard hidden duplicates to make a request unambiguous.
-        kinds = Counter(s.target for s in scene.facts.subjects)
-        prepare = combat.prepare if isinstance(scene, combat.Encounter) else exploration.prepare
-        for subject in _visible(scene):
-            if kinds[subject.target] != 1:
-                continue
-            for kind, label, request in _requests(scene, subject):
-                attempt = prepare(self._state, scene, request, self._interaction)
-                if isinstance(attempt, Block) or attempt.subject != subject:
-                    continue
-                definition = attempt.definition
-                if isinstance(definition.resolution, NoRoll) and definition.resolution.kind == "impossible":
-                    continue
+        for subject in subjects:
+            for kind, label, request, definition in _preflight(self._state, scene, subject, self._interaction):
                 option = wire.Option(
                     action_ref=self._ref("option", request, subject.instance_id, definition.definition_id),
                     kind=kind,
                     label=label,
                     target_ref=self._ref("subject", subject.instance_id),
-                    target=subject.target,
+                    target_label=subject.label,
                 )
                 options[option] = Candidate(
                     self._grant,
@@ -414,7 +423,11 @@ class GameplayTools:
             raise Denied()
         ref = validate(wire.Proposal, proposal.dict()).action_ref
         await self._current()
-        for option, candidate in self._options().items():
-            if option.action_ref == ref and self._issued.get(ref) == candidate:
+        issued = self._issued.get(ref)
+        if not issued or not self._scene:
+            raise Denied()
+        selected = tuple(s for s in _visible(self._scene) if s.instance_id == issued.subject_id)
+        for option, candidate in self._options(selected).items():
+            if option.action_ref == ref and issued == candidate:
                 return candidate
         raise Denied()

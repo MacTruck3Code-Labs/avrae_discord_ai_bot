@@ -8,7 +8,7 @@ from ai_dm.database.models import Identifier, Label, Quantity, Revision, SheetNa
 from ai_dm.exploration import ClueText
 from ai_dm.integrations.tool_calls import ToolPayload
 from ai_dm.party_map import Label as Marker
-from ai_dm.rules import Layer, RuleTitle, Target
+from ai_dm.rules import Layer, RuleTitle
 from ai_dm.spatial import Cell
 
 Ref = constr(strict=True, min_length=24, max_length=24, regex=r"^[0-9a-f]{24}$")
@@ -97,7 +97,7 @@ class Spellbook(Listing):
 
 class Subject(ToolPayload):
     ref: Ref
-    kind: Target
+    label: Label
     distance_ft: Quantity | None
 
 
@@ -169,7 +169,7 @@ class Option(Proposal):
     kind: Literal["explore", "cast", "attack"]
     label: Label
     target_ref: Ref
-    target: Target
+    target_label: Label
 
 
 class LegalActions(Listing):
