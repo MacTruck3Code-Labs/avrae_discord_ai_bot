@@ -99,9 +99,10 @@ async def seed_fixture(bot, compendium):
         raise RuntimeError("Compendium fixture did not load")
 
 
-async def bind_store(bot):
+async def bind_store(bot, *, tool_provider=None):
     from ai_dm.association import AssociationService
     from ai_dm.commands import CommandService
+    from ai_dm.coordinator import ActionCoordinator
     from ai_dm.database.setup import SetupService
     from ai_dm.database.store import Store
     from ai_dm.gameplay import GameplayService
@@ -114,6 +115,7 @@ async def bind_store(bot):
         gameplay=GameplayService(store),
         configuration=SetupService(store),
         lookup_rules=store.lookup_rules,
+        coordinator=ActionCoordinator(store, tool_provider) if tool_provider is not None else None,
     )
     return store
 

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ai_dm.combat import Attempt
 from ai_dm.database.models import Delivery, Phase, Scope
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
@@ -52,6 +53,17 @@ class GameplayService:
         interaction_id: int,
     ) -> Replies | Block | Ticket:
         result = await self._store.play(actor, grant, request, interaction_id)
+        return await self._replies(result)
+
+    async def confirm(self, actor: Actor, grant: Grant, attempt: Attempt) -> Replies | Block | Ticket:
+        if await authorize(self._store.authority, actor, "dm") != grant:
+            raise Denied()
+        number = attempt.interaction_id
+        await self.reserve_combat(actor, grant, attempt.request, number)
+        result = await self._store.play(actor, grant, attempt.request, number, confirmed=attempt)
+        return await self._replies(result)
+
+    async def _replies(self, result) -> Replies | Block | Ticket:
         if isinstance(result, (Block, Ticket)):
             return result
         entry, private, observable = result

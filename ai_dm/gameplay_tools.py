@@ -46,6 +46,9 @@ class Candidate:
     subject_id: str
     definition_id: str
     request: Request
+    option: wire.Option
+    ambiguous: bool
+    attempt: combat.Attempt | None
 
 
 def _visible(scene: Scene) -> tuple[Subject | SceneObject, ...]:
@@ -102,12 +105,12 @@ def _preflight(state: PlayerState, scene: Scene, subject: Subject | SceneObject,
         result = plan.definition.resolution
         if isinstance(result, NoRoll) and result.kind == "impossible":
             return
-        yield "explore", "Explore", request, plan.definition
+        yield "explore", "Explore", request, plan.definition, None
     elif isinstance(subject, Subject):
         for kind, label, request in _combat_requests(scene, subject):
             attempt = combat.prepare(state, scene, request, interaction_id)
             if not isinstance(attempt, Block) and attempt.subject == subject:
-                yield kind, label, request, attempt.definition
+                yield kind, label, request, attempt.definition, attempt
 
 
 class GameplayTools:
@@ -175,7 +178,7 @@ class GameplayTools:
             self._refs[key] = token_hex(12)
         return self._refs[key]
 
-    async def _current(self):
+    async def ensure_current(self):
         actor = self._grant.actor
         snapshot = await self._reader.read_gameplay(actor, self._grant, self._interaction)
         if (
@@ -193,7 +196,7 @@ class GameplayTools:
         if not definition or type(call.arguments) is not definition.arguments:
             raise Denied()
         args = validate(definition.arguments, call.arguments.dict())
-        await self._current()
+        await self.ensure_current()
         data = await self._read(call.name, args)
         result = definition.result(
             revision=self._state.revision,
@@ -299,7 +302,7 @@ class GameplayTools:
 
     async def _inventory(self, offset):
         items = await self._reader.owned_items(self._grant.actor, self._grant)
-        await self._current()
+        await self.ensure_current()
         if any(
             item.scope != self._state.scope
             or item.character_id != self._grant.character_id
@@ -336,7 +339,7 @@ class GameplayTools:
         scene = self._scene
         if isinstance(scene, combat.Encounter) and scene.party_map:
             snapshot = await self._reader.map_snapshot(self._grant.actor, self._grant)
-            await self._current()
+            await self.ensure_current()
             if snapshot:
                 if (
                     snapshot.scope != self._state.scope
@@ -396,9 +399,11 @@ class GameplayTools:
         scene = self._scene
         if not scene:
             return {}
+        # Include every visible subject, even across page boundaries or without a legal action.
+        labels = [s.label.casefold() for s in _visible(scene)]
         options = {}
         for subject in subjects:
-            for kind, label, request, definition in _preflight(self._state, scene, subject, self._interaction):
+            for kind, label, request, definition, attempt in _preflight(self._state, scene, subject, self._interaction):
                 option = wire.Option(
                     action_ref=self._ref("option", request, subject.instance_id, definition.definition_id),
                     kind=kind,
@@ -414,6 +419,9 @@ class GameplayTools:
                     subject.instance_id,
                     definition.definition_id,
                     request,
+                    option,
+                    labels.count(subject.label.casefold()) != 1,
+                    attempt,
                 )
         return options
 
@@ -422,7 +430,7 @@ class GameplayTools:
         if type(proposal) is not wire.Proposal:
             raise Denied()
         ref = validate(wire.Proposal, proposal.dict()).action_ref
-        await self._current()
+        await self.ensure_current()
         issued = self._issued.get(ref)
         if not issued or not self._scene:
             raise Denied()
