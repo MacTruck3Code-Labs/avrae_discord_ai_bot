@@ -121,7 +121,44 @@ class CombatSnapshot(Record):
     data: dict
 
 
-class Detached:
+class SparringActor:
+    _char: StatBlock
+
+    def sparring_attack(self, spell: bool) -> tuple[Roll, int]:
+        # The closed profile grants a proficient finesse weapon or an Intelligence spell attack.
+        face = d20.roll("1d20").total
+        stats = self._char.stats
+        bonus = stats.prof_bonus + stats.get_mod("int" if spell else "dex")
+        return Roll(roll_id="attack", total=face + bonus), face
+
+    def sparring_damage(self, critical: bool, attacker: "SparringActor", spell: bool) -> tuple[Roll, tuple[int, ...]]:
+        result = d20.roll("2d8" if critical else "1d8")
+        bonus = 0 if spell else attacker._char.stats.get_mod("dex")
+        amount = max(0, result.total + bonus)
+        self._char.modify_hp(-amount)
+        return Roll(roll_id="arc" if spell else "melee", total=amount), tuple(
+            d.number for d in d20.utils.leftmost(result.expr).values
+        )
+
+
+class PatrolActor(SparringActor):
+    """The patrol fixture grants a proficient finesse weapon and Dexterity 14."""
+
+    def __init__(self, target):
+        self._char = StatBlock(
+            name=target.instance_id,
+            stats=BaseStats(2, 10, 14, 10, 10, 10, 10),
+            ac=target.ac,
+            max_hp=target.hp,
+            hp=target.hp,
+        )
+
+    @property
+    def hp(self):
+        return self._char.hp
+
+
+class Detached(SparringActor):
     """An isolated working copy. Methods stage changes only, with no gameplay authorization implied."""
 
     def __init__(self, state: PlayerState):
@@ -291,22 +328,6 @@ class Detached:
         if attempt.definition.interrupts != ("pre_cast",) or not isinstance(attempt.definition.resolution, Cast):
             raise Unsupported()
         return await self._graph(attempt)
-
-    def sparring_attack(self, spell: bool) -> tuple[Roll, int]:
-        # The closed profile grants a proficient finesse weapon or an Intelligence spell attack.
-        face = d20.roll("1d20").total
-        stats = self._char.stats
-        bonus = stats.prof_bonus + stats.get_mod("int" if spell else "dex")
-        return Roll(roll_id="attack", total=face + bonus), face
-
-    def sparring_damage(self, critical: bool, attacker: "Detached", spell: bool) -> tuple[Roll, tuple[int, ...]]:
-        result = d20.roll("2d8" if critical else "1d8")
-        bonus = 0 if spell else attacker._char.stats.get_mod("dex")
-        amount = max(0, result.total + bonus)
-        self._char.modify_hp(-amount)
-        return Roll(roll_id="arc" if spell else "melee", total=amount), tuple(
-            d.number for d in d20.utils.leftmost(result.expr).values
-        )
 
     def lance_damage(self, critical: bool) -> tuple[Roll, tuple[int, ...]]:
         result = d20.roll("2d8" if critical else "1d8")

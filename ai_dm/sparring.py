@@ -75,31 +75,45 @@ class Sparring(Coordinator):
         if choice == "release":
             spell = self.profile.ready(pc).concentrating
             self.drop_ready(pc)
+        self.strike(pc, self.stack[-1].caster, self.stack[-1].kind, spell)
+
+    def strike(self, pc, target, timing, spell=False):
         grid = self.scene.grid
-        line = self.scene.board().line(grid.locate(pc), grid.locate(self.root.character_id))
-        strike = Strike(
+        line = self.scene.board().line(grid.locate(pc), grid.locate(target))
+        if not line.direct:
+            raise Denied()
+        strike = self.strike_record(pc, target, timing, spell, line)
+        self.progress = self.progress.copy(update={"strikes": (*self.progress.strikes, strike)})
+        roll, face = self.stage(pc).sparring_attack(spell)
+        self.rolls.append(Throw(pc=pc, roll=roll, faces=(face,)))
+        self.stack.append(Window(kind="strike", caster=pc))
+
+    def strike_record(self, pc, target, timing, spell, line):
+        return Strike(
             pc=pc,
-            timing=self.stack[-1].kind,
+            timing=timing,
             step=self.progress.completed,
             line=line,
             spell=spell,
             shared=self.scene.for_player(self.players[pc].character.owner_id, pc).observable_actor(),
             roll_index=len(self.rolls),
         )
-        self.progress = self.progress.copy(update={"strikes": (*self.progress.strikes, strike)})
-        roll, face = self.stage(pc).sparring_attack(spell)
-        self.rolls.append(Throw(pc=pc, roll=roll, faces=(face,)))
-        self.stack.append(Window(kind="strike", caster=pc))
 
     def hit_target(self):
         return self.root.character_id
+
+    def armor(self, pc):
+        return self.players[pc].character.sheet.ac
+
+    def hp(self, pc):
+        return self.players[pc].character.hp
 
     def hit(self):
         pc = self.hit_target()
         strike = self.progress.strikes[-1]
         roll = self.rolls[strike.roll_index]
         face = roll.faces[0]
-        ac = self.players[pc].character.sheet.ac + BONUS[strike.line.cover] + (5 if pc in self.profile.shielded else 0)
+        ac = self.armor(pc) + BONUS[strike.line.cover] + (5 if pc in self.profile.shielded else 0)
         return face == 20 or (face != 1 and roll.roll.total >= ac)
 
     def resolve_strike(self):
@@ -116,7 +130,7 @@ class Sparring(Coordinator):
             damage = roll.total
             outcome = "critical" if critical else "hit"
             self.check_concentration(pc, damage)
-        impact = Impact(instance_id=pc, hp=self.players[pc].character.hp, damage=damage, outcome=outcome)
+        impact = Impact(instance_id=pc, hp=self.hp(pc), damage=damage, outcome=outcome)
         self.impacts = (*self.impacts, impact)
 
     def settle(self, frame):

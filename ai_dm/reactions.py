@@ -7,7 +7,8 @@ from pydantic import Field, StrictBool, StrictInt, conint
 
 from ai_dm.combat import Attempt, Encounter, Impact
 from ai_dm.database.models import DiscordId, Identifier, Phase, PlayerState, Record, Revision, Roll, Rules, Scope
-from ai_dm.initiative import Tactics, spend
+from ai_dm.initiative import Patrol, Tactics, spend
+from ai_dm.intent import EndTurn
 from ai_dm import tactics
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
@@ -19,7 +20,17 @@ LEVEL = {"ready_arc": 1, "shield": 1, "counterspell": 3, "fireball": 3}
 
 class Window(Record):
     kind: Literal[
-        "disengage", "exit", "enter", "release", "strike", "ready_arc", "hit", "fireball", "shield", "counterspell"
+        "activate",
+        "disengage",
+        "exit",
+        "enter",
+        "release",
+        "strike",
+        "ready_arc",
+        "hit",
+        "fireball",
+        "shield",
+        "counterspell",
     ]
     caster: Identifier
     passed: tuple[Identifier, ...] = ()
@@ -55,7 +66,7 @@ class Journal(Record):
     revision: Revision
     committed_revision: Revision
     root: Attempt | tactics.Maneuver
-    progress: tactics.Progress | None = None
+    progress: tactics.PatrolProgress | tactics.Progress | None = None
     stack: tuple[Window, ...]
     eligible: tuple[Identifier, ...]
     owners: tuple[DiscordId, ...]
@@ -66,7 +77,7 @@ class Journal(Record):
     rolls: tuple[Throw, ...]
     impacts: tuple[Impact, ...]
     waiting: StrictBool
-    outcome: Literal["moved", "stopped", "ready", "disengaged", "waiting", "countered", "blast", "hit", "miss"]
+    outcome: Literal["ended", "moved", "stopped", "ready", "disengaged", "waiting", "countered", "blast", "hit", "miss"]
     pin: Identifier
     version: Literal["reactions-v1"] = "reactions-v1"
 
@@ -113,7 +124,9 @@ def validate_roster(scene, roster):
 class Coordinator:
     """One detached transaction attempt. A single reaction per seat bounds nesting to four casts plus root."""
 
-    def __init__(self, scene: Encounter, roster: tuple[PlayerState, ...], root: Attempt | tactics.Maneuver):
+    def __init__(
+        self, scene: Encounter, roster: tuple[PlayerState, ...], root: Attempt | tactics.Maneuver, *, settled=False
+    ):
         validate_roster(scene, roster)
         self.scene = scene
         self.players = {s.character.character_id: s for s in roster}
@@ -124,16 +137,29 @@ class Coordinator:
         self.rolls = []
         self.impacts = ()
         self.outcome = "waiting"
+        seat = scene.turns.member(root.actor_id, root.character_id)
+        expected = scene.turns.order.index(seat)
+        number = root.round_num
+        if settled:
+            # Terminal dispatch reopens the original actor's receipt after the PC cursor advanced.
+            if not isinstance(root.request, EndTurn) or not isinstance(scene.turns.reactions, Patrol):
+                raise Denied()
+            expected = (expected + 1) % len(scene.turns.order)
+            number += int(expected == 0)
         if (
             root.scope != scene.turns.scope
             or root.rules != scene.turns.rules
-            or root.character_id != scene.turns.active.character_id
-            or root.actor_id != scene.turns.active.owner_id
+            or expected != scene.turns.current
             or root.encounter_id != scene.encounter_id
-            or root.round_num != scene.turns.round_num
+            or number != scene.turns.round_num
             or (isinstance(root, Attempt) and not root.geometry)
         ):
             raise Denied()
+
+    @property
+    def stack_limit(self):
+        # An NPC strike can leave an activation or PC movement below four player reactions.
+        return 6 if isinstance(self.scene.turns.reactions, Patrol) else 5
 
     @property
     def modern(self):
@@ -160,7 +186,7 @@ class Coordinator:
         self.impacts = entry.impacts
         self.outcome = entry.outcome
         if entry.waiting:
-            if not 1 <= len(self.stack) <= 5 or not entry.eligible or self.eligible() != entry.eligible:
+            if not 1 <= len(self.stack) <= self.stack_limit or not entry.eligible or self.eligible() != entry.eligible:
                 raise Denied()
             if entry.owners != tuple(self.players[k].character.owner_id for k in entry.eligible):
                 raise Denied()
@@ -232,9 +258,10 @@ class Coordinator:
     def eligible(self):
         top, choice = self.stack[-1], self.choice()
         turns, grid, board = self.scene.turns, self.scene.grid, self.scene.board()
-        caster = self.players[top.caster].character
-        if choice == "counterspell" and not turns.member(caster.owner_id, top.caster).visible:
-            return ()
+        if choice == "counterspell":
+            caster = self.players[top.caster].character
+            if not turns.member(caster.owner_id, top.caster).visible:
+                return ()
         result = []
         for key, state in self.players.items():
             pc = state.character
@@ -278,7 +305,7 @@ class Coordinator:
         if (
             decision.choice != self.choice()
             or self.players[pc].character.owner_id != decision.by
-            or len(self.stack) >= 5
+            or len(self.stack) >= self.stack_limit
         ):
             raise Denied()
         self.turns(reacted=(*self.scene.turns.reacted, pc))
@@ -343,7 +370,13 @@ class Coordinator:
         )
 
     async def advance(self):
+        # A PC route is limited by movement (200 steps), with at most four
+        # reacting PCs and four patrol members. Fail closed on a cyclic continuation.
+        remaining = 700
         while self.stack:
+            remaining -= 1
+            if remaining < 0:
+                raise Denied()
             if self.eligible():
                 return
             frame = self.stack.pop()
@@ -464,7 +497,13 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             else:
                 trigger = "An attack hit you." if spell == "shield" else "You see a spell being cast."
                 text = f"{trigger} Use your reaction and a level {LEVEL[spell]} slot for {spell.title()}, or decline?"
-        elif mine or receipt or pc == entry.root.character_id or any(t.pc == pc for t in entry.rolls):
+        elif (
+            mine
+            or receipt
+            or pc == entry.root.character_id
+            or any(t.pc == pc for t in entry.rolls)
+            or (entry.progress and any(i.instance_id == pc for i in entry.impacts))
+        ):
             text = "Decision recorded." if receipt else "Action recorded."
         else:
             raise Denied()
@@ -493,8 +532,9 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con", "arc", "melee"):
                 text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
         if entry.progress:
-            if pc == entry.root.character_id and entry.impacts:
-                text += f" You have {entry.impacts[-1].hp} HP remaining."
+            received = [i for i in entry.impacts if i.instance_id == pc]
+            if received:
+                text += f" You have {received[-1].hp} HP remaining."
             for strike, impact in zip(entry.progress.strikes, entry.impacts):
                 if strike.pc == pc:
                     result = {"critical": "was a critical hit", "hit": "hit", "miss": "missed"}[impact.outcome]
@@ -508,6 +548,16 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         message=text,
         choices=answers,
         operator=operator,
-        movement=bool(entry.progress and entry.progress.completed and not entry.waiting),
+        movement=bool(
+            entry.progress
+            and not entry.waiting
+            and (
+                entry.progress.completed
+                or (
+                    isinstance(entry.progress, tactics.PatrolProgress)
+                    and any(t.spent for t in entry.progress.activations)
+                )
+            )
+        ),
         deadline=entry.deadline,
     )

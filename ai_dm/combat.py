@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, ValidationError, conint, root_validator, validator
 
 from ai_dm.database.models import Character, Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
-from ai_dm.initiative import Round, Timed, Turns, authorize_turn, end_turn, spend
+from ai_dm.initiative import Patrol, Round, Timed, Turns, authorize_turn, end_turn, spend
 from ai_dm.intent import CombatAction, Drill, EndTurn, Move
 from ai_dm.narration import Fact
 from ai_dm.party_map import Chart
@@ -149,6 +149,9 @@ class Encounter(View):
             or any(v.manifest != primary.manifest or v.turn != "initiative" or v.action_available for v in views)
         ):
             raise ValueError("Unbound initiative")
+        if turns and isinstance(turns.reactions, Patrol):
+            if {o.npc for o in turns.reactions.orders} != {t.instance_id for t in targets}:
+                raise ValueError("Each NPC needs one approved order")
         if turns and turns.reactions and not values["grid"]:
             raise ValueError("Reactions require grid geometry")
         if values["grid"] and (
