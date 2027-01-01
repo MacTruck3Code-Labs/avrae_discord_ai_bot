@@ -9,7 +9,8 @@ from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
 from ai_dm.database import inventory, interrupts
-from ai_dm.rules import verify_catalog
+from ai_dm.catalog import Lookup, Reference, references
+from ai_dm.rules import Catalog, verify_catalog
 from ai_dm.reactions import Ticket
 from ai_dm.database.models import (
     Campaign,
@@ -263,6 +264,44 @@ class Store:
         if campaign.scope != scope or pc is None or pc.owner_id != actor.user_id:
             raise Denied()
         return campaign, pc
+
+    async def lookup_rules(
+        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False
+    ) -> tuple[Reference, ...]:
+        if type(review) is not bool or await authorize(self.authority, actor, "setup" if review else "dm") != expected:
+            raise Denied()
+        request = Lookup.parse_obj(request.dict())
+        async with transaction(self._db) as session:
+            campaign, pc = await _binding(self._db, actor, session)
+            if campaign.scope.campaign_id != expected.campaign_id or campaign.revision != expected.revision:
+                raise Denied()
+            if review:
+                if campaign.role(actor.user_id) != OperatorRole.HOST:
+                    raise Denied()
+            elif not pc or pc.character_id != expected.character_id or pc.owner_id != actor.user_id or not pc.sheet:
+                raise Denied()
+            if not campaign.catalog_digest:
+                return ()
+            query = {f"facts.manifest.{k}": v for k, v in campaign.scope.query().items()}
+            for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
+                route = query if review else _scene_query(campaign.scope, actor.user_id, pc.character_id, fighting)
+                row = await collection.find_one(route, {"_id": 0}, session=session)
+                if not row:
+                    continue
+                scene = _scene(row, fighting)
+                if fighting:
+                    interrupts.validate_release(campaign, scene)
+                    if not review:
+                        scene = scene.for_player(actor.user_id, pc.character_id)
+                facts = scene.facts
+                if not review and (facts.owner_id != actor.user_id or facts.character_id != pc.character_id):
+                    raise Denied()
+                catalog = facts.manifest
+                verify_catalog(campaign, catalog)
+                if not isinstance(catalog, Catalog) or (review and actor.user_id != catalog.host):
+                    raise Denied()
+                return references(catalog, request, review=review)
+            raise Denied()
 
     async def read(self, actor: Actor, scope: Scope) -> PlayerState:
         async with transaction(self._db) as session:
