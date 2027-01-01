@@ -7,7 +7,7 @@ from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from ai_dm.reactions import Expense, Window
 from ai_dm.sparring import Sparring
-from ai_dm.spatial import Route
+from ai_dm.spatial import Occupied, Route
 
 
 class PatrolEngine(Sparring):
@@ -66,11 +66,12 @@ class PatrolEngine(Sparring):
         self.scene = self.scene.copy(update={"grid": grid.copy(update={"threats": threats})})
 
     def decide(self, order, **context):
-        plan = npc.plan(self.scene, self.players, order, **context)
+        snapshot = self.scene
+        plan = npc.plan(snapshot, self.players, order, **context)
         if not plan:
             return "pass", None
         choice = npc.select(plan.view)
-        if plan != npc.plan(self.scene, self.players, order, **context):
+        if self.scene is not snapshot or plan != npc.plan(self.scene, self.players, order, **context):
             raise Denied()
         return choice, plan.move
 
@@ -134,10 +135,15 @@ class PatrolEngine(Sparring):
             self.costs.append(Expense(pc=order.npc, resource="action", step="pre_action"))
             self.strike(order.npc, order.opponent, "attack")
         elif choice == "step":
-            # Only a selected step sees full occupancy. Reject a collision
-            # before any movement window, without a second choice or fallback.
-            route = self.scene.board().route(order.npc, move, order.speed)
-            if activation.path or not isinstance(route, Route) or len(route.cells) != 2:
+            board = self.scene.board()
+            if activation.path or not board or not move or len(move.path) != 1 or move.path[0].feet != 5:
+                raise Denied()
+            route = board.check_route(order.npc, move, order.speed)
+            if isinstance(route, Occupied):
+                # The next activation is already queued. Consume this attempt
+                # as a pass without opening a window or asking the chooser again.
+                return
+            if not isinstance(route, Route) or len(route.cells) != 2:
                 raise Denied()
             self.update_activation(path=route.cells)
             self.stack[-1] = Window(kind="activate", caster=order.npc)

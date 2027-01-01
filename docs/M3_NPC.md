@@ -38,11 +38,14 @@ encounter rules for both pins. Existing profiles retain their behavior.
   costs. Its planning grid includes only itself and its observed opponent.
   Other pieces cannot change proposed steps, cover or triggers in that view.
   After selection the engine validates movement on the complete grid before
-  opening an exit window. An occupied step rejects the transaction privately.
-  No second proposal, alternate attack, displacement or handoff occurs.
-  A persistent obstruction can therefore stall this limited fixture. The
-  player can change the situation through legal play on the unchanged turn.
-  There is no automatic pathfinding or forced turn skip.
+  opening an exit window. Only an otherwise valid, affordable step into an
+  occupied cell ends that NPC's attempt as a pass. The coordinator continues
+  to the next activation or PC handoff. The NPC stays put, spends no movement
+  and gets no retry or alternate attack. There is no movement trigger, map
+  change or public collision notice for that step. Prior effects and player
+  decisions settle once, and any earlier visible movement still updates the
+  final map. Missing geometry, invalid plans and failed revalidation still
+  block resolution. Player movement into an occupied cell remains illegal.
 * One five-foot step costs five feet on open ground or ten on rough
   ground. Each activation allows at most one action attack. The grid
   threat grants reach and one reaction, refreshed at the NPC's start.
@@ -104,7 +107,8 @@ Discord delivery can still be uncertain. No live guild validation.
 | --- | --- |
 | T18 / G08 | [PatrolTests](../tests/unit/managed_patrol_test.py) exercises both editions, movement cost, stopped and unavailable actions, distinct NPC knowledge, illegal proposals, role and target changes, reaction reset, Ready, Shield, guard entry, handoff and rollover. |
 | Scoped T30 | The same tests inspect the exact chooser input, hidden participants, per-player receipts and suppressed posts. Adventure-wide knowledge and discovery remain M5 work. |
-| G08 / scoped T30 regressions | [patrol_observer_checks](../tests/selfhost/persistence.py#L3948) compares identical policy input and a conditional attack proposal across hidden placements in both editions. It verifies collision rollback, true, false and unknown sight on entry and exit, held releases and nested Shield recovery. Rejection checks compare campaign, combat, sheets, journal and outbox. |
+| G08 / scoped T30 regressions | [patrol_observer_checks](../tests/selfhost/persistence.py#L3949) compares identical policy input and a conditional attack proposal across hidden placements in both editions. It verifies identical chooser input and public output across a pass and a blocked step, true, false and unknown sight on entry and exit, held releases and nested Shield recovery. Rejection checks compare campaign, combat, sheets, journal and outbox. |
+| G08 / T18 / T37 collisions | [patrol_collision_checks](../tests/selfhost/persistence.py#L4093) uses both editions through restart. An exhausted PC can end a turn. A later occupied step preserves Shield, decline or configured timeout, a single attack and the verified terminal map. [Unit tests](../tests/unit/managed_patrol_test.py) check budget and stale-state failures and preserve the next NPC’s opportunity window. |
 | T18 / G08 / T36 / T37 | [patrol_checks](../tests/selfhost/persistence.py) invokes registered slash and component callbacks with overlapping users and interaction IDs. Four campaigns cover an NPC attack, NPC opportunity attack, PC opportunity attack and readied release. Checks include expired and foreign controls, target drift, concurrent replay after restart, committed rolls, costs, HP, movement, private override, maps and offline refresh. |
 
 Use Python 3.10 and the [authenticated native prerequisites](M1_PERSISTENCE.md#reproduction-and-evidence).

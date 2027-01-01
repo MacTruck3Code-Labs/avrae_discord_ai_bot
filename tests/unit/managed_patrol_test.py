@@ -298,8 +298,12 @@ class PatrolTests(IsolatedAsyncioTestCase):
                 raw["grid"]["pieces"][1]["cell"] = cell
                 scene = Encounter.parse_obj(raw)
                 with patch.object(npc, "propose", return_value="step") as blocked, patch(DICE, side_effect=[]) as dice:
-                    with self.assertRaises(Denied):
-                        await run(scene)
+                    engine = await run(scene)
+                self.assertEqual(engine.outcome, "ended")
+                self.assertEqual(engine.scene.turns.current, 1)
+                self.assertEqual(engine.scene.grid, scene.grid)
+                self.assertEqual(engine.progress.activations, (tactics.Activation(npc="aim"),))
+                self.assertFalse(engine.costs or engine.stack or engine.impacts)
                 self.assertEqual(blocked.call_args_list, chooser.call_args_list)
                 blocked.assert_called_once()
                 dice.assert_not_called()
@@ -318,3 +322,65 @@ class PatrolTests(IsolatedAsyncioTestCase):
                 with patch.object(npc, "propose") as chooser, self.assertRaises(Denied):
                     await run(Encounter.parse_obj(raw))
                 chooser.assert_not_called()
+
+    async def test_only_validated_collision_can_pass(self):
+        from ai_dm.spatial import Board, Occupied
+
+        raw = patrol(A, "2024", goal="withdraw").dict()
+        raw["grid"]["pieces"][1]["cell"] = (4, 6)
+        raw["grid"]["terrain"] += (dict(cell=(4, 6), kind="rough"),)
+        scene = Encounter.parse_obj(raw)
+        step = local_move("Move 5 feet east")
+        board = scene.board()
+        self.assertIs(board.check_route("aim", step, 5), Block.TIMING)
+        self.assertEqual(board.check_route("aim", step, 10), Occupied((4, 6)))
+        self.assertIs(board.route("aim", step, 10), Block.PREREQUISITE)
+
+        # A different failure at full-state validation must abort, even with an occupant.
+        original = Board.check_route
+
+        def fail_full_check(current, actor, move, budget):
+            if current.grid.threats:
+                return Block.PREREQUISITE
+            return original(current, actor, move, budget)
+
+        with patch.object(Board, "check_route", fail_full_check), self.assertRaises(Denied):
+            await run(scene)
+
+        # A new occupant arriving during selection is stale state, not a legal pass.
+        clear = patrol(A, "2014", goal="withdraw")
+        players = roster(clear)
+        root = tactics.prepare(players[0], clear, EndTurn(kind="end_turn"), 401)
+        engine = PatrolEngine(clear, players, root)
+        engine.start()
+
+        def changed(view):
+            engine.scene = engine.scene.copy(update={"grid": clear.grid.moved("friend", (4, 6))})
+            return "step"
+
+        with patch.object(npc, "propose", side_effect=changed), self.assertRaises(Denied):
+            await engine.advance()
+        self.assertFalse(engine.costs or engine.rolls)
+
+    async def test_blocked_first_npc_does_not_skip_next_opportunity(self):
+        for edition in ("2014", "2024"):
+            raw = patrol(A, edition, goal="withdraw").dict()
+            raw["grid"]["pieces"][1]["cell"] = (2, 4)
+            profile = raw["turns"]["reactions"]
+            profile["orders"] = (dict(profile["orders"][0], npc="other"), *profile["orders"])
+            raw["targets"] += (dict(raw["targets"][0], instance_id="other"),)
+            raw["grid"]["pieces"] += (dict(actor="other", cell=(2, 5)),)
+            raw["grid"]["threats"] += (dict(npc="other", reach=5, reaction=True),)
+            with patch.object(npc, "propose", wraps=npc.propose) as chooser:
+                engine = resume(await run(Encounter.parse_obj(raw)))
+                self.assertEqual(engine.choice(), "opportunity")
+                self.assertEqual(engine.eligible(), ("same",))
+                self.assertEqual(engine.scene.turns.current, 0)
+                self.assertEqual(engine.progress.activations[0], tactics.Activation(npc="other"))
+                choose(engine, "decline")
+                await engine.advance()
+                self.assertEqual(chooser.call_count, 2)
+            self.assertEqual(engine.scene.turns.current, 1)
+            self.assertEqual(engine.scene.grid.locate("aim"), (4, 6))
+            self.assertEqual(engine.scene.grid.locate("other"), (2, 5))
+            self.assertFalse(engine.rolls or engine.costs)

@@ -3941,6 +3941,7 @@ async def patrol_checks(bot, store, stage):
             check.assertIn("Applied character v2", (await invoke(actor, 1124, view=preview))[0])
             check.assertEqual((await live())["turns"], state["turns"])
     await patrol_observer_checks(bot, store, stage, invoke)
+    await patrol_collision_checks(bot, store, stage, invoke)
     model.complete.assert_not_awaited()
     print("PASS T18/G08/scoped T30: patrol turns, opportunity, Ready, Shield, maps, T36 and restart", stage)
 
@@ -4038,17 +4039,19 @@ async def patrol_observer_checks(bot, store, stage, invoke):
                 observations.append(chooser.call_args.args[0])
                 draws.assert_not_called()
                 check.assertIsNone(buttons)
+                check.assertIn("ended", message)
+                check.assertEqual((await store.read(actor, scope)).character.hp, 16)
+                check.assertEqual(post.await_args.args[0], "A party member ends their turn.")
+                check.assertNotIn("file", post.await_args.kwargs)
+                state, campaign, sheets, entries, _ = await snapshot()
+                check.assertIsNone(campaign["pending"])
+                check.assertEqual(state["turns"]["current"], 1)
+                check.assertEqual(state["grid"], before[0]["grid"])
+                check.assertEqual(sheets, before[2])
+                check.assertFalse(entries[-1]["costs"] or entries[-1]["progress"]["activations"][0]["path"])
                 if mode == "collision":
-                    check.assertEqual(message, DENIAL)
-                    post.assert_not_awaited()
-                    check.assertEqual(await snapshot(), before)
                     check.assertEqual(observations, [observations[0]] * 3)
                     check.assertEqual(observations[0].options, ("attack", "step", "pass"))
-                else:
-                    check.assertIn("ended", message)
-                    check.assertEqual((await store.read(actor, scope)).character.hp, 16)
-                    check.assertEqual(post.await_args.args[0], "A party member ends their turn.")
-                    check.assertNotIn("file", post.await_args.kwargs)
                 continue
             if mode in ("unseen", "unseen_exit"):
                 await db.dm_combat_state.update_one(key, {"$set": {sight: False}})
@@ -4085,6 +4088,140 @@ async def patrol_observer_checks(bot, store, stage, invoke):
             check.assertEqual(state["turns"]["current"], 0)
             check.assertFalse(state["turns"]["reacted"])
     print("PASS G08/T30: both patrol pins, hidden collision, observer preflight and private recovery", stage)
+
+
+async def patrol_collision_checks(bot, store, stage, invoke):
+    """G08. Occupancy cannot undo a previous attack, player answer or turn handoff."""
+    from unittest.mock import patch
+    from ai_dm import npc
+    from ai_dm.combat import Encounter
+    from ai_dm.map_delivery import UNAVAILABLE
+
+    db = bot.mdb
+    dice = "d20.expression.random.randrange"
+    end = "End my turn"
+
+    async def current():
+        return await db.dm_action_journal.find_one(
+            {**scope.query(), "version": "reactions-v1"}, sort=[("revision", -1)]
+        )
+
+    for base, edition in ((380, "2014"), (390, "2024")):
+        for offset, case in enumerate(("exhausted", "shield", "decline", "timeout", "moving_guard")):
+            channel = base + offset
+            scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"collision-{channel}")
+            actor, peer = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4))
+            key = {"facts.manifest.scope": scope.dict()}
+            exhausted = case == "exhausted"
+            moving = case == "moving_guard"
+            shield = case in ("shield", "moving_guard")
+            if stage == "before":
+                goal = "withdraw" if exhausted else "press" if moving else "guard"
+                raw = patrol(scope, edition, goal=goal, shield=not exhausted).dict()
+                grid = raw["grid"]
+                grid["pieces"][1]["cell"] = (4, 6) if exhausted else (2, 4)
+                if not exhausted:
+                    profile = raw["turns"]["reactions"]
+                    profile["orders"] += (dict(profile["orders"][0], npc="other", goal="withdraw"),)
+                    raw["targets"] += (dict(raw["targets"][0], instance_id="other"),)
+                    grid["pieces"] += (dict(actor="other", cell=(2, 5)),)
+                    grid["threats"] += (dict(npc="other", reach=5, reaction=True),)
+                    if case == "timeout":
+                        profile["auto_decline_seconds"] = 3600
+                fixture = Encounter.parse_obj(raw)
+                pcs = (local_pc(1), local_pc(1).copy(update={"character_id": "friend", "owner_id": 4}))
+                await store.provision(
+                    Campaign(scope=scope, rules=fixture.turns.rules, operators=[]), pcs, encounter=fixture
+                )
+                for i, who in enumerate((actor, peer)):
+                    check.assertEqual((await invoke(who, 1300 + i, "associate my character"))[0], ASSOCIATED)
+                if exhausted:
+                    check.assertIn("Disengaged", (await invoke(actor, 1302, "I disengage."))[0])
+                    move = "Move 10 feet west then 10 feet east"
+                    check.assertIn("Spent 20 feet", (await invoke(actor, 1303, move))[0])
+                    turns = (await db.dm_combat_state.find_one(key))["turns"]
+                    check.assertFalse(turns["action"] or turns["movement"])
+                    # Resolve this fully spent seat after restart.
+                    continue
+                with patch(dice, side_effect=[9]) as draws:
+                    _, view, post = await invoke(actor, 1304, end)
+                draws.assert_called_once()
+                check.assertEqual(view.children[0].label, "Shield")
+                check.assertIn("paused", post.await_args.args[0])
+                check.assertNotIn("file", post.await_args.kwargs)
+                check.assertEqual((await invoke(actor, 1305, "Show the battle map"))[0], UNAVAILABLE)
+                view.deadline = 0
+                check.assertEqual((await invoke(actor, 1306, view=view))[0], DENIAL)
+                check.assertTrue((await current())["waiting"])
+                continue
+
+            prior = await current()
+            before = await db.dm_combat_state.find_one(key)
+            check.assertEqual(before["turns"]["current"], 0)
+            if not exhausted:
+                check.assertEqual(len(prior["rolls"]), 1)
+                check.assertEqual([c["resource"] for c in prior["costs"]], ["action"])
+                fresh, stale = [(await invoke(actor, n))[1] for n in (1310, 1311)]
+                check.assertEqual(fresh.children[0].label, "Shield")
+            values = [] if shield or exhausted else [1]
+            with patch.object(npc, "propose", wraps=npc.propose) as chooser, patch(dice, side_effect=values) as draws:
+                if exhausted:
+                    text, buttons, post = await invoke(actor, 1312, end)
+                elif case == "timeout":
+                    with patch("ai_dm.database.interrupts._clock", return_value=prior["deadline"]):
+                        check.assertEqual((await invoke(actor, 1313, view=fresh))[0], DENIAL)
+                        text, buttons, post = await invoke(actor, 1314)
+                else:
+                    text, buttons, post = await invoke(actor, 1315, view=fresh, index=int(not shield))
+                chooser.assert_called_once()
+                check.assertEqual(chooser.call_args.args[0].goal, "withdraw")
+                check.assertEqual(draws.call_count, len(values))
+            check.assertIn("ended", text)
+            check.assertIsNone(buttons)
+            post.assert_awaited_once()
+            public = post.await_args.args[0]
+            for secret in ("other", "occupied", "blocked", "withdraw", "(2, 5)"):
+                check.assertNotIn(secret, public.lower())
+            if moving:
+                _, legend, _ = map_bytes(post)
+                check.assertIn("Goblin (3, 6)", legend)
+                check.assertNotIn("(4, 6)", legend)
+                check.assertNotIn("(2, 5)", legend)
+            else:
+                check.assertNotIn("file", post.await_args.kwargs)
+                check.assertNotIn("moves", public)
+            result = await current()
+            state = await db.dm_combat_state.find_one(key)
+            check.assertEqual(state["grid"], before["grid"])
+            check.assertEqual(state["turns"]["current"], 1)
+            check.assertEqual(state["turns"]["reacted"], ["same"] if shield else [])
+            check.assertIsNone((await db.dm_campaigns.find_one(scope.query()))["pending"])
+            check.assertEqual(result["revision"], prior["committed_revision"])
+            check.assertFalse(result["waiting"] or result["stack"])
+            check.assertEqual(len(result["progress"]["expired"]), 4)
+            activations = result["progress"]["activations"]
+            check.assertEqual(len(activations), 1 if exhausted else 2)
+            last = activations[-1]
+            check.assertFalse(last["path"] or last["spent"] or last["attacked"])
+            player = (await store.read(actor, scope)).character
+            check.assertEqual(player.hp, 12 if values else 16)
+            check.assertEqual(player.sheet.slots["1"], 0 if shield else 1)
+            if exhausted:
+                check.assertFalse(result["rolls"] or result["costs"] or result["impacts"])
+                check.assertEqual(public, "A party member ends their turn.")
+            else:
+                check.assertEqual(result["rolls"][:1], prior["rolls"])
+                check.assertEqual(len(result["rolls"]), 1 + len(values))
+                check.assertEqual(result["response"]["choice"], "shield" if shield else case)
+                check.assertEqual(result["progress"]["activations"][:1], prior["progress"]["activations"])
+                check.assertEqual(
+                    [c["resource"] for c in result["costs"]], ["action", "reaction", "slot:1"] if shield else ["action"]
+                )
+                check.assertEqual([i["damage"] for i in result["impacts"]], [0 if shield else 4])
+                check.assertEqual((await invoke(actor, 1316, view=stale))[0], DENIAL)
+            check.assertEqual((await invoke(actor, 1312 if exhausted else 1304, end))[0], DENIAL)
+            check.assertEqual(await current(), result)
+    print("PASS G08: both editions, exhausted turn, occupied step after Shield, decline, timeout and map", stage)
 
 
 async def verify(bot, stage):
