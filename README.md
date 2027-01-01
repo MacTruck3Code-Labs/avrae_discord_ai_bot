@@ -9,6 +9,7 @@ Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 contex
 See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
 
 
+- [Offline bookshelf acceptance](docs/M5_MODEL_ACCEPTANCE.md) tests the registered command with scripted chat and independently saved campaigns. Real-model behavior remains unverified.
 - M5.2 adds [persistent synthetic adventure play](docs/M5_WORLD.md). Selected players use `/avrae-dm action:Begin the adventure` to start or resume.
 - M5.AI.5 connects [private action confirmation to deterministic mechanics](docs/M5_MECHANICAL_EXECUTION.md) for scoped exploration, combat, charged gear and charted movement with an injected offline provider.
 - M5.AI.4 adds [private scene context](docs/M5_CAMPAIGN_CONTEXT.md) for visible subjects, earned clues, citations and shared terrain. See M5.2 for saved visits. Broader memory remains separate.
