@@ -1,7 +1,7 @@
 """One private action exchange. No model prose, durable decisions or writes."""
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Awaitable, Callable, Literal
 
 from pydantic import constr
 
@@ -42,6 +42,7 @@ class Decision(ToolPayload):
 class Response:
     text: str
     review: Candidate | None = None
+    recheck: Callable[[], Awaitable[None]] | None = None
 
 
 QUESTIONS = {
@@ -51,6 +52,18 @@ QUESTIONS = {
     "unsupported": "I can’t resolve that here. Please describe one supported action or ask for a preview.",
 }
 UNAVAILABLE = "I don’t have a verified answer here. Please narrow the question."
+
+
+def _citation(row: wire.Citation, edition: str) -> str:
+    return (
+        f"{row.title} ({row.definition_id}, {row.version}) • {row.layer} rule • {edition} • "
+        f"{row.source_id} {row.source_revision}, page {row.page}"
+    )
+
+
+def _subject(subject: wire.Subject) -> str:
+    distance = "distance unknown" if subject.distance_ft is None else f"{subject.distance_ft} ft"
+    return f"{subject.label} ({distance})"
 
 
 def _render(data: wire.Result) -> str:
@@ -90,18 +103,17 @@ def _render(data: wire.Result) -> str:
                 line += f" • {equipment} • charges remaining {item.charges}"
             lines.append(line)
     elif isinstance(data, wire.Location):
-        lines = [
-            f"{s.label} (distance unknown)" if s.distance_ft is None else f"{s.label} ({s.distance_ft} ft)"
-            for s in data.entries
-        ]
-    elif isinstance(data, wire.Positions):
+        lines = [_subject(s) for s in data.entries]
+    elif isinstance(data, wire.Context):
+        lines = [_subject(data.subject), *(c.text for c in data.entries)]
+        if data.citation:
+            lines.append(_citation(data.citation, data.edition))
+    elif isinstance(data, wire.Memory):
+        return data.text or UNAVAILABLE
+    elif isinstance(data, (wire.Positions, wire.Features)):
         lines = [f"{p.label} {p.cell}" for p in data.entries]
     elif isinstance(data, wire.Rules):
-        lines = [
-            f"{r.title} ({r.definition_id}, {r.version}) • {r.layer} rule • {data.edition} • "
-            f"{r.source_id} {r.source_revision}, page {r.page}"
-            for r in data.entries
-        ]
+        lines = [_citation(r, data.edition) for r in data.entries]
     elif isinstance(data, wire.Content):
         lines = [f"{r.title} ({r.kind}), page {r.page}" for r in data.entries]
     elif isinstance(data, wire.History):
@@ -170,8 +182,8 @@ class ActionCoordinator:
         choice = validate(Decision, result.dict(exclude_unset=True)).choice
         if isinstance(choice, Select):
             candidate = await registry.validate_proposal(wire.Proposal(action_ref=choice.action_ref))
-            return _proposal(candidate, choice.kind == "preview")
-        if isinstance(choice, Clarification):
+            response = _proposal(candidate, choice.kind == "preview")
+        elif isinstance(choice, Clarification):
             response = Response(QUESTIONS[choice.kind])
         else:
             read = reads.get(choice.call_id)
@@ -186,4 +198,4 @@ class ActionCoordinator:
             else:
                 response = Response(_render(read.content))
         await registry.ensure_current()
-        return response
+        return replace(response, recheck=registry.ensure_current)

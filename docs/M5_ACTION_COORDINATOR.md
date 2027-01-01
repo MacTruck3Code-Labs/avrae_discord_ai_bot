@@ -48,7 +48,7 @@ connect a provider or Discord without separate operator approval.
 [ActionCoordinator](../ai_dm/coordinator.py) binds a fresh
 [GameplayTools](M5_GAMEPLAY_TOOLS.md) to the interaction, current grant,
 linked character, idle campaign and release. It rejects journaled and
-reserved combat IDs. The [action-v1 prompt](../ai_dm/prompts.py) receives
+reserved combat IDs. The [action-v2 prompt](../ai_dm/prompts.py) receives
 up to 512 printable characters. The [provider](M5_TOOL_PROVIDER.md) uses
 its default cumulative budgets, including four rounds, eight tool calls,
 eight seconds and 16,384 total tokens, with 1,024 completion tokens for
@@ -88,7 +88,8 @@ Generic instance execution and exploration rolls remain for #76.
 instance and definition through preflight. A new named object gets a
 preview only. There is no conversion to a bookshelf or door command.
 Adventure selection is setup data. No playable adventure instance or
-general history service is assumed. No new retrieval or narration layer.
+general history service is assumed. [Campaign context](M5_CAMPAIGN_CONTEXT.md) adds scoped scene reads and
+a final snapshot check at delivery. No new narration layer.
 
 [Callback tests](../tests/unit/managed_coordinator_test.py) cover portions
 of G01–G03, G06, G09, A04 and O02. They invoke the registered command,

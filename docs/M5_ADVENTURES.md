@@ -2,8 +2,9 @@
 
 Refs #25. This headless workflow saves the exact approved template, starting
 chapter, entry location and ordered party for a campaign. It creates no world
-instance, characters, encounter, items, map or gameplay events. The existing
-`/avrae-dm` command has no adventure administration or graph retrieval path.
+instance, characters, encounter, items, map or gameplay events. The
+`/avrae-dm` command cannot administer adventures. Selection alone supplies
+no [player context](M5_CAMPAIGN_CONTEXT.md).
 
 ## Operator walkthrough
 
@@ -140,8 +141,9 @@ migration of the additive fields and adventure jobs. No cleanup or destructive
 downgrade is provided.
 
 The template and selection remain separate from any future mutable instance.
-Only the host setup service reads the graph. No adventure data enters a
-gameplay scene, model prompt, narration, map, journal or outbox. No provider,
+The default bootstrap has no visit reader. The optional context projection
+can verify observed party features against the exact approved graph only
+with independent current presence evidence. No provider,
 dependency, deployment, permission policy or ADR change. Live Discord and
 production recovery remain unverified.
 
