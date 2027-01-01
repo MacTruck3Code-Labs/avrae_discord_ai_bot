@@ -38,6 +38,16 @@ def _lookup(job: Job, number: str | None = None) -> dict:
     return {**job.scope.query(), **query}
 
 
+def _terms(name: str | None, text: str) -> list[str]:
+    # Split before lowercasing. Only complete ASCII runs qualify, even next to underscores.
+    return sorted({
+        token.lower()
+        for value in (name or "", text)
+        for token in re.findall(r"[A-Za-z0-9]+", value)
+        if len(token) <= 48
+    })
+
+
 def _prepare(number: str, job: Job, raw: bytes):
     rows, texts = normalize(raw, job.declaration, job.sha256, job.pages, job.object_key)
     key = _key(number, job)
@@ -45,7 +55,7 @@ def _prepare(number: str, job: Job, raw: bytes):
     index = []
     remaining = 16384
     for row, text in zip(rows, texts):
-        terms = sorted(set(re.findall(r"\b[a-z0-9]{1,48}\b", (row.name or "").lower() + " " + text.lower(), re.ASCII)))
+        terms = _terms(row.name, text)
         remaining -= len(terms)
         if remaining < 0:
             raise ValueError("Index term limit")

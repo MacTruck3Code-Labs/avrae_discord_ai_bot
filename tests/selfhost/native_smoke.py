@@ -269,6 +269,23 @@ def native(mongod, redis_server):
                 assert report.stdout == first_report == invoke("search", term="glass").stdout
                 assert scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002}) == active
                 print("PASS T20/T21: private module CLI, three PDF pages, refusal and stable search", stage, flush=True)
+
+                # Pack names and descriptions are separate inputs to the private term index.
+                pack = scoped.avrae.dm_sourcebooks.find_one(
+                    {"scope.channel_id": 61001, "owner_id": 5, "declaration.format": "pack"}
+                )
+                request = dict(**pack["declaration"], scope=pack["scope"], host_id=5, job_id=pack["_id"])
+                replay = invoke("extract")
+                assert replay.returncode == 0 and len(json.loads(replay.stdout)["records"]) == 1
+                for term in ("mist", "ridge", "leaf"):
+                    match = invoke("search", term=term)
+                    assert match.returncode == 0 and match.stdout == replay.stdout
+                assert json.loads(invoke("search", term="mis").stdout)["records"] == []
+                wrong_scope = invoke("search", term="mist", scope=record["scope"], edition="2024")
+                assert wrong_scope.returncode and not wrong_scope.stdout
+                print(
+                    "PASS T20: whole tokens in Pack names and descriptions, scoped search and replay", stage, flush=True
+                )
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")

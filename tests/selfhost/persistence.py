@@ -5133,7 +5133,7 @@ async def setup_checks(bot, store, stage):
     fixtures = {
         "json": (b'{"pages":[{"page":9,"text":"Spell: High tide.\\nRange-ft: 20\\nText: Blue."}]}', [9]),
         "manual": (b"Item: REED BELL\nCharges: 3\nText: Quartz.", [1]),
-        "pack": (b'{"name":"Fog","items":[{"name":"Fog Bell","desc":"A pale bell."}]}', []),
+        "pack": (b'{"name":"Fog","items":[{"name":"Mist_Ridge","desc":"A pale reed_leaf."}]}', []),
         "txt": (b"Foam.\n" * 180000, [1]),
     }
     for kind, (data, pages) in fixtures.items():
@@ -5204,7 +5204,13 @@ async def setup_checks(bot, store, stage):
     check.assertIn("same_name", (await extract(manual, "status"))[0]["warnings"])
     check.assertEqual((await extract(paged, "status"))[0]["page"], 9)
     check.assertIn("missing_level", (await extract(paged, "status"))[0]["warnings"])
-    check.assertIn("missing_charges", (await extract(pack, "status"))[0]["warnings"])
+    pack_rows = await extract(pack, "status")
+    check.assertIn("missing_charges", pack_rows[0]["warnings"])
+    check.assertEqual(pack_rows, await extract(pack))
+    for term in ("mist", "ridge", "leaf"):
+        check.assertEqual(await extract(pack, "search", term=term), pack_rows)
+        check.assertEqual(await extract(twin, "search", term=term), [])
+    check.assertEqual(await extract(pack, "search", term="mis"), [])
     check.assertEqual(await extract(north, "search", term="gull"), records[2:])
     check.assertEqual(await extract(twin, "search", term="quartz"), [])
     check.assertEqual(await extract(manual, "search", term="quartz"), await extract(manual, "status"))

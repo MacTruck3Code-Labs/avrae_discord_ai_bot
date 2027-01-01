@@ -18,6 +18,16 @@ def parse(raw, kind="txt", edition="2014", key="a"):
 
 
 class Extraction(unittest.TestCase):
+    def test_whole_ascii_search_terms(self):
+        from ai_dm.database.extraction import _terms
+
+        for sep in ("_", "__", "-", " "):
+            with self.subTest(sep=sep):
+                self.assertEqual(_terms(f"Mist{sep}RIDGE", f"Fog{sep}7a"), ["7a", "fog", "mist", "ridge"])
+        self.assertEqual(_terms("x" * 48, "y" * 49 + "_" + "z" * 96 + "_end"), ["end", "x" * 48])
+        self.assertEqual(_terms("MistRidge", "mist2ridge fog_foo_FOG"), ["fog", "foo", "mist2ridge", "mistridge"])
+        self.assertEqual(_terms(None, "NorthKSouth"), ["north", "south"])
+
     def test_all_types_and_provenance(self):
         raw = b"""# Adventure: Sleet
 Chapters: 3

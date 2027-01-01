@@ -35,8 +35,11 @@ docker compose -f docker-compose.selfhost.yml exec -T bot python -m ai_dm.extrac
   Run it after lost output, restart or a concurrent extraction.
 - `search` also requires a single `"term":"gull"` field. Use 1–48 lowercase ASCII
   letters or digits. It matches whole ASCII alphanumeric tokens in section text
-  or names within that job. No stemming, regular expressions or global search.
-  No matches gives an empty records list.
+  or names within that job, ignoring ASCII case. Any character outside A–Z,
+  a–z and 0–9 separates tokens, including underscores, hyphens and spaces.
+  `Mist_Ridge` matches `mist` and `ridge`. Neither `mis` nor `mistridge` matches.
+  Tokens longer than 48 characters are skipped whole. No matches gives an
+  empty records list. No stemming, regular expressions or global search.
 
 Private JSON includes job, edition, parser version, and each matching record's
 stable ID, page, section ordinal, starting line, name, local ID, typed fields,
@@ -128,6 +131,11 @@ The operator sees current conflicts on both sides without changing past IDs.
   section ordinal. Different originals get new IDs. The original job remains
   staged. Source text and tokens live separately from typed records and are
   unavailable to gameplay, models and public delivery.
+- For tests with an earlier, unreleased M4.3 draft, start with a fresh
+  disposable database and source volume and stage the synthetic fixtures again.
+  Earlier indexes may omit terms next to underscores. This correction keeps
+  candidate IDs and parser version unchanged. It does not migrate old test
+  indexes or overwrite mismatches on replay.
 - A single replica-set transaction commits both collections. No queue or Redis
   recovery is needed. An interrupted uncommitted attempt leaves no partial
   snapshot. Check status and current authority, then retry the same request.
@@ -142,8 +150,8 @@ The operator sees current conflicts on both sides without changing past IDs.
 | Scope | Checks |
 | --- | --- |
 | T20, S02 | [Format and typed cases](../tests/unit/managed_extraction_test.py) cover all ten kinds, manual, JSON, text, Markdown, Pack and PDF, provenance and private file checks. [Worker tests](../tests/unit/managed_pdf_test.py) cover confinement and bounded extraction replies. |
-| T21, S03 | [Parser and CLI tests](../tests/unit/managed_extraction_test.py) cover injection as inert text, invalid fields, explicit zero, cycles, blocked references, duplicate names, status and final denial. No simulation or approval workflow. |
-| T20, T21, S02, S03, S06 | [setup_checks](../tests/selfhost/persistence.py) exercises staged originals, competing extractions, rollback, changed rights, unauthorized reads, scoped search and cross-job conflicts for overlapping hosts in two channels and editions. [Native smoke](../tests/selfhost/native_smoke.py) invokes the module with three labelled PDF pages before and after restarting the bot, authenticated Mongo replica set and empty Redis. |
+| T21, S03 | [Parser and CLI tests](../tests/unit/managed_extraction_test.py) cover whole ASCII tokens, underscore separators, overlong tokens, injection as inert text, invalid fields, explicit zero, cycles, blocked references, duplicate names, status and final denial. No simulation or approval workflow. |
+| T20, T21, S02, S03, S06 | [setup_checks](../tests/selfhost/persistence.py) exercises staged originals, competing extractions, rollback, changed rights, unauthorized reads, scoped search and cross-job conflicts for overlapping hosts in two channels and editions. [Native smoke](../tests/selfhost/native_smoke.py) checks scoped Pack name and description searches, replay and three labelled PDF pages through the module before and after restarting the bot, authenticated Mongo replica set and empty Redis. |
 
 Run `python -m unittest tests.unit.managed_extraction_test tests.unit.managed_pdf_test`
 and the [setup regression and native smoke commands](M4_SETUP.md#evidence).
