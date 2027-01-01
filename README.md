@@ -1,5 +1,8 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M3.6 [effects and death saves](docs/M3_EFFECTS.md) resolves conditions, damage, concentration and turn effects in opted-in headless patrols.
+- M3.5 [autonomous NPC turns](docs/M3_NPC.md) adds bounded movement, attacks and reactions in synthetic patrols. End your turn through `/avrae-dm` and check private reactions there.
+- M3.4 [Ready and opportunity attacks](docs/M3_READY.md) adds private decisions for voluntary movement and visible steps in synthetic sparring encounters.
 - M3.3 [player reactions](docs/M3_REACTIONS.md) pause supported casts and hits. Use `/avrae-dm action:Check my reaction` for private choices and recovery.
 - M3.2a [local battle maps](docs/M3_MAPS.md) accompany visible movement in opted-in encounters. Use `/avrae-dm action:Show the battle map` for a private copy.
 - M3.2 [movement and targeting](docs/M3_SPATIAL.md) derives distance, cover and area targets from a provisioned 2014 grid. Try `/avrae-dm action:I move 15 feet northeast.`
@@ -25,8 +28,9 @@
 | Sheet imports and bestiary/tome/pack support | Existing code; external availability conditional |
 | /avrae-dm and /avrae-setup | Headless registration and permission contract; deny without current persisted authority |
 | Campaign persistence | Scoped PC snapshots, checkpoint journal and outbox |
-| Player reactions | Headless Shield and Counterspell in provisioned 2014 and 2024 grids |
-| NPC autonomy and sourcebook review | Planned, not operational |
+| Player reactions | Headless Shield, Counterspell, Ready and opportunity attacks in provisioned 2014 and 2024 grids |
+| NPC autonomy | Headless synthetic patrols with private player interrupts |
+| Sourcebook review | Planned |
 | Production Docker, backup/restore and integrated gameplay | Not validated |
 
 V1 aims at complete play of a supported adventure, not every D&D mechanic, graphical VTT, OCR, commercial download or unrestricted prose-to-code conversion. Unsupported mechanics must be clearly reported.
@@ -129,7 +133,7 @@ Authorized players need no administrator privileges. Setup checks current operat
 
 Players use `/avrae-dm action:<natural-language text>` for all gameplay. In headless tests, `/avrae-dm action:associate my character` associates a staged character. `/avrae-dm action:How many arrows do I have?` returns a private count without rolling. For a bound D&D Beyond PC, [stage an authorized Avrae export](docs/M2_REFRESH.md) and use `/avrae-dm action:Refresh my character` for a private review.
 
-In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. NPCs will act independently.
+In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. In a provisioned patrol, NPCs take their scheduled turns and react to movement.
 
 Operators can exercise the private status menu through `/avrae-setup` in headless tests. Future setup work includes campaign creation, edition selection, authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
 
@@ -145,4 +149,4 @@ Security: deny untrusted callers at transport and services, revalidate interacti
 
 ## Roadmap
 
-M0 assessment/docs → M1 runtime/state → M2 natural-language gameplay → M3 interruptions/NPCs → M4 setup/import → M5 adventure → M6 integrated validation. Each gate requires human review. See [traceability and tests](docs/IMPLEMENTATION_PLAN.md). Do not deploy, purchase or merge on behalf of the approver.
+M0 assessment/docs → M1 runtime/state → M2 natural-language gameplay → M3 interruptions/NPCs → M4 setup/import → M5 adventure → M6 integrated validation. Feature PRs target their phase branch (`release/mN`). Clarence approves the combined phase PR to `main`. See [milestone integration](docs/IMPLEMENTATION_PLAN.md#milestone-integration) and [acceptance tests](docs/IMPLEMENTATION_PLAN.md#mandatory-acceptance-traceability).

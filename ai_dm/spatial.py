@@ -1,4 +1,4 @@
-"""Closed 2014 ground grid. Only scoped encounter state supplies terrain and creatures."""
+"""Closed ground grid for edition-pinned encounters. Only scoped encounter state supplies terrain and creatures."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -145,6 +145,13 @@ class Route:
     triggers: tuple[Opportunity, ...]
 
 
+@dataclass(frozen=True)
+class Occupied:
+    """Internal collision result. Never return occupancy details to the player or chooser."""
+
+    cell: Cell
+
+
 class Board:
     """Transient indexes rebuilt from one complete campaign snapshot."""
 
@@ -190,17 +197,26 @@ class Board:
                     pending.append(b)
         return area
 
+    def step_cost(self, cell: Cell) -> int:
+        return 10 if self.terrain.get(cell) == "rough" else 5
+
     def route(self, actor: str, move: Move, budget: int) -> Route | Block:
+        result = self.check_route(actor, move, budget)
+        return Block.PREREQUISITE if isinstance(result, Occupied) else result
+
+    def check_route(self, actor: str, move: Move, budget: int) -> Route | Occupied | Block:
         cells = [self.grid.locate(actor)]
         cost = 0
         triggers = []
         for b in steps(cells[0], move):
             a = cells[-1]
-            if not self._open(a, b, IMPASSABLE) or self.occupied.get(b) not in (None, actor):
+            if not self._open(a, b, IMPASSABLE):
                 return Block.PREREQUISITE
-            step = 10 if self.terrain.get(b) == "rough" else 5
+            step = self.step_cost(b)
             if cost + step > budget:
                 return Block.TIMING
+            if self.occupied.get(b) not in (None, actor):
+                return Occupied(b)
             for enemy, origin in self.enemies:
                 if (
                     enemy.reaction

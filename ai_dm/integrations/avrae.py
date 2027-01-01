@@ -21,7 +21,7 @@ from cogs5e.utils import checkutils
 from utils.argparser import ParsedArguments
 from utils.constants import SAVE_NAMES, SKILL_NAMES, STAT_ABBREVIATIONS, STAT_NAMES
 
-from ai_dm.initiative import Turns, authorize_turn
+from ai_dm.initiative import Affinity, Effects, Turns, authorize_turn
 from ai_dm.combat import Attempt, CombatEntry, Impact, supported
 from ai_dm.rules import Attack, Cast, Check, Passive, Save
 from ai_dm.database.models import Beyond, Character as PC, LocalSheet, PlayerState, Record, Revision, Roll, Rules, Scope
@@ -121,7 +121,49 @@ class CombatSnapshot(Record):
     data: dict
 
 
-class Detached:
+class SparringActor:
+    _char: StatBlock
+
+    def attack(self, *, spell: bool, poisoned: bool) -> tuple[Roll, tuple[int, ...]]:
+        result = d20.roll("2d20kl1" if poisoned else "1d20")
+        stats = self._char.stats
+        bonus = stats.prof_bonus + stats.get_mod("int" if spell else "dex")
+        return Roll(roll_id="attack", total=result.total + bonus), tuple(
+            die.number for die in d20.utils.leftmost(result.expr).values
+        )
+
+    def damage_roll(self, kind: str, critical: bool) -> tuple[Roll, tuple[int, ...]]:
+        if kind not in ("melee", "arc", "lightning"):
+            raise Unsupported()
+        result = d20.roll("2d8" if critical else "1d8")
+        bonus = self._char.stats.get_mod("dex") if kind == "melee" else 0
+        return Roll(roll_id=kind, total=max(0, result.total + bonus)), tuple(
+            d.number for d in d20.utils.leftmost(result.expr).values
+        )
+
+    def take_damage(self, amount: int, element: str, critical: bool, turns: Turns) -> int:
+        self._char.modify_hp(-amount)
+        return amount
+
+
+class PatrolActor(SparringActor):
+    """The patrol fixture grants a proficient finesse weapon and Dexterity 14."""
+
+    def __init__(self, target):
+        self._char = StatBlock(
+            name=target.instance_id,
+            stats=BaseStats(2, 10, 14, 10, 10, 10, 10),
+            ac=target.ac,
+            max_hp=target.hp,
+            hp=target.hp,
+        )
+
+    @property
+    def hp(self):
+        return self._char.hp
+
+
+class Detached(SparringActor):
     """An isolated working copy. Methods stage changes only, with no gameplay authorization implied."""
 
     def __init__(self, state: PlayerState):
@@ -292,16 +334,88 @@ class Detached:
             raise Unsupported()
         return await self._graph(attempt)
 
-    def lance_damage(self, critical: bool) -> tuple[Roll, tuple[int, ...]]:
-        result = d20.roll("2d8" if critical else "1d8")
-        self._char.modify_hp(-result.total)
-        return Roll(roll_id="lightning", total=result.total), tuple(
-            d.number for d in d20.utils.leftmost(result.expr).values
-        )
+    def take_damage(self, amount: int, element: str, critical: bool, turns: Turns) -> int:
+        """Apply one typed source. Temporary HP never reduces the concentration DC."""
+        if type(amount) is not int or amount < 0 or element not in ("fire", "lightning", "piercing", "force"):
+            raise Unsupported()
+        pc = self._state.character.character_id
+        char = self._char
+        saves = char.death_saves
+        defenses = Resistances.from_dict({
+            field: [
+                e.element for e in turns.events if isinstance(e, Affinity) and e.character_id == pc and e.kind == kind
+            ]
+            for field, kind in (("resist", "resist"), ("immune", "immune"), ("vuln", "vulnerable"))
+        })
+        if saves.is_dead() or defenses.is_immune(element):
+            return 0
+        if defenses.is_resistant(element):
+            amount //= 2
+        if defenses.is_vulnerable(element):
+            amount *= 2
+        if not amount:
+            return 0
+        prior = char.hp
+        overflow = amount - char.temp_hp - prior
+        char.modify_hp(-amount)
+        if not isinstance(turns.reactions, Effects):
+            return amount
+        if not prior and saves.is_stable():
+            saves.reset()
+        if overflow >= char.max_hp:
+            saves.fail(3)
+        elif not prior:
+            saves.fail(2 if critical else 1)
+        return amount
 
-    def lance_attack(self, effect: Attack) -> tuple[Roll, int]:
-        face = d20.roll("1d20").total
-        return Roll(roll_id="attack", total=face + self.combat_modifier(effect)), face
+    def restore_hp(self, amount: int, *, temporary: bool) -> None:
+        if type(amount) is not int or not 1 <= amount <= 200:
+            raise Unsupported()
+        char = self._char
+        if char.death_saves.is_dead():
+            return
+        if temporary:
+            # This synthetic buffer is only granted to an unbuffered recipient.
+            if not char.temp_hp:
+                char.temp_hp = amount
+        else:
+            char.modify_hp(amount, overflow=False)
+
+    def effect_roll(self, key: str, turns: Turns) -> tuple[Roll, tuple[int, ...]]:
+        pc = self._state.character.character_id
+        if key not in ("con", "concentration", "perception", "death") or self._combat:
+            raise Unsupported()
+        saves = self._char.death_saves
+        if key == "death" and (self._char.hp or saves.is_dead() or saves.is_stable()):
+            raise Unsupported()
+        check = key == "perception"
+        focus = turns.has(pc, "focus")
+        poisoned = check and turns.has(pc, "poisoned")
+        if focus or poisoned:
+            self.join(0)
+            passive = InitPassiveEffect(
+                save_bonus="2" if focus else None,
+                check_bonus="2" if focus else None,
+                check_dis={"perception"} if poisoned else set(),
+            )
+            self._caster.add_effect(
+                InitiativeEffect.new(self._combat, self._caster, "Boundary", duration=1, passive_effects=passive)
+            )
+        run = checkutils.run_check if check else checkutils.run_save
+        ability = "con" if key == "concentration" else key
+        (result,) = run(ability, self._caster, ParsedArguments.empty_args(), disnake.Embed()).rolls
+        faces = tuple(d.number for d in d20.utils.leftmost(result.expr).values)
+        if key == "death":
+            (face,) = faces
+            if face == 20:
+                self._char.modify_hp(1)
+            elif face == 1 or result.total < 10:
+                saves.fail(2 if face == 1 else 1)
+            else:
+                saves.succeed()
+                if saves.is_stable():
+                    saves.fails = 0
+        return Roll(roll_id=key, total=result.total), faces
 
     async def _graph(self, attempt: Attempt) -> CombatEntry:
         effect = attempt.definition.resolution
@@ -323,12 +437,15 @@ class Detached:
         targets = []
         for i, npc in enumerate(attempt.affected):
             bonus = attempt.geometry.bonus(attempt.definition, i) if attempt.geometry else 0
+            defenses = npc.defenses()
+            if defenses is None:
+                raise Unsupported()
             block = StatBlock(
                 name=npc.instance_id,
                 ac=npc.ac + bonus if isinstance(effect, Attack) else npc.ac,
                 max_hp=npc.hp,
                 hp=npc.hp,
-                resistances=Resistances.from_dict({"resist": npc.resist}),
+                resistances=Resistances.from_dict(defenses),
             )
             block.saves.update({"dexteritySave": npc.dex_save + bonus if isinstance(effect, Cast) else npc.dex_save})
             targets.append(block)

@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, ValidationError, conint, root_validator, validator
 
 from ai_dm.database.models import Character, Cost, Entry, Identifier, Phase, PlayerState, Quantity, Record, Roll
-from ai_dm.initiative import Round, Timed, Turns, authorize_turn, end_turn, spend
+from ai_dm.initiative import Effects, Patrol, Round, Timed, Turns, authorize_turn, end_turn, spend
 from ai_dm.intent import CombatAction, Drill, EndTurn, Move
 from ai_dm.narration import Fact
 from ai_dm.party_map import Chart
@@ -26,6 +26,17 @@ class Target(Record):
     dex_save: conint(strict=True, ge=-10, le=30)
     resist: tuple[Literal["fire", "lightning"], ...]
     effects: tuple[Identifier, ...]
+
+    def defenses(self):
+        # Only these reviewed passive IDs may enter the detached graph.
+        allowed = {"immune_fire", "immune_lightning", "vulnerable_fire", "vulnerable_lightning"}
+        if not set(self.effects) <= allowed or any(f"vulnerable_{k}" in self.effects for k in self.resist):
+            return None
+        return {
+            "resist": self.resist,
+            "immune": tuple(k for k in ("fire", "lightning") if f"immune_{k}" in self.effects),
+            "vuln": tuple(k for k in ("fire", "lightning") if f"vulnerable_{k}" in self.effects),
+        }
 
 
 class View(Record):
@@ -149,6 +160,9 @@ class Encounter(View):
             or any(v.manifest != primary.manifest or v.turn != "initiative" or v.action_available for v in views)
         ):
             raise ValueError("Unbound initiative")
+        if turns and isinstance(turns.reactions, Patrol):
+            if {o.npc for o in turns.reactions.orders} != {t.instance_id for t in targets}:
+                raise ValueError("Each NPC needs one approved order")
         if turns and turns.reactions and not values["grid"]:
             raise ValueError("Reactions require grid geometry")
         if values["grid"] and (
@@ -274,8 +288,15 @@ class CombatEntry(Attempt):
                         or rolls[1] != Roll(roll_id=kind, total=damage)
                     ):
                         raise ValueError("Invalid attack damage")
-            if kind in target.resist:
+            defenses = target.defenses()
+            if defenses is None:
+                raise ValueError("Unsupported defense")
+            if kind in defenses["immune"]:
+                damage = 0
+            elif kind in defenses["resist"]:
                 damage //= 2
+            elif kind in defenses["vuln"]:
+                damage *= 2
             if impact != Impact(
                 instance_id=target.instance_id, outcome=outcome, damage=damage, hp=max(0, target.hp - damage)
             ):
@@ -520,7 +541,7 @@ def prepare(
             c.name == effect.counter and c.value > 0 for c in state.character.sheet.counters
         ):
             return Block.PREREQUISITE
-    if any(not t.eligible or not t.hp or t.effects for t in affected):
+    if any(not t.eligible or not t.hp or t.defenses() is None for t in affected):
         return Block.EFFECT
     return Attempt(
         scope=plan.scope,
@@ -650,6 +671,8 @@ def prepare_turn(
     turns = encounter.turns
     if not turns:
         return Block.TIMING
+    if isinstance(turns.reactions, Effects):
+        return Block.INTERRUPT  # Only the phased coordinator may consume boundary effects.
     if turns.rules.edition == "2024" and not isinstance(request, EndTurn):
         return Block.EFFECT
     if encounter.blocked() or state.pending:

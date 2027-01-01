@@ -21,11 +21,13 @@ from ai_dm.intent import (
     Explore,
     Inventory,
     Move,
+    Stance,
     interpret,
     local_combat,
     local_exploration,
     local_inventory,
     local_move,
+    local_stance,
     local_turn,
 )
 from ai_dm.narration import Fact, Narration
@@ -80,7 +82,7 @@ class CommandService:
 
     def combat_request(self, action: str):
         if self.gameplay is not None and self.planner is None:
-            return local_combat(action) or local_turn(action) or local_move(action)
+            return local_combat(action) or local_turn(action) or local_move(action) or local_stance(action)
         return None
 
     async def dm(self, actor, expected, action, interaction_id=None):
@@ -112,7 +114,7 @@ class CommandService:
         if combat is not None:
             if isinstance(combat, Clarify):
                 return "Where do you want to aim?"
-            if not isinstance(combat, (CombatAction, EndTurn, Drill, Move)):
+            if not isinstance(combat, (CombatAction, EndTurn, Drill, Move, Stance)):
                 return UNSUPPORTED_EFFECT
             decision = await self.gameplay.execute(actor, grant, combat, interaction_id)
             if isinstance(decision, (Replies, Ticket)):
@@ -284,26 +286,78 @@ class DecisionView(disnake.ui.View):
             self.add_item(button)
 
 
+CONTENT_LIMIT = 2000
+
+
+def _pages(parts):
+    """Pack whole, server-rendered sentences or roll results. Never split a map legend."""
+    pages = []
+    page = ""
+    for part in parts:
+        if not part or len(part) > CONTENT_LIMIT:
+            raise Denied()
+        if page and len(page) + 1 + len(part) > CONTENT_LIMIT:
+            pages.append(page)
+            page = ""
+        page = f"{page} {part}" if page else part
+    if page:
+        pages.append(page)
+    return pages
+
+
+def _private_pages(ticket: Ticket):
+    message = ticket.message
+    if len(message) <= CONTENT_LIMIT:
+        return [message]
+    # Controls stay on the short first send even if a later history page fails.
+    return _pages([ticket.summary]) + _pages(ticket.history)
+
+
+def _party_pages(message, view):
+    sentences = message.split(". ")
+    parts = [s + "." for s in sentences[:-1]] + [sentences[-1]]
+    if view:
+        parts.append(view.description())
+    return _pages(parts)
+
+
 async def decision_reply(interaction, service, actor, number, ticket):
     decisions = service.gameplay.decisions
+    delivered = False
     try:
-        grant = await decisions.dispatch(actor, ticket)
-        if not map_delivery.routed(interaction, actor, number):
-            raise Denied()
-        options = {"view": DecisionView(service, grant, ticket)} if ticket.choices else {}
-        await private_reply(interaction, ticket.message, **options)
+        for index, page in enumerate(_private_pages(ticket)):
+            grant = await decisions.dispatch(actor, ticket)
+            if not map_delivery.routed(interaction, actor, number):
+                raise Denied()
+            options = {"view": DecisionView(service, grant, ticket)} if not index and ticket.choices else {}
+            if not await private_reply(interaction, page, **options):
+                return
+            delivered = True
     except Exception:
-        await private_reply(interaction, DENIAL)
+        if not delivered:
+            await private_reply(interaction, DENIAL)
         return
     delivery = None
     sent = False
     try:
         delivery = await decisions.dispatch(actor, ticket, public=True, claim=True)
         if delivery:
+            options = {}
+            view = await decisions.dispatch(actor, ticket, public=True, board=True) if ticket.movement else None
+            if view:
+                options = await map_delivery.attachment(view)
             message = await decisions.dispatch(actor, ticket, public=True)
-            if message and map_delivery.routed(interaction, actor, number):
-                await interaction.channel.send(message, allowed_mentions=disnake.AllowedMentions.none())
-                sent = True
+            if not message:
+                raise Denied()
+            pages = _party_pages(message, view)
+            for index, page in enumerate(pages):
+                if index and await decisions.dispatch(actor, ticket, public=True) != message:
+                    raise Denied()
+                if not map_delivery.routed(interaction, actor, number):
+                    raise Denied()
+                files = options if index == len(pages) - 1 else {}
+                await interaction.channel.send(page, allowed_mentions=disnake.AllowedMentions.none(), **files)
+            sent = True
     except Exception:
         pass
     if delivery:
@@ -455,7 +509,7 @@ class ManagedCommands(commands.Cog):
             actor = Actor.from_interaction(interaction)
             number = getattr(interaction, "id", None)
             request = self.service.combat_request(action)
-            if isinstance(request, (CombatAction, EndTurn, Drill, Move)):
+            if isinstance(request, (CombatAction, EndTurn, Drill, Move, Stance)):
                 # A later signal/end cannot overtake an earlier callback's initial authority read.
                 key = actor.guild_id, actor.channel_id
                 async with self._admissions.setdefault(key, asyncio.Lock()):

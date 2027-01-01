@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from ai_dm.database.models import Delivery, Phase, Scope
 from ai_dm.integrations.provider import Provider
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move
+from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
 from ai_dm.narration import Narration, narrate
 from ai_dm.party_map import Snapshot
 from ai_dm.permissions import Actor, Denied, Grant, authorize
@@ -40,12 +40,16 @@ class GameplayService:
         return self._store.decisions
 
     async def reserve_combat(
-        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move, interaction_id: int
+        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move | Stance, interaction_id: int
     ) -> None:
         await self._store.reserve_combat(actor, grant, request, interaction_id)
 
     async def execute(
-        self, actor: Actor, grant: Grant, request: Explore | CombatAction | Drill | EndTurn | Move, interaction_id: int
+        self,
+        actor: Actor,
+        grant: Grant,
+        request: Explore | CombatAction | Drill | EndTurn | Move | Stance,
+        interaction_id: int,
     ) -> Replies | Block | Ticket:
         result = await self._store.play(actor, grant, request, interaction_id)
         if isinstance(result, (Block, Ticket)):
