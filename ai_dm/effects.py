@@ -110,7 +110,7 @@ def boundary(engine, due, *, incoming):
         record(engine, before, "start", "death", 0)
 
 
-def observable(entry, scene):
+def observable(changes, scene):
     from ai_dm.tactics import shared
 
     messages = {
@@ -119,7 +119,7 @@ def observable(entry, scene):
         "died": " A party member falls still.",
     }
     # A failed save while already unconscious has no public mechanical tell.
-    return "".join(messages[c.visible] for c in entry.changes if c.visible and shared(scene, c.pc))
+    return "".join(messages[c.visible] for c in changes if c.visible and shared(scene, c.pc))
 
 
 def receipt(entry, pc):

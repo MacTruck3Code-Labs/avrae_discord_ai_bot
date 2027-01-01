@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import StrictBool
 
+from ai_dm import effects
 from ai_dm.database.models import Entry, Identifier, Phase, Quantity, Record
 from ai_dm.initiative import Effects, Event, Feet, Patrol, Round, Tactics, authorize_turn, spend
 from ai_dm.intent import EndTurn, Move, Stance
@@ -256,17 +257,39 @@ def public(entry, scene):
         text = "A party member disengages."
     else:
         text = "A party member moves." if progress.completed else "A party member starts to move."
+    # The journal already pins ordered expiries, PC changes and strike outcomes.
+    # Match by source only for pulses. Event IDs may also be weapon names.
+    ending = {e.event_id for e in progress.expired if e.boundary == "end"} if patrol else set()
+    outgoing, incoming, damage = [], [], []
+    for change in entry.changes:
+        if change.kind in ("force", "piercing"):
+            damage.append(change)
+        elif change.kind != "death" and change.source in ending:
+            outgoing.append(change)
+        else:
+            incoming.append(change)
+    text += effects.observable(outgoing, scene)
     events = []
+    pcs = {seat.character_id for seat in scene.turns.order}
+    hits = iter(damage)
     for strike, impact in zip(progress.strikes, entry.impacts, strict=True):
         attack = {"release": "readied attack", "attack": "attack"}.get(strike.timing, "opportunity attack")
         result = "misses" if impact.outcome == "miss" else "hits"
         actor = "A goblin's" if any(t.instance_id == strike.pc for t in scene.targets) else "The"
-        events.append(f" {actor} {attack} {result}.")
+        event = f" {actor} {attack} {result}."
+        if isinstance(scene.turns.reactions, Effects) and impact.instance_id in pcs and impact.outcome != "miss":
+            change = next(hits, None)
+            if not change or change.pc != impact.instance_id:
+                raise Denied()
+            event += effects.observable((change,), scene)
+        events.append(event)
+    if next(hits, None):
+        raise Denied()
     if patrol:
         for turn in reversed(progress.activations):
             if turn.spent:
                 events.insert(turn.move_index, " A goblin moves.")
-    text += "".join(events)
+    text += "".join(events) + effects.observable(incoming, scene)
     if entry.outcome == "stopped" and not patrol:
         text += " The movement stops."
     return text

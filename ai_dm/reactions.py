@@ -91,11 +91,16 @@ class Ticket(Record):
     scope: Scope
     actor: DiscordId
     pin: Identifier
-    message: str
+    summary: str
+    history: tuple[str, ...] = ()
     choices: tuple[Choice, ...] = ()
     operator: StrictBool = False
     movement: StrictBool = False
     deadline: Revision | None = Field(...)
+
+    @property
+    def message(self) -> str:
+        return " ".join((self.summary, *self.history))
 
 
 def validate_roster(scene, roster):
@@ -474,8 +479,7 @@ def party(entry: Journal, scene: Encounter) -> str | None:
     if entry.waiting and entry.previous_phase_id is not None:
         return None
     if isinstance(entry.root, tactics.Maneuver):
-        text = tactics.public(entry, scene)
-        return text + effects.observable(entry, scene) if text and not entry.waiting else text
+        return tactics.public(entry, scene)
     if not entry.root.public_result or not scene.shared_target(entry.root.subject):
         return None
     if entry.root.request.target == "partner":
@@ -487,12 +491,13 @@ def party(entry: Journal, scene: Encounter) -> str | None:
         "blast": "A party member casts Fireball. The blast catches the targeted goblin.",
         "hit": "A party member fires a Spark Lance. It hits their sparring partner.",
         "miss": "A party member fires a Spark Lance. It misses their sparring partner.",
-    }[entry.outcome] + effects.observable(entry, scene)
+    }[entry.outcome] + effects.observable(entry.changes, scene)
 
 
 def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Ticket:
     """Only actor-specific text and buttons are rendered. The binding fields stay server-side."""
     answers = ()
+    history = []
     if operator:
         if entry.waiting:
             answers = ("skip",)
@@ -551,29 +556,30 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         text += effects.receipt(entry, pc)
         for t in entry.rolls:
             if t.pc == pc and t.roll.roll_id == "death":
-                text += f" Death roll {t.roll.total} (natural {t.faces[0]})."
+                history.append(f"Death roll {t.roll.total} (natural {t.faces[0]}).")
             if t.pc == pc and t.roll.roll_id == "perception":
-                text += f" Perception roll {t.roll.total}."
+                history.append(f"Perception roll {t.roll.total}.")
             if t.pc == pc and t.roll.roll_id == "concentration":
                 status = "kept" if t.roll.total >= t.dc else "lost"
-                text += f" Constitution save {t.roll.total}. You {status} concentration."
+                history.append(f"Constitution save {t.roll.total}. You {status} concentration.")
             if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con", "arc", "melee"):
-                text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
+                history.append(f"{t.roll.roll_id.title()} roll {t.roll.total}.")
         if entry.progress:
             received = [i for i in entry.impacts if i.instance_id == pc]
             if received and not entry.changes:
-                text += f" You have {received[-1].hp} HP remaining."
+                history.append(f"You have {received[-1].hp} HP remaining.")
             for strike, impact in zip(entry.progress.strikes, entry.impacts):
                 if strike.pc == pc:
                     result = {"critical": "was a critical hit", "hit": "hit", "miss": "missed"}[impact.outcome]
-                    text += f" Your attack {result}."
+                    history.append(f"Your attack {result}.")
     return Ticket(
         phase=entry.phase,
         scope=entry.scope,
         actor=user_id,
         pin=entry.pin,
         revision=entry.committed_revision,
-        message=text,
+        summary=text,
+        history=history,
         choices=answers,
         operator=operator,
         movement=bool(
