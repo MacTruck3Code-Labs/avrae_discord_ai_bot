@@ -1,10 +1,12 @@
 """Trusted synthetic manifests. No model, compendium, mutable "latest" lookup or content import."""
 
+from hashlib import sha256
 from typing import Literal
 
-from pydantic import StrictBool, conint, root_validator
+from pydantic import Field, StrictBool, conint, constr, root_validator
 
-from ai_dm.database.models import Identifier, Record, Rules, Scope
+from ai_dm.database.models import CampaignState, DiscordId, Identifier, Record, ReleaseDigest, Rules, Scope
+from ai_dm.permissions import Denied, OperatorRole
 
 Layer = Literal["house", "specific", "general", "supplement", "discretionary"]
 PRECEDENCE = ("house", "specific", "general", "supplement", "discretionary")
@@ -124,6 +126,100 @@ class Manifest(Record):
         return values
 
 
+class EditionSource(Source):
+    revision: Identifier
+    compatible_with: Literal["2014", "2024"]
+    excluded: StrictBool
+
+
+class Approval(Record):
+    """A synthetic host decision, supplied separately from any candidate or player request."""
+
+    scope: Scope
+    host: DiscordId
+    decision_id: Identifier
+    approved_at_ms: conint(strict=True, gt=0, lt=2**63)
+    decision: Literal["approved"]
+    digest: ReleaseDigest
+
+
+RuleTitle = constr(strict=True, regex=r"^[A-Za-z][A-Za-z0-9 ]{0,63}\Z")
+
+
+class CitedDefinition(Definition):
+    title: RuleTitle
+    page: conint(strict=True, ge=1, le=999999)
+    source_revision: Identifier
+    visibility: Literal["player", "host"]
+    audit: Approval | None = Field(...)
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.json(exclude={"audit"}, sort_keys=True).encode()).hexdigest()
+
+    @root_validator(skip_on_failure=True)
+    def explicit_decision(cls, values):
+        if (values["layer"] in ("house", "supplement")) != bool(values["audit"]):
+            raise ValueError("House and supplemental rules require separate decisions")
+        return values
+
+
+class Catalog(Manifest):
+    """One immutable synthetic campaign snapshot. No default edition, compatibility or exclusions."""
+
+    host: DiscordId
+    sources: tuple[EditionSource, ...]
+    definitions: tuple[CitedDefinition, ...]
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.json(sort_keys=True).encode()).hexdigest()
+
+    @root_validator(skip_on_failure=True)
+    def reviewed(cls, values):
+        sources = {s.source_id: s for s in values["sources"]}
+        if not 1 <= len(sources) <= 16 or not 1 <= len(values["definitions"]) <= 64:
+            raise ValueError("Invalid catalog size")
+        for source in sources.values():
+            if (
+                source.compatible_with != values["rules"].edition
+                or not 1 <= len(source.locators) <= 64
+                or len(set(source.locators)) != len(source.locators)
+            ):
+                raise ValueError("Incompatible or ambiguous source")
+        decisions = set()
+        for row in values["definitions"]:
+            if sources[row.source_id].revision != row.source_revision:
+                raise ValueError("Stale citation")
+            audit = row.audit
+            if audit:
+                if (
+                    audit.scope != values["scope"]
+                    or audit.host != values["host"]
+                    or audit.decision_id != row.approval_id
+                    or audit.decision_id in decisions
+                    or audit.digest != row.digest
+                ):
+                    raise ValueError("Unbound rule approval")
+                decisions.add(audit.decision_id)
+        return values
+
+    def available(self, row: CitedDefinition) -> bool:
+        return row.visibility == "player" and any(s.source_id == row.source_id and not s.excluded for s in self.sources)
+
+
+def verify_catalog(campaign: CampaignState, manifest: Manifest) -> None:
+    """Only the insert-only bootstrap can supply the independently selected campaign digest."""
+    if manifest.scope != campaign.scope or manifest.rules != campaign.rules:
+        raise Denied()
+    if isinstance(manifest, Catalog):
+        if campaign.catalog_digest != manifest.digest or campaign.role(manifest.host) != OperatorRole.HOST:
+            raise Denied()
+    elif campaign.catalog_digest or any(d.layer in ("house", "supplement") for d in manifest.definitions):
+        # Old preview fixtures carry no durable operator approval. Never upgrade them implicitly.
+        raise Denied()
+
+
 class Subject(Record):
     """Already filtered to known, disclosable candidates by the trusted fixture."""
 
@@ -147,6 +243,9 @@ def select(
         and (row.resolution.spell_id if isinstance(row.resolution, Cast) else None) == spell_id
         and (row.resolution.attack_id if isinstance(row.resolution, Attack) else None) == attack_id
     ]
+    # A withheld applicable rule is a missing fact. Dropping it could silently select another source.
+    if isinstance(manifest, Catalog) and any(not manifest.available(row) for row in candidates):
+        return None
     for layer in PRECEDENCE:
         matches = [row for row in candidates if row.layer == layer]
         if matches:

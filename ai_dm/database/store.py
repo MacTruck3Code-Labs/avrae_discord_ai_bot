@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from ai_dm import combat, exploration, initiative, refresh
 from ai_dm.database import inventory, interrupts
+from ai_dm.rules import verify_catalog
 from ai_dm.reactions import Ticket
 from ai_dm.database.models import (
     Campaign,
@@ -156,13 +157,17 @@ class Store:
         loot: tuple[Item, ...] = (),
         scenes: tuple[exploration.Scene, ...] = (),
         encounter: combat.Encounter | None = None,
+        catalog_digest: str | None = None,
     ) -> None:
         """Trusted bootstrap only. Insert-only, no enrollment command or role update API."""
         initial = CampaignState(
             **campaign.dict(),
             revision=0,
+            catalog_digest=catalog_digest,
             automation_digest=encounter.automation.active_digest if encounter and encounter.automation else None,
         )
+        if catalog_digest and not (scenes or encounter):
+            raise Denied()
         records = []
         for item in characters:
             pc = Character.parse_obj(item.dict())
@@ -192,6 +197,7 @@ class Store:
                     )
                 ):
                     raise Denied()
+                verify_catalog(initial, facts.manifest)
                 manifest = facts.manifest
                 await self._db.dm_scenes.insert_one(scene.dict(), session=session)
 
@@ -230,6 +236,7 @@ class Store:
                     <= {(pc.owner_id, pc.character_id) for pc in characters if pc.staged}
                 ):
                     raise Denied()
+                verify_catalog(initial, facts.manifest)
                 if encounter.automation:
                     encounter.automation.validate_scene(encounter, opening=True)
                     encounter.automation.extend(facts.manifest)
@@ -517,6 +524,10 @@ class Store:
                 or scene.facts.character_id != pc.character_id
             ):
                 raise Denied()
+            if fighting:
+                interrupts.validate_release(campaign, scene)
+            else:
+                verify_catalog(campaign, scene.facts.manifest)
             # Reuse only a matching result. The outbox still requires an exclusive queued claim.
             previous = await self._db.dm_action_journal.find_one(
                 {
@@ -557,8 +568,6 @@ class Store:
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
             )
-            if fighting:
-                interrupts.validate_release(campaign, scene)
             if isinstance(request, Invocation) and not scene.automation:
                 return Block.EFFECT
             tactical = fighting and scene.turns and isinstance(scene.turns.reactions, initiative.Tactics)
@@ -865,7 +874,7 @@ class Store:
                 raise Denied()
             if target == "sending" and public_fact is not None:
                 entry = await self._party_entry(campaign, pc, delivery, session)
-                if await self._public_fact(entry, session) is not public_fact:
+                if await self._public_fact(campaign, entry, session) is not public_fact:
                     raise Denied()
             return delivery
 
@@ -907,12 +916,15 @@ class Store:
         return entry
 
     async def _public_fact(
-        self, entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry, session
+        self,
+        campaign: CampaignState,
+        entry: combat.CombatEntry | combat.TurnEntry | exploration.ExplorationEntry,
+        session,
     ) -> Fact:
         fighting = isinstance(entry, combat.CombatEntry | combat.TurnEntry)
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         query = _scene_query(entry.scope, entry.actor_id, entry.character_id, fighting)
-        if fighting and entry.spatial and session is None:
+        if session is None and (campaign.catalog_digest or (fighting and entry.spatial)):
             # Final dispatch needs one fresh snapshot of both visibility and revision. A turn can
             # commit after the outbox check even when it leaves every position unchanged.
             rows = (
@@ -937,12 +949,13 @@ class Store:
             if (
                 campaign.scope != entry.scope
                 or campaign.rules != entry.rules
-                or campaign.revision != entry.committed_revision
+                or (fighting and entry.spatial and campaign.revision != entry.committed_revision)
             ):
                 raise Denied()
         else:
             current = await collection.find_one(query, {"_id": 0}, session=session)
         scene = _scene(current, fighting)
+        verify_catalog(campaign, scene.facts.manifest)
         if fighting:
             scene = scene.for_player(entry.actor_id, entry.character_id)
         entry.validate_scene(scene)
@@ -966,7 +979,7 @@ class Store:
                 raise Denied()
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
-        return await self._public_fact(entry, session=None)
+        return await self._public_fact(campaign, entry, session=None)
 
     async def map_snapshot(
         self,
@@ -998,6 +1011,7 @@ class Store:
             scene = _scene(row, True).for_player(actor.user_id, pc.character_id)
             if scene.facts.manifest.scope != scope or scene.facts.manifest.rules != campaign.rules:
                 raise Denied()
+            verify_catalog(campaign, scene.facts.manifest)
             view = project(scene)
             if view is None:
                 return None

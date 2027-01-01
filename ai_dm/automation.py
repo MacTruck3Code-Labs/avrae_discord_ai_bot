@@ -13,7 +13,7 @@ from ai_dm.initiative import Affinity, Effects, Order, Pulse, Timed
 from ai_dm.intent import Invocation, invocation_key
 from ai_dm.inventory import Item
 from ai_dm.permissions import Denied
-from ai_dm.rules import Attack, Cast, Definition, Manifest, Source
+from ai_dm.rules import Attack, Cast, Catalog, Definition, Manifest, Source
 from ai_dm.source_volume import object_key
 
 
@@ -236,6 +236,20 @@ class Approved(Record):
             interrupts=(effect.window,),
         )
 
+    def bound_definition(self, recipe: Recipe, manifest: Manifest) -> Definition:
+        expected = self.definition(recipe)
+        if not isinstance(manifest, Catalog):
+            return expected
+        row = next((d for d in manifest.definitions if d.definition_id == expected.definition_id), None)
+        if (
+            not row
+            or row.dict(include=set(Definition.__fields__)) != expected.dict()
+            or row.page != recipe.candidate.page
+            or row.title != recipe.candidate.name
+        ):
+            raise Denied()
+        return row
+
     def extend(self, manifest: Manifest) -> Manifest:
         """Compile into ordinary rules so approved house overrides and ties cannot be bypassed."""
         source = Source(
@@ -244,6 +258,23 @@ class Approved(Record):
             origin="synthetic",
             locators=tuple(r.candidate.candidate_id for r in self.package.recipes),
         )
+        if isinstance(manifest, Catalog):
+            # The approved catalog must already cite the exact package, including creature/event dependencies.
+            bound = next((s for s in manifest.sources if s.source_id == source.source_id), None)
+            if (
+                not bound
+                or bound.excluded
+                or bound.revision != self.active_digest
+                or bound.locators != source.locators
+                or self.package.scope != manifest.scope
+                or self.package.rules != manifest.rules
+                or self.package.host != manifest.host
+            ):
+                raise Denied()
+            for recipe in self.package.recipes:
+                if not isinstance(recipe.effect, Sentry):
+                    self.bound_definition(recipe, manifest)
+            return manifest
         definitions = tuple(self.definition(r) for r in self.package.recipes if not isinstance(r.effect, Sentry))
         return Manifest(
             scope=manifest.scope,
