@@ -52,6 +52,12 @@ def unique(*fields, **options):
 
 SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_content_releases": [unique(*SCOPE, "version"), unique(*SCOPE, "interactions")],
+    "dm_content_changes": [
+        unique(*SCOPE, "campaign_revision"),
+        unique(*SCOPE, "interactions"),
+        IndexModel([(key, 1) for key in (*SCOPE, "release_id")]),
+    ],
     "dm_content_decisions": [
         unique(*SCOPE, "owner_id", "job_id", "digest"),
         unique(*SCOPE, "owner_id", "job_id", "revision", partialFilterExpression={"operation": "corrected"}),

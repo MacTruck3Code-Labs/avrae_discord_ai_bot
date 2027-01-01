@@ -8,6 +8,7 @@ from weakref import WeakValueDictionary
 
 from ai_dm.database.library import Library
 from ai_dm.database.review import ContentService
+from ai_dm.database.releases import ReleaseService
 from ai_dm.database.models import CampaignState, Reservation, Rules, Settings
 from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.database.store import Store, _campaign
@@ -83,6 +84,7 @@ class SetupService:
         self.db = store._db
         self.library = Library(self)
         self.content = ContentService(self.library)
+        self.releases = ReleaseService(self.content)
         # Only live server-rendered reviews can be confirmed. Restart drops all outstanding controls.
         self._reviews = WeakValueDictionary()
 

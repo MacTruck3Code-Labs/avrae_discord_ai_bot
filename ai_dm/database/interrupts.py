@@ -13,7 +13,7 @@ from ai_dm.patrol import PatrolEngine
 from ai_dm.party_map import PartyMap
 from ai_dm.database import automation
 from ai_dm.database.models import Delivery, Phase, PlayerState
-from ai_dm.database.schema import Conflict, transaction
+from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
 from ai_dm.planning import Block
 from ai_dm.reactions import Coordinator, Journal, Response, Ticket
@@ -78,6 +78,8 @@ async def begin(store, campaign, state, scene, request, number: int, session) ->
 async def _advance(store, campaign, engine: Coordinator, number: int, response: Response | None, session) -> Journal:
     """Claim the revision and interaction before the first draw, including continuation saves."""
     db, scope = store._db, campaign.scope
+    if campaign.settings:
+        await content_fence(db, scope, session)
     before = engine.scene
     previous = campaign.pending
     key = {

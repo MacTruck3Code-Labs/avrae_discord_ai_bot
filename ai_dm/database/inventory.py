@@ -18,12 +18,53 @@ from ai_dm.inventory import (
 from ai_dm.permissions import Denied
 
 
+async def _retained(db, campaign, item, session):
+    # A historic instance stays readable only under its exact original campaign activation.
+    if not campaign.settings or item.rules.edition != campaign.rules.edition or item.kind != "gear":
+        return False
+    from ai_dm.database.releases import Change, Publication
+
+    row = await db.dm_content_changes.find_one(
+        {**campaign.scope.query(), "release_id": item.rules.release_id, "after.books.package": item.version},
+        {"_id": 0},
+        session=session,
+    )
+    if not row:
+        return False
+    audit = Change.parse_obj(row)
+    active = audit.after
+    if audit.scope != campaign.scope or active == "empty" or active.rules != item.rules or not active.automation:
+        return False
+    row = await db.dm_content_releases.find_one(
+        {**campaign.scope.query(), "version": active.automation.version, "owner_id": active.host},
+        {"_id": 0},
+        session=session,
+    )
+    if not row:
+        return False
+    release = Publication.parse_obj(row)
+    package = release.approval.payload.package
+    return bool(
+        release.scope == campaign.scope
+        and package
+        and package.digest == item.version
+        and any(
+            r.candidate.candidate_id == item.definition_id
+            and r.candidate.section not in active.automation.exclude
+            and r.effect.kind == "conduit"
+            for r in package.recipes
+        )
+    )
+
+
 async def owned(db, owner: Owner, campaign: CampaignState, session) -> dict[str, Item]:
     items = {}
     cursor = db.dm_inventory.find({**owner.query(), "offered": False}, {"_id": 0}, session=session)
     async for row in cursor:
         item = Item.parse_obj(row)
-        if item.scope != campaign.scope or item.rules != campaign.rules or item.offered or item.instance_id in items:
+        if item.scope != campaign.scope or item.offered or item.instance_id in items:
+            raise Denied()
+        if item.rules != campaign.rules and not await _retained(db, campaign, item, session):
             raise Denied()
         if item.owner_id != owner.owner_id or item.character_id != owner.character_id:
             raise Denied()
@@ -73,6 +114,8 @@ async def item_change(db, request: Request, campaign: CampaignState, session) ->
         original = items.pop(change.instance_id, None)
         if original is None:
             raise Denied()
+    if original.rules != request.rules:
+        raise Denied()  # A generic inventory edit cannot migrate an old pin.
     replacement = update_item(original, change)
     if replacement:
         items[replacement.instance_id] = replacement

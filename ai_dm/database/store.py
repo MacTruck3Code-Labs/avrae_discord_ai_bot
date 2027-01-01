@@ -26,7 +26,7 @@ from ai_dm.database.models import (
     Reservation,
     Scope,
 )
-from ai_dm.database.schema import Conflict, migrate, transaction
+from ai_dm.database.schema import Conflict, content_fence, migrate, transaction
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Invocation, Move, Stance
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.party_map import Snapshot, project
@@ -823,6 +823,8 @@ class Store:
 
     async def _record(self, entry: Entry, session) -> None:
         """All campaign changes share one revision, journal and outbox transaction."""
+        if entry.waiting:
+            await content_fence(self._db, entry.scope, session)
         delivery = Delivery(
             scope=entry.scope,
             actor_id=entry.actor_id,
