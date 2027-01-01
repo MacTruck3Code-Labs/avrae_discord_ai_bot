@@ -1,7 +1,7 @@
 name: M1 self-host smoke
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/m*"]
 permissions:
   contents: read
 jobs:
