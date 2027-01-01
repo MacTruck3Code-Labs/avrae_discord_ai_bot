@@ -178,7 +178,7 @@ def candidates(scene, players, root, progress, window):
             continue
         view = scene.for_player(actor.owner_id, pc)
         target = opponent(view, pc, mover)
-        if not target:
+        if target is None or target.visible is None:
             raise Denied()
         origin = grid.locate(pc)
         line = board.line(origin, cell)

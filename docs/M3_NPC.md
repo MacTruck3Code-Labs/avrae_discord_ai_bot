@@ -27,15 +27,22 @@ encounter rules for both pins. Existing profiles retain their behavior.
   affirmative awareness of the opponent, a visible living opponent and
   a direct line. It never borrows a PC view or another NPC's knowledge.
   The local chooser sees only goal, tactic, its own wound flag and
-  legal option names. The engine binds the opponent, weapon, line and path,
+  candidate names. The engine binds the opponent, weapon, line and path,
   and recomputes the plan before execution. Missing options, exceptions,
   malformed output and unoffered choices yield a pass without retries.
   There is no remote or in-transaction model call.
 * A guard stays in place. A pressing NPC attacks if in reach or takes
   one straight step toward its opponent and reassesses. A withdrawing NPC
   tries one step away. A cautious NPC at five HP or less passes unless
-  withdrawing. The grid checks occupancy, obstacles, terrain and budget
-  before offering the step. No search for unseen targets or detours.
+  withdrawing. The synthetic patrol knows the ground layout and terrain
+  costs. Its planning grid includes only itself and its observed opponent.
+  Other pieces cannot change proposed steps, cover or triggers in that view.
+  After selection the engine validates movement on the complete grid before
+  opening an exit window. An occupied step rejects the transaction privately.
+  No second proposal, alternate attack, displacement or handoff occurs.
+  A persistent obstruction can therefore stall this limited fixture. The
+  player can change the situation through legal play on the unchanged turn.
+  There is no automatic pathfinding or forced turn skip.
 * One five-foot step costs five feet on open ground or ten on rough
   ground. Each activation allows at most one action attack. The grid
   threat grants reach and one reaction, refreshed at the NPC's start.
@@ -44,6 +51,13 @@ encounter rules for both pins. Existing profiles retain their behavior.
   exemptions still apply. NPCs are allies to one another. PCs need an
   explicit duelist opponent and a unique visible, eligible goblin subject
   to attack that NPC on an exit, guard entry or readied step.
+* Each PC assigned an NPC opponent must have an unambiguous matching
+  subject with explicit visibility. True permits the normal reach, sight
+  and eligibility checks. False rules out that sight-based reaction.
+  Unknown, absent or ambiguous facts block the action before a roll or
+  wait. The roster check includes later responders and repeats on
+  continuation and dispatch. Restore the pinned facts before requesting
+  fresh controls. Rejected interaction IDs remain reserved against replay.
 * [PatrolEngine](../ai_dm/patrol.py) uses the [sparring
   coordinator](../ai_dm/sparring.py) and [detached Avrae
   adapter](../ai_dm/integrations/avrae.py). NPCs use proficiency +2,
@@ -90,6 +104,7 @@ Discord delivery can still be uncertain. No live guild validation.
 | --- | --- |
 | T18 / G08 | [PatrolTests](../tests/unit/managed_patrol_test.py) exercises both editions, movement cost, stopped and unavailable actions, distinct NPC knowledge, illegal proposals, role and target changes, reaction reset, Ready, Shield, guard entry, handoff and rollover. |
 | Scoped T30 | The same tests inspect the exact chooser input, hidden participants, per-player receipts and suppressed posts. Adventure-wide knowledge and discovery remain M5 work. |
+| G08 / scoped T30 regressions | [patrol_observer_checks](../tests/selfhost/persistence.py#L3948) compares identical policy input and a conditional attack proposal across hidden placements in both editions. It verifies collision rollback, true, false and unknown sight on entry and exit, held releases and nested Shield recovery. Rejection checks compare campaign, combat, sheets, journal and outbox. |
 | T18 / G08 / T36 / T37 | [patrol_checks](../tests/selfhost/persistence.py) invokes registered slash and component callbacks with overlapping users and interaction IDs. Four campaigns cover an NPC attack, NPC opportunity attack, PC opportunity attack and readied release. Checks include expired and foreign controls, target drift, concurrent replay after restart, committed rolls, costs, HP, movement, private override, maps and offline refresh. |
 
 Use Python 3.10 and the [authenticated native prerequisites](M1_PERSISTENCE.md#reproduction-and-evidence).

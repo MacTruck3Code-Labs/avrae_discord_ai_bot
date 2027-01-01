@@ -81,7 +81,7 @@ class PatrolTests(IsolatedAsyncioTestCase):
             self.assertNotIn("Attack roll", project(entry, "same", entry.root.actor_id, False).message)
 
     async def test_private_knowledge_and_no_fallback_target(self):
-        for key in ("hidden", "unaware", "wall", "dead", "ineligible", "blocked", "slow"):
+        for key in ("hidden", "unaware", "wall", "dead", "ineligible", "slow"):
             raw = patrol(A, "2014").dict()
             if key == "hidden":
                 raw["turns"]["order"][0]["visible"] = False
@@ -93,8 +93,6 @@ class PatrolTests(IsolatedAsyncioTestCase):
                 raw["targets"][0]["hp"] = 0
             elif key == "ineligible":
                 raw["targets"][0]["eligible"] = False
-            elif key == "blocked":
-                raw["grid"]["pieces"][1]["cell"] = (3, 6)
             else:
                 raw["grid"]["terrain"] += (dict(cell=(3, 6), kind="rough"),)
                 raw["turns"]["reactions"]["orders"][0]["speed"] = 5
@@ -288,3 +286,35 @@ class PatrolTests(IsolatedAsyncioTestCase):
         self.assertNotIn("HP", project(entry, "same", entry.root.actor_id, False).message)
         self.assertIn("HP", project(entry, "friend", 4, False).message)
         self.assertEqual(engine.players["friend"].character.sheet.slots["1"], 2)
+
+    async def test_occupancy_is_checked_only_after_proposal(self):
+        for edition in ("2014", "2024"):
+            for goal, cell in (("press", (3, 6)), ("withdraw", (4, 6))):
+                raw = patrol(A, edition, goal=goal).dict()
+                raw["turns"]["order"][1]["visible"] = False
+                raw["facts"]["subjects"][1]["visible"] = False
+                with patch.object(npc, "propose", return_value="pass") as chooser:
+                    await run(Encounter.parse_obj(raw))
+                raw["grid"]["pieces"][1]["cell"] = cell
+                scene = Encounter.parse_obj(raw)
+                with patch.object(npc, "propose", return_value="step") as blocked, patch(DICE, side_effect=[]) as dice:
+                    with self.assertRaises(Denied):
+                        await run(scene)
+                self.assertEqual(blocked.call_args_list, chooser.call_args_list)
+                blocked.assert_called_once()
+                dice.assert_not_called()
+
+    async def test_missing_or_ambiguous_patrol_observer_fails_before_policy(self):
+        for edition in ("2014", "2024"):
+            for issue in ("missing", "ambiguous", "unknown"):
+                raw = patrol(A, edition, goal="withdraw").dict()
+                facts = raw["others"][0]["facts"]
+                if issue == "missing":
+                    facts["subjects"] = facts["subjects"][1:]
+                elif issue == "ambiguous":
+                    facts["subjects"] += (dict(facts["subjects"][0], instance_id="another"),)
+                else:
+                    facts["subjects"][0]["visible"] = None
+                with patch.object(npc, "propose") as chooser, self.assertRaises(Denied):
+                    await run(Encounter.parse_obj(raw))
+                chooser.assert_not_called()

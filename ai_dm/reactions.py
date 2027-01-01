@@ -106,9 +106,18 @@ def validate_roster(scene, roster):
         or any(seat.visible is None for seat in scene.turns.order)
     ):
         raise Denied()
+    profile = scene.turns.reactions
     for state, seat in zip(roster, scene.turns.order, strict=True):
         pc = state.character
         view = scene.for_player(pc.owner_id, pc.character_id)
+        if isinstance(profile, Patrol):
+            # Check all designated observers before the first roll or wait,
+            # including later responders on a resumed or nested path.
+            opponent = profile.duelist(pc.character_id).opponent
+            if any(order.npc == opponent for order in profile.orders):
+                subject = tactics.opponent(view, pc.character_id, opponent)
+                if subject is None or subject.visible is None:
+                    raise Denied()
         if (
             scene.turns.member(pc.owner_id, pc.character_id) != seat
             # Missing mandatory sight facts cannot silently remove a possible nested decision.

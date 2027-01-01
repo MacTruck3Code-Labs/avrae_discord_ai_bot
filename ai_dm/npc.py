@@ -8,7 +8,7 @@ from ai_dm.database.models import Identifier, Record
 from ai_dm.initiative import Order
 from ai_dm.intent import Leg, Move
 from ai_dm.permissions import Denied
-from ai_dm.spatial import DIRECTIONS, Line, Route, distance
+from ai_dm.spatial import DIRECTIONS, Board, Line, Route, distance
 
 Option = Literal["attack", "step", "opportunity", "pass"]
 
@@ -61,8 +61,7 @@ class Plan(Record):
 
 def plan(scene, players, order: Order, *, moved=False, exit_to=None) -> Plan | None:
     """One known opponent and one straight step. Never search around a hidden obstruction."""
-    board = scene.board()
-    if not board or order not in scene.turns.reactions.orders or order.npc in players:
+    if not scene.board() or order not in scene.turns.reactions.orders or order.npc in players:
         raise Denied()
     npc, pc = order.npc, order.opponent
     if scene.turns.active.character_id != (pc if exit_to is not None else order.after):
@@ -71,7 +70,11 @@ def plan(scene, players, order: Order, *, moved=False, exit_to=None) -> Plan | N
     seat = scene.turns.member(players[pc].character.owner_id, pc)
     if not (actor.hp and actor.eligible and order.aware and seat.visible and players[pc].character.hp):
         return None
-    origin, aim = scene.grid.locate(npc), scene.grid.locate(pc)
+    # The patrol knows the ground and its observed opponent. Other pieces
+    # cannot change its options, even through cover, occupancy or triggers.
+    pieces = tuple(p for p in scene.grid.pieces if p.actor in (npc, pc))
+    board = Board(scene.grid.copy(update={"pieces": pieces, "threats": ()}), set())
+    origin, aim = board.grid.locate(npc), board.grid.locate(pc)
     line = board.line(origin, aim)
     if not line.direct:
         return None

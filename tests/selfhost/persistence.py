@@ -3798,12 +3798,12 @@ async def patrol_checks(bot, store, stage):
     cog.service.gameplay = GameplayService(store)
     dice = "d20.expression.random.randrange"
 
-    async def invoke(who, number, phrase="Check my reaction", view=None):
+    async def invoke(who, number, phrase="Check my reaction", view=None, index=0):
         inter = synthetic_interaction(cog, who, number, action=phrase)
         if view is None:
             await bot.get_slash_command("avrae-dm").invoke(inter)
         else:
-            button = view.children[0]
+            button = view.children[index]
             inter.data.custom_id = button.custom_id
             await view._scheduled_task(button, inter)
         inter.followup.send.assert_awaited_once()
@@ -3940,8 +3940,151 @@ async def patrol_checks(bot, store, stage):
             preview = (await invoke(actor, 1123, "Refresh my character"))[1]
             check.assertIn("Applied character v2", (await invoke(actor, 1124, view=preview))[0])
             check.assertEqual((await live())["turns"], state["turns"])
+    await patrol_observer_checks(bot, store, stage, invoke)
     model.complete.assert_not_awaited()
     print("PASS T18/G08/scoped T30: patrol turns, opportunity, Ready, Shield, maps, T36 and restart", stage)
+
+
+async def patrol_observer_checks(bot, store, stage, invoke):
+    """G08/T30. Contrast hidden occupancy and all three states of an observer's sight."""
+    from unittest.mock import patch
+    from ai_dm import npc
+    from ai_dm.combat import Encounter
+
+    db = bot.mdb
+    dice = "d20.expression.random.randrange"
+    end = "End my turn"
+
+    async def snapshot():
+        # Rejected slash IDs stay reserved. All authoritative state and deliveries must be identical.
+        return (
+            await db.dm_combat_state.find_one(key),
+            await db.dm_campaigns.find_one(scope.query()),
+            await db.dm_character_state.find(scope.query()).sort("_id").to_list(None),
+            await db.dm_action_journal.find(scope.query()).sort("_id").to_list(None),
+            await db.dm_outbox.find(scope.query()).sort("_id").to_list(None),
+        )
+
+    async def rejected(number, control=None):
+        prior = await snapshot()
+        with patch(dice, side_effect=AssertionError) as draws, patch.object(npc, "propose") as chooser:
+            text, buttons, post = await invoke(actor, number, end, view=control)
+        check.assertEqual((text, buttons), (DENIAL, None))
+        post.assert_not_awaited()
+        draws.assert_not_called()
+        chooser.assert_not_called()
+        check.assertEqual(await snapshot(), prior)
+
+    def probe(view):
+        return "pass" if "step" in view.options else "attack"
+
+    for base, edition in ((360, "2014"), (370, "2024")):
+        observations = []
+        for offset, mode in enumerate(
+            ("clear", "occupied", "collision", "entry", "exit", "unseen", "held", "unseen_exit")
+        ):
+            channel = base + offset
+            scope = Scope(guild_id=PLAYER.guild_id, channel_id=channel, campaign_id=f"observer-npc-{channel}")
+            actor, peer = (Actor(scope.guild_id, channel, k) for k in (PLAYER.user_id, 4))
+            key = {"facts.manifest.scope": scope.dict()}
+            sight = "facts.subjects.0.visible"
+            if stage == "after":
+                if mode not in ("entry", "exit", "held"):
+                    continue
+                # A later responder's unknown sight must also block a nested Shield or movement continuation.
+                view = (await invoke(actor, 1220))[1]
+                label = {"entry": "Shield", "exit": "Opportunity", "held": "Release"}[mode]
+                check.assertEqual(view.children[0].label, label)
+                field = "others.0.facts.subjects.0.visible"
+                await db.dm_combat_state.update_one(key, {"$set": {field: None}})
+                await rejected(1221, view)
+                check.assertEqual((await invoke(actor, 1222))[0], DENIAL)
+                await db.dm_combat_state.update_one(key, {"$set": {field: True}})
+                fresh = (await invoke(actor, 1223))[1]
+                values = {"entry": [], "exit": [0], "held": [0, 0]}[mode]
+                with patch(dice, side_effect=values) as draws:
+                    message, buttons, _ = await invoke(actor, 1224, view=fresh)
+                check.assertIn("Decision recorded", message)
+                check.assertIsNone(buttons)
+                check.assertEqual(draws.call_count, len(values))
+                state, campaign, *_ = await snapshot()
+                check.assertIsNone(campaign["pending"])
+                check.assertEqual(state["turns"]["current"], 1)
+                check.assertEqual(state["turns"]["reacted"], ["same"])
+                check.assertEqual((await store.read(actor, scope)).character.hp, 16)
+                continue
+
+            goal = "press" if mode in ("entry", "unseen", "held") else "withdraw"
+            raw = patrol(scope, edition, goal=goal, shield=mode == "entry").dict()
+            if mode in ("clear", "occupied", "collision"):
+                raw["turns"]["order"][1]["visible"] = raw["facts"]["subjects"][1]["visible"] = False
+                if mode != "clear":
+                    raw["grid"]["pieces"][1]["cell"] = (4, 6)
+            if mode in ("entry", "unseen"):
+                raw["turns"]["reactions"]["duelists"][0]["guard_entry"] = True
+            fixture = Encounter.parse_obj(raw)
+            pcs = (local_pc(1), local_pc(1).copy(update={"character_id": "friend", "owner_id": 4}))
+            await store.provision(
+                Campaign(scope=scope, rules=fixture.turns.rules, operators=[]), pcs, encounter=fixture
+            )
+            for i, who in enumerate((actor, peer)):
+                check.assertEqual((await invoke(who, 1200 + i, "associate my character"))[0], ASSOCIATED)
+            if mode in ("clear", "occupied", "collision"):
+                before = await snapshot()
+                policy = npc.propose if mode == "collision" else probe
+                with patch.object(npc, "propose", side_effect=policy) as chooser, patch(dice, side_effect=[]) as draws:
+                    message, buttons, post = await invoke(actor, 1202, end)
+                chooser.assert_called_once()
+                observations.append(chooser.call_args.args[0])
+                draws.assert_not_called()
+                check.assertIsNone(buttons)
+                if mode == "collision":
+                    check.assertEqual(message, DENIAL)
+                    post.assert_not_awaited()
+                    check.assertEqual(await snapshot(), before)
+                    check.assertEqual(observations, [observations[0]] * 3)
+                    check.assertEqual(observations[0].options, ("attack", "step", "pass"))
+                else:
+                    check.assertIn("ended", message)
+                    check.assertEqual((await store.read(actor, scope)).character.hp, 16)
+                    check.assertEqual(post.await_args.args[0], "A party member ends their turn.")
+                    check.assertNotIn("file", post.await_args.kwargs)
+                continue
+            if mode in ("unseen", "unseen_exit"):
+                await db.dm_combat_state.update_one(key, {"$set": {sight: False}})
+                with patch(dice, side_effect=[12, 1] if mode == "unseen" else []):
+                    message, buttons, post = await invoke(actor, 1203, end)
+                check.assertIn("12 HP" if mode == "unseen" else "ended", message)
+                check.assertIsNone(buttons)
+                post.assert_not_awaited()
+                state, campaign, *_ = await snapshot()
+                check.assertIsNone(campaign["pending"])
+                check.assertFalse(state["turns"]["reacted"])
+                check.assertEqual(state["turns"]["current"], 1)
+                check.assertEqual(state["grid"]["pieces"][2]["cell"], [3 if mode == "unseen" else 4, 6])
+                continue
+            if mode == "held":
+                check.assertIn("Concentrating", (await invoke(actor, 1204, ARC))[0])
+            await db.dm_combat_state.update_one(key, {"$set": {sight: None}})
+            await rejected(1205)
+            await db.dm_combat_state.update_one(key, {"$set": {sight: True}})
+            with patch(dice, side_effect=[]) as draws:
+                message, buttons, post = await invoke(actor, 1206, end)
+            draws.assert_not_called()
+            check.assertIn("Waiting", message)
+            check.assertEqual(buttons.children[0].label, "Release" if mode == "held" else "Opportunity")
+            check.assertIn("paused", post.await_args.args[0])
+            check.assertNotIn("file", post.await_args.kwargs)
+            check.assertEqual((await store.read(actor, scope)).character.hp, 16)
+            if mode == "entry":
+                with patch(dice, side_effect=[9]):
+                    _, shield, _ = await invoke(actor, 1207, view=buttons, index=1)
+                check.assertEqual(shield.children[0].label, "Shield")
+            state, campaign, *_ = await snapshot()
+            check.assertIsNotNone(campaign["pending"])
+            check.assertEqual(state["turns"]["current"], 0)
+            check.assertFalse(state["turns"]["reacted"])
+    print("PASS G08/T30: both patrol pins, hidden collision, observer preflight and private recovery", stage)
 
 
 async def verify(bot, stage):

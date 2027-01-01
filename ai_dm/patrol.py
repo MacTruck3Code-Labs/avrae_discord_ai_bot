@@ -134,6 +134,8 @@ class PatrolEngine(Sparring):
             self.costs.append(Expense(pc=order.npc, resource="action", step="pre_action"))
             self.strike(order.npc, order.opponent, "attack")
         elif choice == "step":
+            # Only a selected step sees full occupancy. Reject a collision
+            # before any movement window, without a second choice or fallback.
             route = self.scene.board().route(order.npc, move, order.speed)
             if activation.path or not isinstance(route, Route) or len(route.cells) != 2:
                 raise Denied()
