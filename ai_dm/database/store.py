@@ -329,17 +329,54 @@ class Store:
 
     async def read_for_plan(self, actor: Actor, scope: Scope, interaction_id: int) -> PlayerState:
         """Require a new interaction and idle campaign without revealing another PC's pending phase."""
+        async with transaction(self._db) as session:
+            _, state = await self._idle_player(actor, scope, interaction_id, session)
+            return state
+
+    async def _idle_player(self, actor: Actor, scope: Scope, interaction_id: int, session):
         if type(interaction_id) is not int or not 0 < interaction_id < 2**63:
             raise Denied()
+        campaign, pc = await self._player(actor, scope, session)
+        if campaign.pending or await self._db.dm_action_journal.find_one(
+            {**scope.query(), "interaction_id": interaction_id}, {"_id": 1}, session=session
+        ):
+            raise Denied()
+        return campaign, PlayerState(
+            scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+        )
+
+    async def read_gameplay(
+        self, actor: Actor, expected: Grant, interaction_id: int
+    ) -> tuple[PlayerState, combat.Encounter | exploration.Scene | None]:
+        """Server-only planning evidence. Never return this snapshot to a provider or transport."""
+        if await authorize(self.authority, actor, "dm") != expected:
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=expected.campaign_id)
         async with transaction(self._db) as session:
-            campaign, pc = await self._player(actor, scope, session)
-            if campaign.pending or await self._db.dm_action_journal.find_one(
-                {**scope.query(), "interaction_id": interaction_id}, {"_id": 1}, session=session
+            campaign, state = await self._idle_player(actor, scope, interaction_id, session)
+            pc = state.character
+            if (
+                state.revision != expected.revision
+                or pc.character_id != expected.character_id
+                or not pc.sheet
+                or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules)
             ):
                 raise Denied()
-            return PlayerState(
-                scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
-            )
+            for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
+                query = _scene_query(scope, pc.owner_id, pc.character_id, fighting)
+                row = await collection.find_one(query, {"_id": 0}, session=session)
+                if row is None:
+                    continue
+                scene = _scene(row, fighting)
+                if fighting:
+                    interrupts.validate_release(campaign, scene)
+                    scene = scene.for_player(pc.owner_id, pc.character_id)
+                else:
+                    verify_catalog(campaign, scene.facts.manifest)
+                if scene.facts.owner_id != actor.user_id or scene.facts.character_id != pc.character_id:
+                    raise Denied()
+                return state, scene
+            return state, None
 
     async def stage_refresh(self, actor: Actor, expected: Grant, candidate: refresh.Candidate) -> None:
         """Private local host only. Never accept Discord options as an approval or file."""
@@ -447,8 +484,14 @@ class Store:
         return entry
 
     async def inventory_count(self, actor: Actor, expected: Grant, item: Literal["arrows", "torches"]) -> int:
+        if item not in ("arrows", "torches"):
+            raise Denied()
+        pack = await self.owned_items(actor, expected)
+        return sum(instance.quantity for instance in pack if instance.kind == item)
+
+    async def owned_items(self, actor: Actor, expected: Grant) -> tuple[Item, ...]:
         grant = await authorize(self.authority, actor, "dm")
-        if grant != expected or item not in ("arrows", "torches"):
+        if grant != expected:
             raise Denied()
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
@@ -457,7 +500,7 @@ class Store:
                 raise Denied()
             owner = Owner(scope=scope, character_id=pc.character_id, owner_id=actor.user_id)
             pack = await inventory.owned(self._db, owner, campaign, session)
-            return sum(instance.quantity for instance in pack.values() if instance.kind == item)
+            return tuple(pack.values())
 
     async def change_inventory(self, actor: Actor, request: Request) -> InventoryEntry:
         """Internal validated decisions only. Never accept a replacement inventory or a proposed balance."""

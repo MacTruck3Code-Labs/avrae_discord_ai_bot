@@ -8,7 +8,7 @@ from ai_dm.database.models import Entry, Identifier, Phase, PlayerState, Record
 from ai_dm.intent import Explore
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
-from ai_dm.planning import Block, Frame, SceneFacts, validate
+from ai_dm.planning import Block, ExploreInstance, Frame, Plan, SceneFacts, validate
 from ai_dm.rules import Check, CitedDefinition, Definition, NoRoll, Passive, Save, Subject, select
 
 
@@ -195,7 +195,10 @@ class ExplorationEntry(Attempt):
         )
 
 
-def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: int) -> Attempt | Block:
+def preflight(
+    state: PlayerState, scene: Scene, request: Explore | ExploreInstance, interaction_id: int
+) -> Plan | Block:
+    """Shared checks for the command and server-selected, read-only tool proposals."""
     frame = Frame(**scene.facts.dict(), revision=state.revision)
     if frame.turn != "outside_combat":
         return Block.TIMING
@@ -207,6 +210,16 @@ def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: 
         raise Denied()
     if any(c.instance_id == plan.instance_id and c.clue_id in scene.discovered for c in scene.clues):
         return Block.DISCOVERED
+    return plan
+
+
+def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: int) -> Attempt | Block:
+    if type(request) is not Explore:
+        raise Denied()
+    plan = preflight(state, scene, request, interaction_id)
+    if isinstance(plan, Block):
+        return plan
+    test = plan.definition.resolution
     key = test.skill if isinstance(test, Check) else test.ability if isinstance(test, Save) else None
     return Attempt(
         scope=plan.scope,
@@ -222,7 +235,7 @@ def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: 
         rolls=(),
         costs=(),
         scene_id=scene.scene_id,
-        subject=next(s for s in frame.subjects if s.instance_id == plan.instance_id),
+        subject=next(s for s in scene.facts.subjects if s.instance_id == plan.instance_id),
         definition=plan.definition,
         modifier=plan.modifier,
         effects=tuple(e for e in scene.effects if e.applies_to == key),
