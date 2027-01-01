@@ -152,6 +152,7 @@ class Report:
     rows: tuple[Candidate, ...]
     problems: tuple[str | None, ...]
     selection: Selection | None
+    trials: tuple[Trial | None, ...]
 
 
 # Exact contracts, not expressions evaluated by the bot. The host must name all three parts.
@@ -282,7 +283,7 @@ def _problem(row, choice, edition):
     if row.status != "candidate" or row.warnings:
         return "rejected: incomplete"
     if not choice:
-        return "unsupported: no profile"
+        return "unselected" if row.facts.kind in {"spell", "item", "creature", "rule"} else "unsupported: kind"
     profile = PROFILES.get(choice.profile)
     if not profile or row.facts.kind != profile[0]:
         return "unsupported: profile"
@@ -320,20 +321,28 @@ def validate(request, job, binding, revision, originals, rows) -> Report:
             if not problems[row.candidate_id] and any(problems[dep] for dep in row.dependencies):
                 problems[row.candidate_id] = "rejected: dependency"
     selection = None
-    if chosen and not any(problems[r.candidate_id] for r in chosen):
+    # Rehearse the valid subset for diagnostics, but issue a proposal only for an entirely valid explicit request.
+    eligible = tuple(r for r in chosen if not problems[r.candidate_id])
+    trials = {}
+    if eligible:
         proposal = Proposal(
             job_id=request.job_id,
             job=job,
             binding=binding,
             revision=revision,
             parser=VERSION,
-            choices=request.choices,
-            originals=tuple(originals[i - 1] for i in choices),
-            records=chosen,
+            choices=tuple(choices[r.section] for r in eligible),
+            originals=tuple(originals[r.section - 1] for r in eligible),
+            records=eligible,
         )
         try:
-            selection = _compile(proposal)
+            checked = _compile(proposal)
+            trials = {r.section: t for r, t in zip(eligible, checked.trials, strict=True)}
+            if eligible == chosen:
+                selection = checked
         except (ValueError, Denied):
-            for row in chosen:
+            for row in eligible:
                 problems[row.candidate_id] = "rejected: simulation"
-    return Report(rows, tuple(problems[r.candidate_id] for r in rows), selection)
+    return Report(
+        rows, tuple(problems[r.candidate_id] for r in rows), selection, tuple(trials.get(r.section) for r in rows)
+    )

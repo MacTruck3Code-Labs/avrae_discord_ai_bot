@@ -164,6 +164,8 @@ class ContentService:
                 raise Denied()
             job = self.library._check(row, scope, actor.user_id)
             await self.extractions._job(grant, request.job_id, job.declaration, session)
+            if not await self.db.dm_extractions.find_one(_lookup(job, request.job_id), {"_id": 1}, session=session):
+                raise Denied()
         # No filesystem or parser work inside a transaction. Use exactly the extraction worker and limits.
         raw = await asyncio.to_thread(source_volume.read, self.library.root, scope, actor.user_id, job.sha256, job.size)
         result, index = await asyncio.to_thread(_prepare, request.job_id, job, raw)
@@ -205,6 +207,16 @@ class ContentService:
             await self._authorize(actor, grant)
             return snapshot
 
+    async def approved(self, actor: Actor, grant: Grant, instruction: str) -> Decision:
+        """Later publication can request a verified receipt for an explicit selection, never by digest alone."""
+        request = content.parse(instruction)
+        if not request.choices:
+            raise Denied()
+        snapshot = await self._read(actor, grant, request)
+        if not snapshot.receipt:
+            raise Denied()
+        return snapshot.receipt
+
     async def prepare(self, actor: Actor, grant: Grant, interaction: int, instruction: str) -> Review:
         _number(interaction)
         request = content.parse(instruction)
@@ -220,6 +232,24 @@ class ContentService:
             raise Denied()
         if time.monotonic() >= review.deadline:
             raise Denied()
+
+    async def verify_receipt(self, actor, grant, review, receipt):
+        await self._authorize(actor, grant)
+        async with transaction(self.db) as session:
+            job = await self.extractions._job(grant, review.request.job_id, review.snapshot.job.declaration, session)
+            row = await self.db.dm_content_decisions.find_one(
+                {
+                    **job.scope.query(),
+                    "owner_id": actor.user_id,
+                    "job_id": review.request.job_id,
+                    "digest": receipt.digest,
+                },
+                {"_id": 0},
+                session=session,
+            )
+            if job != review.snapshot.job or not row or Decision.parse_obj(row) != receipt:
+                raise Denied()
+        await self._authorize(actor, grant)
 
     def delivered(self, review: Review):
         """The transport retains the exact object only after a successful ephemeral send."""
@@ -279,7 +309,10 @@ class ContentService:
                     )
                     receipt.check_catalog()
                     await self.db.dm_content_decisions.insert_one(receipt.dict(), session=session)
-                    await self._authorize(actor, grant)
+                    if current.job != await self.extractions._current(
+                        grant, review.request.job_id, current.job.declaration
+                    ):
+                        raise Denied()
                     self._check(grant, number, review)
                     return receipt
         except Conflict:

@@ -128,6 +128,13 @@ class Validation(TestCase):
         self.assertIsNone(report(raw=SOURCE.replace(b"Requires: rod", b"Requires: base")).selection)
         self.assertIsNone(report(raw=SOURCE.replace(b"Requires: rod", b"Requires: missing")).selection)
 
+    def test_blocked_mix_still_rehearses_the_valid_subset(self):
+        result = report("1=burst/8d6/pre_cast 6=conduit/1d8/hit")
+        self.assertIsNone(result.selection)
+        self.assertEqual(result.trials[0].amount, 12)
+        self.assertIsNone(result.trials[5])
+        self.assertEqual(result.problems[5], "unsupported: source")
+
     def test_rejected_or_unsupported(self):
         for invalid in (
             "1=burst/999999d20/pre_cast",

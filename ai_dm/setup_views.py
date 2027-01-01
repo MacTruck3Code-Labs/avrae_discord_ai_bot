@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import disnake
 
-from ai_dm import source_upload
+from ai_dm import content_views, source_upload
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
@@ -113,6 +113,7 @@ async def _library_reply(interaction, service, grant, number, status, *, staged=
             "Attach a file with instruction `stage EDITION FORMAT SOURCE_REF local-processing RIGHTS_REF`. "
             "Use pdf, txt, md, json or pack. Use the private host CLI for manual entries or large files."
         )
+        message += "\n" + content_views.HELP
     if await library.recent(grant) != rows:
         raise Denied()
     await _verify_display(interaction, service, grant, number, status)
@@ -143,6 +144,8 @@ async def open_setup(interaction, service, grant, number, instruction, attachmen
 
             job = await service.configuration.library.stage(grant, declaration, read, interaction_id=number)
             return await _library_reply(interaction, service, grant, number, status, staged=job)
+        if (instruction or "").strip().startswith(("review synthetic ", "correct synthetic ")):
+            return await content_views.open_review(interaction, service, grant, number, instruction)
         if (instruction or "").strip().casefold().removesuffix(".") in (
             "library",
             "show library",
