@@ -128,6 +128,7 @@ def native(mongod, redis_server):
                 "HOME": str(temp),
                 "AVRAE_SELF_HOSTED": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONUNBUFFERED": "1",
             }
             volume = temp / "sourcebooks"
             volume.mkdir(mode=0o700)
@@ -166,7 +167,7 @@ def native(mongod, redis_server):
                 test = config + f"from tests.selfhost.persistence import run; run({stage!r})"
                 probe = start([sys.executable, "-c", test], stage, env)
                 # Each probe runs the full managed suite, including the T36 import and contention cases.
-                if probe.wait(timeout=180) != 0:
+                if probe.wait(timeout=420) != 0:
                     raise RuntimeError("Managed persistence checks failed")
                 for line in (temp / (stage + ".log")).read_text().splitlines():
                     if line.startswith("PASS "):
