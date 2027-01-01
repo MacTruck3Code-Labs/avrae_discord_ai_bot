@@ -61,7 +61,7 @@ attachments only for hosts of configured campaigns, plus a private local CLI.
 The catalog host can [inspect synthetic rule citations](M4_RULES.md#look-up-a-rule-privately) by instruction.
 Hosts can use **Adventures** for [synthetic adventure import and selection](M5_ADVENTURES.md). Direct item, spell, creature and rule editing, backup and recovery remain unavailable.
 Use [release management](M4_RELEASES.md) for activation, exclusions and rollback.
-No general language model, adventure instance, backup or restore is provided. Keep all administrative requests away from
+See [M5.2](M5_WORLD.md) for player-initiated world creation. Setup supplies no general language model, backup or restore. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 
 ## Private delivery and revocation

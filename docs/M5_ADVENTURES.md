@@ -2,8 +2,7 @@
 
 Refs #25. This headless workflow saves the exact approved template, starting
 chapter, entry location and ordered party for a campaign. It creates no world
-instance, characters, encounter, items, map or gameplay events. The existing
-`/avrae-dm` command has no adventure administration or graph retrieval path.
+instance, characters, encounter, items, map or gameplay events. See [M5.2 play and recovery](M5_WORLD.md) for starting a saved world through `/avrae-dm`. Administration stays private in setup.
 
 ## Operator walkthrough
 
@@ -114,7 +113,7 @@ instance, characters, encounter, items, map or gameplay events. The existing
   check in that room with DC 1–30. Secrets and descriptive rewards
   (quantity 1–100) name their trigger. Validation checks references and
   placements only. It cannot prove that a route or objective is playable.
-  No execution, discovery, grants, initiative or spell and item integration.
+  [M5.2](M5_WORLD.md#example-changes) adds elapsed triggers and limited play. Setup does not execute triggers or grant rewards.
 
 ## Recovery and storage
 
@@ -139,11 +138,10 @@ field. An older strict reader also requires a compatible backup or reviewed
 migration of the additive fields and adventure jobs. No cleanup or destructive
 downgrade is provided.
 
-The template and selection remain separate from any future mutable instance.
-Only the host setup service reads the graph. No adventure data enters a
-gameplay scene, model prompt, narration, map, journal or outbox. No provider,
-dependency, deployment, permission policy or ADR change. Live Discord and
-production recovery remain unverified.
+The immutable template and selection remain separate from [mutable world state](M5_WORLD.md).
+After play starts, reactivation of that version requires the same chapter
+and ordered party. Clearing preserves progress. Live Discord and production
+recovery remain unverified.
 
 ## Evidence
 
@@ -151,7 +149,7 @@ production recovery remain unverified.
 | --- | --- |
 | T26, A01 | [Graph and attachment tests](../tests/unit/managed_adventure_test.py) cover strict parsing, edition, reference types, missing and ambiguous IDs, collisions, half cover, immutable records and old campaign reads. |
 | T26, A01, S01, S04 | [Registered setup scenario](../tests/selfhost/persistence.py#L6024) imports the example, rejects a dangling edge, corrects by restaging, approves and confirms the exact start. It exercises other hosts, delegates, players, matching same-guild channels, stale controls, altered rights, missing originals, concurrent retries and transaction failure. |
-| T26, A01, S07, S08 | [Mixed-pack scenario](../tests/selfhost/persistence.py#L6209) compares actual M4 manifests, spell and item pins, equipment, quantities, charges, journals and sheets. It repeats private counts, blocks switching during a pending reaction, restarts and clears and restores the same start. |
+| T26, A01, S07, S08 | [Mixed-pack scenario](../tests/selfhost/persistence.py#L6511) compares actual M4 manifests, spell and item pins, equipment, quantities, charges, journals and sheets. It repeats private counts, blocks switching during a pending reaction, restarts and clears and restores the same start. |
 
 With the [repository Python 3.10 environment and disposable local services](M1_PERSISTENCE.md#reproduction-and-evidence),
 run the following from the checkout. The native probe uses mocked Discord
@@ -164,7 +162,7 @@ python -m unittest discover -s tests/selfhost
 python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /path/to/redis-server
 ```
 
-To reproduce just the M4 release and T26 scenario on both sides of a
+To reproduce the M4 release and T26–T28 scenarios on both sides of a
 restart, append `--adventure` to the native command. This additional probe
 uses the same registered interactions, stores and assertions. The default
 command continues to run every scenario including PDF intake and CLI checks.
