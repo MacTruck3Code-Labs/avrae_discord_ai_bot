@@ -4900,6 +4900,144 @@ async def setup_checks(bot, store, stage):
         check.assertEqual(
             await press(replay, confirm, number=int((await receipts())[1]["interactions"][1])), (DENIAL, None)
         )
+    # T20/T22. Exercise both transport paths on both sides of the real process restart.
+    import hashlib
+    import io
+    import json
+
+    from ai_dm import stage_source, source_upload
+
+    library = service.library
+    active = await row()
+    original = b"An empty tide pool.\r\n\fA silver gull."
+    declaration = "stage 2014 md tides local-processing host-record"
+    attachment = SimpleNamespace()
+    jobs = db.dm_sourcebooks
+    query = {**scope.query(), "owner_id": host.user_id}
+
+    prior = await jobs.find(query).sort("_id", 1).to_list(8)
+    check.assertEqual(len(prior), 5 if stage == "after" else 0)
+    for stored in prior:
+        data = (library.root / stored["object_key"]).read_bytes()
+        check.assertEqual(hashlib.sha256(data).hexdigest(), stored["sha256"])
+        check.assertIn(stored["_id"], (await menu(instruction="show import status"))[0])
+
+    async def upload(actor=host, instruction=declaration):
+        return (await menu(actor, instruction=instruction, attachment=attachment))[0]
+
+    with patch.object(source_upload, "read_attachment", return_value=original) as download:
+        for instruction in ("", "stage 2014 md tides denied host-record", declaration.replace("2014", "2024")):
+            check.assertEqual(await upload(instruction=instruction), DENIAL)
+        check.assertEqual(await upload(member), DENIAL)
+        check.assertIn("unsupported", await upload(delegate))
+        check.assertIn("Unavailable", (await menu(delegate, instruction="library"))[0])
+        check.assertEqual(await upload(other), DENIAL)
+        download.assert_not_awaited()
+        first, second = await asyncio.gather(upload(), upload())
+        check.assertEqual(first, second)
+        check.assertIn("Staged job", first)
+        check.assertEqual(await upload(instruction=declaration.replace("tides", "altered")), DENIAL)
+        other_message = await upload(other, declaration.replace("2014", "2024"))
+        check.assertIn("Staged job", other_message)
+
+    digest = hashlib.sha256(original).hexdigest()
+    north = await jobs.find_one({**query, "sha256": digest})
+    twin = await jobs.find_one({**south.query(), "sha256": digest})
+    check.assertEqual(north["pages"], [1, 2])
+    check.assertEqual(north["declaration"]["rights_ref"], "host-record")
+    check.assertEqual(north["origin"], "setup")
+    check.assertEqual(north["state"], "staged")
+    check.assertIn(north["_id"], first)
+    check.assertNotEqual(north["object_key"], twin["object_key"])
+    check.assertEqual((library.root / north["object_key"]).read_bytes(), original)
+    check.assertEqual((library.root / twin["object_key"]).read_bytes(), original)
+    for label in ("Library", "Import status"):
+        private = (await press((await menu())[1], label))[0]
+        check.assertIn(north["_id"], private)
+        for hidden in (twin["_id"], digest, "host-record", "tides", "silver gull", "http", north["object_key"]):
+            check.assertNotIn(hidden, private)
+        check.assertEqual(await press((await menu())[1], label, other), (DENIAL, None))
+    check.assertNotIn(north["_id"], (await menu(other, instruction="show library"))[0])
+
+    async def lose_access(*args):
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles[1:]}})
+        return b"A secret sunset."
+
+    with patch.object(source_upload, "read_attachment", side_effect=lose_access):
+        check.assertEqual(await upload(), DENIAL)
+    await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+    recent = library.recent
+
+    async def revoke_after_list(grant):
+        entries = await recent(grant)
+        await lose_access()
+        return entries
+
+    with patch.object(library, "recent", revoke_after_list):
+        check.assertEqual(await menu(instruction="library"), (DENIAL, None))
+    await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+    # A second persisted host owns a separate library, including for identical bytes.
+    extra = replace(host, user_id=991)
+    await db.dm_campaigns.update_one(
+        scope.query(), {"$push": {"operators": {"user_id": extra.user_id, "role": "host"}}}
+    )
+    check.assertNotIn(north["_id"], (await menu(extra, instruction="library"))[0])
+    with patch.object(source_upload, "read_attachment", return_value=original):
+        check.assertIn("Staged job", await upload(extra))
+    separate = await jobs.find_one({**scope.query(), "owner_id": extra.user_id})
+    check.assertNotEqual(north["object_key"], separate["object_key"])
+    await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+
+    def stream(kind, data, **changes):
+        header = dict(
+            scope=scope.dict(),
+            host_id=host.user_id,
+            format=kind,
+            edition="2014",
+            rights="local-processing",
+            rights_ref="host-record",
+            source_ref="tides",
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+        return io.BytesIO(json.dumps({**header, **changes}).encode() + b"\n" + data)
+
+    for change in (
+        dict(rights="none"),
+        dict(host_id=delegate.user_id),
+        dict(edition="2024"),
+        dict(scope={**scope.dict(), "campaign_id": "south"}),
+    ):
+        contents = stream("md", original, **change)
+        with check.assertRaises((Denied, ValueError)):
+            await stage_source.stage(service, contents)
+        check.assertEqual(contents.read(), original)
+    with check.assertRaises(ValueError):
+        await stage_source.stage(service, stream("txt", original, sha256="0" * 64))
+    with patch.object(source_upload, "read_attachment", return_value=b"#!/bin/sh"):
+        check.assertEqual(await upload(), DENIAL)
+    with patch("ai_dm.source_volume.publish", side_effect=OSError("Private path")):
+        with patch.object(source_upload, "read_attachment", return_value=b"Some more prose"):
+            check.assertEqual(await upload(), DENIAL)
+    await stage_source.stage(service, stream("md", original))
+    fixtures = {
+        "json": (b'{"pages":[{"page":9,"text":"High tide."}]}', [9]),
+        "manual": (b"Blue motes drift above the water.", [1]),
+        "pack": (b'{"name":"Fog","items":[{"name":"Fog Bell","desc":"A pale bell."}]}', []),
+        "txt": (b"Foam.\n" * 180000, [1]),
+    }
+    for kind, (data, pages) in fixtures.items():
+        await stage_source.stage(service, stream(kind, data))
+        job = await jobs.find_one({**query, "declaration.format": kind})
+        check.assertEqual(job["pages"], pages)
+        check.assertEqual(job["size"], len(data))
+        check.assertEqual((library.root / job["object_key"]).read_bytes(), data)
+    check.assertEqual(await jobs.count_documents(query), 5)
+    if prior:
+        check.assertEqual(await jobs.find(query).sort("_id", 1).to_list(8), prior)
+    check.assertEqual(await jobs.count_documents(south.query()), 1)
+    check.assertEqual(await row(), active)
+    print("PASS T20/T22/S02/S04/O01: staged bytes, private scope, host CLI, dedup, no activation", stage)
+
     history = await receipts()
     check.assertEqual([entry["committed_revision"] for entry in history], [1, 2, 3])
     check.assertEqual([entry["role"] for entry in history], ["host", "delegated", "host"])

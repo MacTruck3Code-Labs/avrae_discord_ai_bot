@@ -5,6 +5,8 @@ host services). Starts only disposable loopback processes in a temporary directo
 """
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -127,11 +129,15 @@ def native(mongod, redis_server):
                 "AVRAE_SELF_HOSTED": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
+            volume = temp / "sourcebooks"
+            volume.mkdir(mode=0o700)
+            storage = f"from ai_dm import source_volume\nsource_volume.ROOT = Path({str(volume)!r})\n"
             config = (
                 "from pathlib import Path\n"
                 "from scripts.selfhost.bootstrap import configure, serve\n"
                 f"configure(Path({str(directory)!r}), mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
             )
+            config += storage
             code = config + (
                 "from dbot import bot\n"
                 "from gamedata.compendium import compendium\n"
@@ -165,6 +171,37 @@ def native(mongod, redis_server):
                 for line in (temp / (stage + ".log")).read_text().splitlines():
                     if line.startswith("PASS "):
                         print(line, flush=True)
+                # Exercise __main__ and real stdin. Only substitute native paths and loopback ports.
+                cli = (
+                    "from pathlib import Path\nfrom functools import partial\nimport runpy\n"
+                    "from scripts.selfhost import bootstrap\n"
+                    f"bootstrap.configure = partial(bootstrap.configure, directory=Path({str(directory)!r}), "
+                    f"mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
+                    + storage
+                    + "runpy.run_module('ai_dm.stage_source', run_name='__main__')"
+                )
+                raw = b"Foam.\n" * 180000
+                header = dict(
+                    scope=dict(guild_id=100000000000000001, channel_id=61001, campaign_id="north"),
+                    host_id=5,
+                    edition="2014",
+                    source_ref="tides",
+                    format="txt",
+                    rights_ref="host-record",
+                    rights="local-processing",
+                    sha256=hashlib.sha256(raw).hexdigest(),
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", cli],
+                    input=json.dumps(header).encode() + b"\n" + raw,
+                    env=env,
+                    capture_output=True,
+                    timeout=30,
+                )
+                assert result.returncode == 0 and result.stdout == b"Staged privately. No gameplay change.\n"
+                assert not result.stderr
+                assert scoped.avrae.dm_sourcebooks.count_documents({"owner_id": 5, "scope.channel_id": 61001}) == 5
+                print("PASS: large stdin CLI entry point and private acknowledgement", stage, flush=True)
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")
