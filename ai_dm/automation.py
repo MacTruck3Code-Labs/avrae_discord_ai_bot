@@ -170,7 +170,7 @@ class Package(Record):
                 raise ValueError("Incompatible burst")
         return v
 
-    def definition(self, recipe: Recipe) -> Definition:
+    def definition(self, recipe: Recipe, *, burst_target: Literal["goblin", "npc"] = "goblin") -> Definition:
         """Compile the closed shape for rehearsal or a pinned release. Grants no authority."""
         if recipe not in self.recipes:
             raise Denied()
@@ -196,7 +196,7 @@ class Package(Record):
             source_id=self.sha256,
             locator=row.candidate_id,
             approval_id=self.digest,
-            target="goblin" if isinstance(effect, Burst) else "partner",
+            target=burst_target if isinstance(effect, Burst) else "partner",
             instance_id=effect.target,
             max_distance=row.facts.range_ft if isinstance(effect, Burst) else 60,
             timing="action",
@@ -264,16 +264,17 @@ class Approved(Record):
             and item.max_charges == recipe.candidate.facts.charges
         )
 
-    def definition(self, recipe: Recipe) -> Definition:
+    def definition(self, recipe: Recipe, *, burst_target: Literal["goblin", "npc"] = "goblin") -> Definition:
         if recipe not in self.enabled:
             raise Denied()
-        return self.package.definition(recipe).copy(update={"rules": self.rules})
+        return self.package.definition(recipe, burst_target=burst_target).copy(update={"rules": self.rules})
 
     def bound_definition(self, recipe: Recipe, manifest: Manifest) -> Definition:
-        expected = self.definition(recipe)
         if not isinstance(manifest, Catalog):
-            return expected
-        row = next((d for d in manifest.definitions if d.definition_id == expected.definition_id), None)
+            return self.definition(recipe)
+        row = next((d for d in manifest.definitions if d.definition_id == recipe.candidate.candidate_id), None)
+        # The catalog supplies the target kind. The package still pins the exact instance and effect.
+        expected = self.definition(recipe, burst_target="npc" if row and row.target == "npc" else "goblin")
         if (
             not row
             or row.dict(include=set(Definition.__fields__)) != expected.dict()

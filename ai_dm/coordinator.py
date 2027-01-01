@@ -5,13 +5,14 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Literal
 
 from pydantic import constr
 
-from ai_dm import gameplay_payloads as wire, prompts
+from ai_dm import gameplay_payloads as wire, mechanics, prompts
 from ai_dm.combat import Encounter
 from ai_dm.gameplay_tools import Candidate, GameplayTools
 from ai_dm.integrations.provider import Request, ToolProvider
 from ai_dm.integrations.tool_calls import ToolCall, ToolLimits, ToolPayload, ToolResult, validate
 from ai_dm.intent import Invocation
 from ai_dm.permissions import Actor, Denied, Grant
+from ai_dm.rules import Check, Save
 
 if TYPE_CHECKING:
     from ai_dm.database.store import Store
@@ -136,13 +137,27 @@ def _proposal(candidate: Candidate, preview: bool) -> Response:
         return Response(QUESTIONS["clarify_target"])
     option = candidate.option
     description = f"{option.label} — {option.target_label}"
-    attempt = candidate.attempt
-    if attempt is None:
-        # Retain ExploreInstance on the validated candidate. There is no exact-instance executor yet.
-        return Response(f"{description} passed preflight. I can only preview this exploration. No check was made.")
-    effect = attempt.definition.resolution
-    cost = f"a level {effect.level} slot" if option.kind == "cast" else "one counter use"
-    text = f"{description} would use your action and {cost}."
+    review = candidate.review
+    attempt = review.attempt
+    if option.kind == "move":
+        cost = mechanics.movement_cost(review.scene, attempt)
+        text = f"{description} would use up to {cost} ft of movement."
+    elif option.kind == "explore":
+        cost = "use your scene action" if attempt.costs else "require no action cost"
+        test = attempt.definition.resolution
+        if isinstance(test, Check):
+            description = f"{test.skill.capitalize()} check — {option.target_label}"
+        elif isinstance(test, Save):
+            description = f"{test.ability.upper()} save — {option.target_label}"
+        text = f"{description} would {cost}."
+    else:
+        if option.kind == "cast":
+            cost = f"a level {attempt.definition.resolution.level} slot"
+        elif option.kind == "item":
+            cost = "one item charge" + (" and one counter use" if len(attempt.costs) == 3 else "")
+        else:
+            cost = "one counter use"
+        text = f"{description} would use your action and {cost}."
     if preview:
         return Response(f"{text} Nothing was spent.")
     return Response(f"{text} Confirm this action within two minutes? No cost until confirmed.", candidate)
@@ -182,7 +197,8 @@ class ActionCoordinator:
         choice = validate(Decision, result.dict(exclude_unset=True)).choice
         if isinstance(choice, Select):
             candidate = await registry.validate_proposal(wire.Proposal(action_ref=choice.action_ref))
-            response = _proposal(candidate, choice.kind == "preview")
+            # A question mark can only restrict a proposal. Only a private click authorizes it.
+            response = _proposal(candidate, choice.kind == "preview" or "?" in action)
         elif isinstance(choice, Clarification):
             response = Response(QUESTIONS[choice.kind])
         else:

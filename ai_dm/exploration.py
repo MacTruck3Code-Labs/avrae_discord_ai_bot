@@ -4,12 +4,12 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, StrictInt, conint, constr, root_validator
 
-from ai_dm.database.models import Entry, Identifier, Phase, PlayerState, Record
+from ai_dm.database.models import Cost, Entry, Identifier, Phase, PlayerState, Record
 from ai_dm.intent import Explore
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, ExploreInstance, Frame, Plan, SceneFacts, validate
-from ai_dm.rules import Check, CitedDefinition, Definition, NoRoll, Passive, Save, Subject, select
+from ai_dm.rules import Check, CitedDefinition, Definition, NoRoll, Passive, Save, SceneObject, Subject, select
 
 
 ClueText = constr(strict=True, regex=r"^[A-Za-z][a-zA-Z0-9 ,.'!?-]{0,239}\Z")
@@ -85,7 +85,7 @@ class Attempt(Entry):
     """Reserve the scoped interaction with full pre-roll evidence inside the transaction."""
 
     scene_id: Identifier
-    subject: Subject
+    subject: Subject | SceneObject
     definition: CitedDefinition | Definition
     modifier: StrictInt | None = Field(...)
     effects: tuple[Passive, ...]
@@ -102,7 +102,8 @@ class ExplorationEntry(Attempt):
         test = values["definition"].resolution
         rolls, faces = values["rolls"], values["faces"]
         modifier, effects = values["modifier"], values["effects"]
-        if values["waiting"] or values["costs"] or values["committed_revision"] != values["revision"] + 1:
+        expected = action_cost(values["subject"], values["definition"])
+        if values["waiting"] or values["costs"] != expected or values["committed_revision"] != values["revision"] + 1:
             raise ValueError("Invalid terminal exploration checkpoint")
         if isinstance(test, NoRoll):
             if rolls or faces or effects or modifier is not None:
@@ -142,6 +143,7 @@ class ExplorationEntry(Attempt):
             or self.rules != facts.manifest.rules
             or self.actor_id != facts.owner_id
             or self.character_id != facts.character_id
+            or self.subject.visible is not True
             or self.subject not in facts.subjects
             or select(facts.manifest, self.subject, None) != self.definition
             or not set(self.discoveries) <= set(scene.discovered)
@@ -158,6 +160,8 @@ class ExplorationEntry(Attempt):
             (roll,) = self.rolls
             label = test.skill.capitalize() if isinstance(test, Check) else f"{test.ability.upper()} save"
             message = f"{label} {roll.total}. " + ("Success." if self.success else "Failure.")
+        if self.costs:
+            message += " Action spent."
         return " ".join([message, *(clue.text for clue in scene.clues if clue.clue_id in self.discoveries)])
 
     def effect(self, scene: Scene) -> VisibleEffect | None:
@@ -198,7 +202,7 @@ class ExplorationEntry(Attempt):
 def preflight(
     state: PlayerState, scene: Scene, request: Explore | ExploreInstance, interaction_id: int
 ) -> Plan | Block:
-    """Shared checks for the command and server-selected, read-only tool proposals."""
+    """Shared checks for local commands and exact server-issued proposals."""
     frame = Frame(**scene.facts.dict(), revision=state.revision)
     if frame.turn != "outside_combat":
         return Block.TIMING
@@ -213,14 +217,31 @@ def preflight(
     return plan
 
 
+def action_cost(subject, definition) -> tuple[Cost, ...]:
+    # Named scene objects use the provisioned scene action. Legacy static fixtures
+    # model independent checks and have no consumable turn budget.
+    if isinstance(subject, SceneObject) and definition.timing == "action":
+        return (Cost(resource_id="action", amount=1),)
+    return ()
+
+
 def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: int) -> Attempt | Block:
     if type(request) is not Explore:
+        raise Denied()
+    return prepare_instance(state, scene, request, interaction_id)
+
+
+def prepare_instance(
+    state: PlayerState, scene: Scene, request: Explore | ExploreInstance, interaction_id: int
+) -> Attempt | Block:
+    if type(request) not in (Explore, ExploreInstance):
         raise Denied()
     plan = preflight(state, scene, request, interaction_id)
     if isinstance(plan, Block):
         return plan
     test = plan.definition.resolution
     key = test.skill if isinstance(test, Check) else test.ability if isinstance(test, Save) else None
+    subject = next(s for s in scene.facts.subjects if s.instance_id == plan.instance_id)
     return Attempt(
         scope=plan.scope,
         rules=state.rules,
@@ -233,9 +254,9 @@ def prepare(state: PlayerState, scene: Scene, request: Explore, interaction_id: 
         waiting=False,
         hp=state.character.hp,
         rolls=(),
-        costs=(),
+        costs=action_cost(subject, plan.definition),
         scene_id=scene.scene_id,
-        subject=next(s for s in scene.facts.subjects if s.instance_id == plan.instance_id),
+        subject=subject,
         definition=plan.definition,
         modifier=plan.modifier,
         effects=tuple(e for e in scene.effects if e.applies_to == key),

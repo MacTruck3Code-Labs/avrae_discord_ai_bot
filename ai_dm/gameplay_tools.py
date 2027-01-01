@@ -4,20 +4,19 @@ from dataclasses import dataclass
 from secrets import token_hex
 from typing import Protocol
 
-from ai_dm import campaign_context, combat, exploration, gameplay_payloads as wire
+from ai_dm import campaign_context, combat, exploration, gameplay_payloads as wire, mechanics
 from ai_dm.automation import Burst, Conduit
 from ai_dm.campaign_context import Scene, player_references, visible
 from ai_dm.catalog import Lookup
+from ai_dm.database.automation import payment_for
 from ai_dm.database.models import PlayerState, Rules, Scope
 from ai_dm.integrations.tool_calls import ToolCall, ToolDefinition, ToolResult, validate
-from ai_dm.intent import CombatAction, Invocation
+from ai_dm.intent import AimedAction, AimedInvocation, Move
 from ai_dm.inventory import Item
 from ai_dm.party_map import KEY, Snapshot
 from ai_dm.permissions import Actor, Authority, Denied, Grant, authorize
 from ai_dm.planning import Block, ExploreInstance
-from ai_dm.rules import Catalog, NoRoll, SceneObject, Subject, select
-
-Request = ExploreInstance | CombatAction | Invocation
+from ai_dm.rules import Catalog, NoRoll, SceneNPC, SceneObject, Subject, select
 
 
 class Reader(Protocol):
@@ -25,6 +24,11 @@ class Reader(Protocol):
 
     async def read_context(self, actor: Actor, expected: Grant, interaction_id: int) -> campaign_context.Snapshot:
         """Read the linked PC and its scoped view in an idle campaign."""
+
+    async def read_participants(
+        self, actor: Actor, expected: Grant, interaction_id: int, scene: combat.Encounter
+    ) -> mechanics.Participants:
+        """Read active seat evidence for movement or reaction preflight. Never sent to the provider."""
 
     async def owned_items(self, actor: Actor, expected: Grant) -> tuple[Item, ...]:
         """Read only validated possessions of the linked PC."""
@@ -42,11 +46,11 @@ class Candidate:
     interaction_id: int
     rules: Rules
     subject_id: str
-    definition_id: str
-    request: Request
+    definition_id: str | None
+    request: mechanics.Request
     option: wire.Option
     ambiguous: bool
-    attempt: combat.Attempt | None
+    review: mechanics.Review
 
 
 def _content(scene: Scene | None):
@@ -56,39 +60,46 @@ def _content(scene: Scene | None):
     catalog = scene.facts.manifest
     if not isinstance(catalog, Catalog):
         return
-    allowed = {s.instance_id for s in visible(scene)}
+    allowed = {(s.target, s.instance_id) for s in visible(scene)}
     for recipe in scene.automation.enabled:
         if isinstance(recipe.effect, (Burst, Conduit)):
             row = scene.automation.bound_definition(recipe, catalog)
-            if catalog.available(row) and row.instance_id in allowed:
+            if catalog.available(row) and (row.target, row.instance_id) in allowed:
                 yield recipe, row
 
 
-def _combat_requests(scene: combat.Encounter, subject: Subject):
-    """Compatibility with the existing kind-targeted, NPC-only combat preflight."""
-    if subject.target == "goblin":
-        yield "cast", "Fireball", CombatAction(kind="fireball", target=subject.target)
-        yield "attack", "Spark Lance", CombatAction(kind="spark_lance", target=subject.target)
-        for recipe, row in _content(scene):
-            if isinstance(recipe.effect, Burst) and row.instance_id == subject.instance_id:
-                yield "cast", row.title, Invocation(kind="import_spell", key=recipe.key, target=subject.target)
+def _combat_requests(scene, subject, participants):
+    target = dict(target=subject.target, instance_id=subject.instance_id)
+    if subject.target != "partner":
+        yield "cast", "Fireball", AimedAction(kind="fireball", **target), None
+    yield "attack", "Spark Lance", AimedAction(kind="spark_lance", **target), None
+    for recipe, row in _content(scene):
+        if row.instance_id != subject.instance_id or row.target != subject.target:
+            continue
+        if isinstance(recipe.effect, Burst):
+            yield "cast", row.title, AimedInvocation(kind="import_spell", key=recipe.key, **target), None
+        elif payment := payment_for(recipe, participants.gear):
+            yield "item", row.title, AimedInvocation(kind="import_item", key=recipe.key, **target), payment
 
 
-def _preflight(state: PlayerState, scene: Scene, subject: Subject | SceneObject, interaction_id: int):
+def _preflight(state: PlayerState, scene: Scene, subject, number: int, participants: mechanics.Participants):
     if isinstance(scene, exploration.Scene):
         request = ExploreInstance(instance_id=subject.instance_id)
-        plan = exploration.preflight(state, scene, request, interaction_id)
-        if isinstance(plan, Block) or plan.instance_id != subject.instance_id:
+        attempt = exploration.prepare_instance(state, scene, request, number)
+        if isinstance(attempt, Block):
             return
-        result = plan.definition.resolution
+        result = attempt.definition.resolution
         if isinstance(result, NoRoll) and result.kind == "impossible":
             return
-        yield "explore", "Explore", request, plan.definition, None
-    elif isinstance(subject, Subject):
-        for kind, label, request in _combat_requests(scene, subject):
-            attempt = combat.prepare(state, scene, request, interaction_id)
+        yield "explore", "Explore", request, mechanics.Review(state, scene, attempt, participants)
+    elif isinstance(subject, (Subject, SceneNPC)):
+        for kind, label, request, payment in _combat_requests(scene, subject, participants):
+            if participants.roster:
+                attempt = mechanics.prepare_interrupt(state, scene, request, number, participants.roster)
+            else:
+                attempt = combat.prepare(state, scene, request, number)
             if not isinstance(attempt, Block) and attempt.subject == subject:
-                yield kind, label, request, attempt.definition, attempt
+                yield kind, label, request, mechanics.Review(state, scene, attempt, participants, payment)
 
 
 class GameplayTools:
@@ -136,6 +147,7 @@ class GameplayTools:
         self._location: str | None = None
         self._subjects: dict[str, wire.Subject] = {}
         self._chart: Snapshot | None = None
+        self._participants: mechanics.Participants | None = None
         self._refs: dict[tuple, str] = {}
         self._issued: dict[str, Candidate] = {}
         self.tools = (
@@ -169,8 +181,8 @@ class GameplayTools:
             ToolDefinition("history", "Read discoveries you earned here as data.", wire.Empty, wire.History),
             ToolDefinition(
                 "legal_actions",
-                "List preflight options. Propose only a returned action_ref.",
-                wire.Page,
+                "List preflight options. Use group movement for charted routes. Propose only a returned action_ref.",
+                wire.Actions,
                 wire.LegalActions,
             ),
         )
@@ -183,6 +195,10 @@ class GameplayTools:
     async def ensure_current(self):
         actor = self._grant.actor
         if self._chart is not None and await self._reader.map_snapshot(actor, self._grant) != self._chart:
+            raise Denied()
+        if self._participants is not None and self._participants != await self._reader.read_participants(
+            actor, self._grant, self._interaction, self._scene
+        ):
             raise Denied()
         snapshot = await self._reader.read_context(actor, self._grant, self._interaction)
         if snapshot != self._snapshot or await authorize(self._reader.authority, actor, "dm") != self._grant:
@@ -282,7 +298,24 @@ class GameplayTools:
                 return self._page(entries, args.offset)
         if name == "legal_actions" and scene:
             subjects = visible(scene)
-            if isinstance(scene, exploration.Scene):
+            if (
+                isinstance(scene, combat.Encounter)
+                and scene.turns
+                and (scene.turns.reactions or args.group == "movement")
+            ):
+                if scene.turns.active.character_id != pc.character_id:
+                    return dict(entries=())
+                if self._participants is None:
+                    self._participants = await self._reader.read_participants(
+                        self._grant.actor, self._grant, self._interaction, scene
+                    )
+                    await self.ensure_current()
+            if args.group == "movement":
+                if not await self._map():
+                    return dict(status="unavailable", entries=())
+                choices = self._moves()
+                page = self._page(list(choices), args.offset)
+            elif isinstance(scene, exploration.Scene):
                 # One possible exploration action per subject. Bound preflight work
                 # to the same visible page as location, including ineligible rows.
                 page = self._page(subjects, args.offset)
@@ -465,21 +498,59 @@ class GameplayTools:
             **self._page(entries, offset),
         )
 
-    def _options(self, subjects: tuple[Subject | SceneObject, ...]) -> dict[wire.Option, Candidate]:
+    def _moves(self) -> dict[wire.Option, Candidate]:
+        scene = self._scene
+        if not self._chart or not isinstance(scene, combat.Encounter):
+            return {}
+        options = {}
+        for request, attempt in mechanics.routes(self._state, scene, self._chart.view, self._interaction):
+            leg = request.path[0]
+            option = wire.Option(
+                action_ref=self._ref("move", request),
+                kind="move",
+                label=f"Move {leg.feet} ft {leg.direction}",
+                target_ref=self._ref("cell", attempt.path[-1]),
+                target_label=f"Cell {attempt.path[-1]}",
+            )
+            review = mechanics.Review(self._state, scene, attempt, self._participants or mechanics.Participants())
+            options[option] = Candidate(
+                self._grant,
+                self._state.scope,
+                self._interaction,
+                self._state.rules,
+                attempt.character_id,
+                None,
+                request,
+                option,
+                False,
+                review,
+            )
+        return options
+
+    def _options(self, subjects: tuple[Subject | SceneObject | SceneNPC, ...]) -> dict[wire.Option, Candidate]:
         scene = self._scene
         if not scene:
             return {}
         # Include every visible subject, even across page boundaries or without a legal action.
-        labels = [s.label.casefold() for s in visible(scene)]
+        labels = [s.label.strip().casefold() for s in visible(scene)]
+        participants = mechanics.Participants()
+        if isinstance(scene, combat.Encounter) and scene.turns and scene.turns.reactions:
+            if not self._participants:
+                raise Denied()
+            participants = self._participants
         options = {}
         for subject in subjects:
-            for kind, label, request, definition, attempt in _preflight(self._state, scene, subject, self._interaction):
+            for kind, label, request, review in _preflight(
+                self._state, scene, subject, self._interaction, participants
+            ):
+                definition = review.attempt.definition
                 option = wire.Option(
                     action_ref=self._ref("option", request, subject.instance_id, definition.definition_id),
                     kind=kind,
                     label=label,
                     target_ref=self._ref("subject", subject.instance_id),
                     target_label=subject.label,
+                    item_ref=self._ref("item", review.payment.before.instance_id) if review.payment else None,
                 )
                 options[option] = Candidate(
                     self._grant,
@@ -490,8 +561,8 @@ class GameplayTools:
                     definition.definition_id,
                     request,
                     option,
-                    labels.count(subject.label.casefold()) != 1,
-                    attempt,
+                    labels.count(subject.label.strip().casefold()) != 1,
+                    review,
                 )
         return options
 
@@ -505,7 +576,8 @@ class GameplayTools:
         if not issued or not self._scene:
             raise Denied()
         selected = tuple(s for s in visible(self._scene) if s.instance_id == issued.subject_id)
-        for option, candidate in self._options(selected).items():
+        choices = self._moves() if isinstance(issued.request, Move) else self._options(selected)
+        for option, candidate in choices.items():
             if option.action_ref == ref and issued == candidate:
                 return candidate
         raise Denied()

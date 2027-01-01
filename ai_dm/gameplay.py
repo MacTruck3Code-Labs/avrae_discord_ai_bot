@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ai_dm.combat import Attempt
+from ai_dm import mechanics
+from ai_dm.gameplay_tools import Candidate
 from ai_dm.database.models import Delivery, Phase, Scope
 from ai_dm.integrations.provider import Provider
 from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Move, Stance
@@ -55,12 +56,27 @@ class GameplayService:
         result = await self._store.play(actor, grant, request, interaction_id)
         return await self._replies(result)
 
-    async def confirm(self, actor: Actor, grant: Grant, attempt: Attempt) -> Replies | Block | Ticket:
-        if await authorize(self._store.authority, actor, "dm") != grant:
+    async def confirm(
+        self, actor: Actor, grant: Grant, candidate: Candidate, confirmation_id: int, deadline: float
+    ) -> Replies | Block | Ticket:
+        mechanics.check_deadline(deadline)
+        if (
+            candidate.ambiguous
+            or candidate.grant != grant
+            or await authorize(self._store.authority, actor, "dm") != grant
+        ):
             raise Denied()
-        number = attempt.interaction_id
-        await self.reserve_combat(actor, grant, attempt.request, number)
-        result = await self._store.play(actor, grant, attempt.request, number, confirmed=attempt)
+        number = candidate.interaction_id
+        await self._store.reserve_combat(actor, grant, candidate.request, number, confirmation_id=confirmation_id)
+        result = await self._store.play(
+            actor,
+            grant,
+            candidate.request,
+            number,
+            confirmed=candidate.review,
+            confirmation_id=confirmation_id,
+            deadline=deadline,
+        )
         return await self._replies(result)
 
     async def _replies(self, result) -> Replies | Block | Ticket:
@@ -90,6 +106,9 @@ class GameplayService:
             or current.character_id != grant.character_id
         ):
             raise Denied()
+        if not public and phase.action_id.startswith("explore:"):
+            if await self._store.exploration_dispatch(actor, delivery) != message:
+                raise Denied()
         return GameplayResult(delivery, message)
 
     async def validate_public_dispatch(self, actor: Actor, result: GameplayResult) -> None:
