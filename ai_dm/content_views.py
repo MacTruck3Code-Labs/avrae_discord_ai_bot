@@ -95,7 +95,7 @@ def render(review: Review) -> str:
     if prepared.payload:
         lines.append(f"Decision SHA-256 `{digest(prepared.payload)}`")
     if prepared.receipt:
-        lines.append("Approved · not active. No publication or gameplay change.")
+        lines.append("Approved. Check `releases synthetic` for publication and activation. No gameplay change here.")
     elif prepared.payload:
         lines.append("Not approved · not active. Confirm within two minutes or cancel.")
     else:
@@ -123,12 +123,12 @@ async def open_review(interaction, service, grant, number, instruction):
 
 
 class ContentView(disnake.ui.View):
-    def __init__(self, service, review):
+    def __init__(self, service, review, *, label=None):
         super().__init__(timeout=120)
         self.service = service
         self.review = review
         self.used = False
-        self._add("Save correction" if review.snapshot.correction else "Approve selection", True)
+        self._add(label or ("Save correction" if review.snapshot.correction else "Approve selection"), True)
         self._add("Cancel", False)
 
     def _add(self, label, confirm):
@@ -166,6 +166,12 @@ class ContentView(disnake.ui.View):
             raise Denied()
         check()
         self.used = True
+        message = await self.finish(actor, grant, number, review, confirm)
+        if not routed(interaction, actor, number) or interaction.data.custom_id != key:
+            raise Denied()
+        await private_reply(interaction, message)
+
+    async def finish(self, actor, grant, number, review, confirm):
         content = self.service.configuration.content
         receipt = await content.finish(actor, grant, number, review, confirm=confirm)
         self.stop()
@@ -178,6 +184,4 @@ class ContentView(disnake.ui.View):
                 "Approved" if receipt.operation == "approved" else f"Correction saved at revision {receipt.revision}"
             )
             message = f"{status} · not active. No gameplay change. SHA-256 `{receipt.digest}`"
-        if not routed(interaction, actor, number) or interaction.data.custom_id != key:
-            raise Denied()
-        await private_reply(interaction, message)
+        return message

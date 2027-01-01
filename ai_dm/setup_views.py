@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import disnake
 
-from ai_dm import content_views, source_upload
+from ai_dm import content_views, release_views, source_upload
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
@@ -144,6 +144,8 @@ async def open_setup(interaction, service, grant, number, instruction, attachmen
 
             job = await service.configuration.library.stage(grant, declaration, read, interaction_id=number)
             return await _library_reply(interaction, service, grant, number, status, staged=job)
+        if release_views.accepts(instruction):
+            return await release_views.open_release(interaction, service, grant, number, instruction)
         if (instruction or "").strip().startswith(("review synthetic ", "correct synthetic ")):
             return await content_views.open_review(interaction, service, grant, number, instruction)
         if (instruction or "").strip().casefold().removesuffix(".") in (
@@ -282,9 +284,9 @@ class CampaignForm(disnake.ui.Modal):
                     value=", ".join(map(str, settings.party)) if settings else None,
                 ),
                 disnake.ui.TextInput(
-                    label="Content manifest (keep existing)",
+                    label="Manifest (empty at creation, then keep)",
                     custom_id="manifest",
-                    max_length=5,
+                    max_length=9,
                     value=settings.label if settings else None,
                 ),
             ])
