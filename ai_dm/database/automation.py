@@ -33,7 +33,7 @@ async def recharge(db, campaign, engine, session) -> tuple[Balance, ...]:
     pc = engine.players[engine.scene.turns.active.character_id].character
     items = None
     changes = []
-    for recipe in release.package.recipes:
+    for recipe in release.enabled:
         effect = recipe.effect
         if not isinstance(effect, Conduit) or effect.recharge not in engine.progress.expired:
             continue

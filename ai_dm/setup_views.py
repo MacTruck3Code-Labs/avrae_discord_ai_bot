@@ -23,7 +23,7 @@ INVALID = (
 def _settings(rules, settings):
     policy = f"auto-decline after {settings.auto_decline_seconds}s" if settings.auto_decline_seconds else "pause"
     return (
-        f"Edition {rules.edition} • {settings.manifest} manifest (`{rules.release_id}`)\n"
+        f"Edition {rules.edition} • {settings.label} manifest (`{rules.release_id}`)\n"
         f"Party IDs {', '.join(map(str, settings.party))}\nReaction policy — {policy}"
     )
 
@@ -50,7 +50,7 @@ def _status(grant, status):
         text += "\n" + (
             "Delegates can change only the timeout."
             if grant.operator_role is OperatorRole.DELEGATED
-            else "Only an empty manifest is available. Party membership grants no access."
+            else "Start empty. Use `releases synthetic` to manage published content. Party membership grants no access."
         )
     return text
 
@@ -282,10 +282,10 @@ class CampaignForm(disnake.ui.Modal):
                     value=", ".join(map(str, settings.party)) if settings else None,
                 ),
                 disnake.ui.TextInput(
-                    label="Content manifest (type empty)",
+                    label="Content manifest (keep existing)",
                     custom_id="manifest",
                     max_length=5,
-                    value=settings.manifest if settings else None,
+                    value=settings.label if settings else None,
                 ),
             ])
         fields.append(

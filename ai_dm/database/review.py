@@ -46,11 +46,12 @@ class Decision(Record):
                 raise ValueError("Wrong source")
         return v
 
-    def check_catalog(self) -> Catalog | None:
+    def check_catalog(self, rules=None) -> Catalog | None:
         """Materialize host-only #22 citations from a confirmed receipt. No campaign pin or permission to play."""
         data = self.payload
         if not isinstance(data, content.Selection) or not data.checks:
             return None
+        rules = rules or data.rules
         rows = {r.candidate_id: r for r in data.proposal.records}
         definitions = []
         for check in data.checks:
@@ -66,7 +67,7 @@ class Decision(Record):
                     digest=self.digest,
                 )
             cited = CitedDefinition(
-                **check.dict(),
+                **check.copy(update={"rules": rules}).dict(),
                 page=row.page,
                 title=row.name,
                 visibility="host",
@@ -77,7 +78,7 @@ class Decision(Record):
                 cited = cited.copy(update={"audit": audit.copy(update={"digest": cited.digest})})
             definitions.append(cited)
         source = EditionSource(
-            rules=data.rules,
+            rules=rules,
             source_id=data.checks[0].source_id,
             origin="synthetic",
             revision=self.digest,
@@ -85,9 +86,7 @@ class Decision(Record):
             excluded=False,
             locators=tuple(d.locator for d in definitions),
         )
-        return Catalog(
-            scope=self.scope, host=self.owner_id, rules=data.rules, definitions=definitions, sources=[source]
-        )
+        return Catalog(scope=self.scope, host=self.owner_id, rules=rules, definitions=definitions, sources=[source])
 
 
 @dataclass(frozen=True)

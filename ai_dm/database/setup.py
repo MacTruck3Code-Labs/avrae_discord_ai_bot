@@ -50,13 +50,18 @@ def proposal(role: OperatorRole, current: Status, fields: dict[str, str]) -> tup
         if set(fields) != {"edition", "party", "timeout", "manifest"}:
             raise Denied()
         edition = fields["edition"]
-        rules = Rules(edition=edition, release_id=f"empty-{edition}-v1")
-        if current.rules and current.rules != rules:
-            raise Denied()
+        if current.settings:
+            if fields["manifest"] != current.settings.label or edition != current.rules.edition:
+                raise Denied()
+            rules, manifest = current.rules, current.settings.manifest
+        else:
+            if fields["manifest"] != "empty":
+                raise Denied()
+            rules, manifest = Rules(edition=edition, release_id=f"empty-{edition}-v1"), "empty"
         ids = [part.strip() for part in fields["party"].split(",")]
         if any(not re.fullmatch("[1-9][0-9]{0,18}", part) for part in ids):
             raise Denied()
-        party, manifest = tuple(map(int, ids)), fields["manifest"]
+        party = tuple(map(int, ids))
     elif role is OperatorRole.DELEGATED and current.settings and set(fields) == {"timeout"}:
         rules, party, manifest = current.rules, current.settings.party, current.settings.manifest
     else:

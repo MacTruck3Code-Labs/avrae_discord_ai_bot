@@ -25,7 +25,9 @@ def validate_release(campaign, scene):
     if campaign.automation_digest != (active.active_digest if active else None):
         raise Denied()
     if active:
-        if campaign.settings or campaign.role(active.package.host) != OperatorRole.HOST:
+        if campaign.role(active.package.host) != OperatorRole.HOST or (
+            active.origin != (campaign.settings.manifest if campaign.settings else "synthetic-fixture-v1")
+        ):
             raise Denied()
         active.validate_scene(scene)
         active.extend(scene.facts.manifest)
