@@ -66,9 +66,16 @@ def _render(data: wire.Result) -> str:
     elif isinstance(data, wire.Character):
         return f"{data.name} • HP {data.hp}/{data.max_hp} • temporary HP {data.temp_hp} • AC {data.ac}"
     elif isinstance(data, wire.Combat):
+        if data.own_turn is None:
+            return UNAVAILABLE
         if not data.own_turn:
             return "It isn’t your turn."
-        return "Your turn. " + ("Action available." if data.action_remaining else "No verified action available.")
+        status = {True: "available", False: "spent", None: "unknown"}
+        movement = "unknown" if data.movement_ft is None else f"{data.movement_ft} ft remaining"
+        return (
+            f"Your turn. Action {status[data.action_remaining]}. "
+            f"Bonus action {status[data.bonus_remaining]}. Movement {movement}."
+        )
     elif isinstance(data, wire.Inventory):
         lines = [f"{item.kind.capitalize()} × {item.quantity}" for item in data.entries]
     elif isinstance(data, wire.Location):

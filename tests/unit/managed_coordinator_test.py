@@ -22,6 +22,7 @@ from tests.selfhost.persistence import (
     RULES,
     combat_encounter,
     imported_fixture,
+    initiative_encounter,
     reaction_scene,
 )
 from tests.unit.managed_commands_test import interaction, invoke, registered_cog
@@ -79,6 +80,12 @@ def final(kind, **fields):
 
 def results(body):
     return {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
+
+
+def combat_read(body):
+    if not results(body):
+        return batch(chat_call("combat"))
+    return final("read", call_id="combat")
 
 
 def propose(body, kind="propose"):
@@ -424,4 +431,40 @@ class CoordinatorTests(GameplayFixture):
         self.assertTrue(inter.command_failed)
         inter.followup.send.assert_not_awaited()
         inter.channel.send.assert_not_awaited()
+        self.assert_idle()
+
+    async def test_movement_and_bonus_questions_report_current_budgets(self):
+        self.add(initiative_encounter(A))
+        self.respond = combat_read
+        self.assertEqual(
+            await self.submit("How much farther can I get this turn?"),
+            ("Your turn. Action available. Bonus action available. Movement 20 ft remaining.", None),
+        )
+        self.db.dm_combat_state.rows[0]["turns"].update(action=False, bonus=False, movement=0)
+        self.assertEqual(
+            await self.submit("Did I already use my bonus action?", number=102),
+            ("Your turn. Action spent. Bonus action spent. Movement 0 ft remaining.", None),
+        )
+        self.assert_idle()
+
+    async def test_partial_combat_read_keeps_unknown_budgets_distinct_from_spent(self):
+        self.add(combat_encounter(A))
+        self.respond = combat_read
+        self.assertEqual(
+            await self.submit("Can I still move or use a bonus action?"),
+            ("Your turn. Action available. Bonus action unknown. Movement unknown.", None),
+        )
+        self.assert_idle()
+
+    async def test_off_turn_read_hides_active_seat_budgets_from_player_and_model(self):
+        self.add(initiative_encounter(A))
+        self.respond = combat_read
+        self.assertEqual(
+            await self.submit("How much movement and bonus action time do I have?", actor=PEER),
+            ("It isn’t your turn.", None),
+        )
+        data = results(self.posts[-1])["combat"]
+        self.assertIs(data["own_turn"], False)
+        for field in ("movement_ft", "action_remaining", "bonus_remaining"):
+            self.assertIsNone(data[field])
         self.assert_idle()
