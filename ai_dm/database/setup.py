@@ -7,8 +7,9 @@ import time
 from weakref import WeakValueDictionary
 
 from ai_dm.database.library import Library
+from ai_dm.database.review import ContentService
 from ai_dm.database.models import CampaignState, Reservation, Rules, Settings
-from ai_dm.database.schema import Conflict, transaction
+from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.database.store import Store, _campaign
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
 
@@ -76,6 +77,7 @@ class SetupService:
         self.store = store
         self.db = store._db
         self.library = Library(self)
+        self.content = ContentService(self.library)
         # Only live server-rendered reviews can be confirmed. Restart drops all outstanding controls.
         self._reviews = WeakValueDictionary()
 
@@ -155,6 +157,7 @@ class SetupService:
             )
             if changed.modified_count != 1:
                 raise Conflict()
+            await content_fence(self.db, scope, session)
             await self.db.dm_setup_audit.insert_one(
                 {
                     "scope": scope.dict(),
