@@ -185,6 +185,10 @@ def _read(raw: bytes, declaration: Declaration, digest: str, pages: tuple[int, .
         yield from _sections(number, text)
 
 
+def candidate_id(identity: str, edition: str, ordinal: int) -> str:
+    return hashlib.sha256(f"{VERSION}/{identity}/{edition}/{ordinal}".encode()).hexdigest()
+
+
 def _candidate(part: Section, edition: str, identity: str, ordinal: int) -> Candidate:
     schema = SCHEMAS[part.kind]
     numeric = schema.__fields__.keys() - {"kind"}
@@ -245,7 +249,7 @@ def _candidate(part: Section, edition: str, identity: str, ordinal: int) -> Cand
             values.pop(key, None)
         facts = schema(kind=part.kind, **values)
     return Candidate(
-        candidate_id=hashlib.sha256(f"{VERSION}/{identity}/{edition}/{ordinal}".encode()).hexdigest(),
+        candidate_id=candidate_id(identity, edition, ordinal),
         page=part.page,
         section=ordinal,
         line=part.line,
