@@ -70,6 +70,13 @@ repeated IDs or equivalent calls under fresh IDs, and wrong, copied or
 reused result bindings. Every round requires positive integer
 `usage.prompt_tokens`, `completion_tokens` and their sum `total_tokens`.
 Missing or inconsistent usage aborts before any further lookup or response.
+Optional `prompt_tokens_details` and `completion_tokens_details` objects
+accept nonnegative integer counts. Both allow `audio_tokens`. Prompt details
+also allow `cached_tokens`. Completion details also allow `reasoning_tokens`,
+`accepted_prediction_tokens` and `rejected_prediction_tokens`. Unknown fields
+fail validation. Only the three required counters determine token budgets.
+The provider discards breakdowns without logging or adding them to history.
+The raw response byte limit still covers the entire envelope.
 
 | Whole-exchange budget | Default | Maximum |
 | --- | ---: | ---: |

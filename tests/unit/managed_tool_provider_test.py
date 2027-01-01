@@ -411,3 +411,50 @@ class ToolProviderTests(unittest.IsolatedAsyncioTestCase):
             await work
         post.assert_awaited_once()
         reader.assert_awaited_once()
+
+    async def test_usage_details_do_not_change_history_or_token_budgets(self):
+        details = dict(
+            prompt_tokens_details={"cached_tokens": 7, "audio_tokens": 0},
+            completion_tokens_details={
+                "reasoning_tokens": 2,
+                "audio_tokens": 0,
+                "accepted_prediction_tokens": 1,
+                "rejected_prediction_tokens": 0,
+            },
+        )
+        usage = dict(USAGE, **details)
+        replies = [
+            response({"tool_calls": [call()]}, usage=usage),
+            response({"content": '{"kind":"suggest","label":"blue"}'}, "stop", usage),
+        ]
+        post = AsyncMock(side_effect=replies)
+        with self.assertNoLogs("ai_dm.integrations", level="DEBUG"):
+            proposal = await self.complete(post, request=replace(REQUEST, max_tokens=20), max_total_tokens=60)
+        self.assertEqual(proposal.label, "blue")
+        self.assertEqual([item.args[0]["max_tokens"] for item in post.await_args_list], [20, 10])
+        self.assertNotIn("tokens_details", json.dumps(post.await_args.args[0]))
+        for tokens, total in ((19, 60), (20, 59)):
+            post = AsyncMock(side_effect=replies)
+            with self.assertRaises(ToolError):
+                await self.complete(post, request=replace(REQUEST, max_tokens=tokens), max_total_tokens=total)
+            self.assertEqual(post.await_count, 2)
+
+    async def test_usage_details_cannot_replace_counters_or_introduce_unknown_fields(self):
+        reader = AsyncMock()
+        usage = dict(USAGE, prompt_tokens_details={"cached_tokens": 0})
+        for invalid in (
+            {key: value for key, value in usage.items() if key != "prompt_tokens"},
+            dict(usage, completion_tokens=True),
+            dict(usage, total_tokens=31),
+            dict(usage, other_details={}),
+            dict(usage, completion_tokens_details=[]),
+            dict(usage, prompt_tokens_details={"reasoning_tokens": 1}),
+            dict(usage, completion_tokens_details={"unknown": 1}),
+            dict(usage, completion_tokens_details={"reasoning_tokens": -1}),
+            dict(usage, prompt_tokens_details={"cached_tokens": False}),
+            dict(usage, prompt_tokens_details={"cached_tokens": 1.5}),
+        ):
+            post = AsyncMock(return_value=response({"tool_calls": [call()]}, usage=invalid))
+            with self.subTest(usage=invalid), self.assertRaises(ToolError):
+                await self.complete(post, reader=reader)
+        reader.assert_not_awaited()

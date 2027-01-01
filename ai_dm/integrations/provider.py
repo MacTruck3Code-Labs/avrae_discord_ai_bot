@@ -218,9 +218,26 @@ def _check_metadata(response: dict, choice: dict) -> None:
 
 
 def _usage(usage: dict) -> tuple[int, int]:
-    if type(usage) is not dict or usage.keys() != {"prompt_tokens", "completion_tokens", "total_tokens"}:
+    required = {"prompt_tokens", "completion_tokens", "total_tokens"}
+    details = {
+        "prompt_tokens_details": {"audio_tokens", "cached_tokens"},
+        "completion_tokens_details": {
+            "audio_tokens",
+            "reasoning_tokens",
+            "accepted_prediction_tokens",
+            "rejected_prediction_tokens",
+        },
+    }
+    if type(usage) is not dict or not required <= usage.keys() <= required | details.keys():
         raise ValueError("invalid usage fields")
-    if any(type(count) is not int or count < 1 for count in usage.values()):
+    # Breakdowns describe tokens already included in the authoritative counters.
+    for key, allowed in details.items():
+        counts = usage.get(key, {})
+        if type(counts) is not dict or counts.keys() - allowed:
+            raise ValueError("invalid token details")
+        if any(type(count) is not int or count < 0 for count in counts.values()):
+            raise ValueError("invalid token detail count")
+    if any(type(usage[key]) is not int or usage[key] < 1 for key in required):
         raise ValueError("invalid token count")
     if usage["total_tokens"] != usage["prompt_tokens"] + usage["completion_tokens"]:
         raise ValueError("invalid token total")
