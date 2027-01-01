@@ -23,14 +23,35 @@ def _private(fd: int, mode: int) -> None:
         raise PermissionError("Unsafe storage")
 
 
-def publish(root: Path, scope: Scope, owner: int, raw: bytes, source: Inspection) -> str:
+def _directory(root: Path) -> int:
     if (
         not root.is_absolute()
         or root.resolve(strict=True) != root
         or root.is_relative_to(Path(__file__).resolve().parents[1])
     ):
         raise PermissionError("Unsafe storage path")
-    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def read(root: Path, scope: Scope, owner: int, digest: str, size: int) -> bytes:
+    """Re-derive the basename. Never open a user-supplied path or follow a link."""
+    key = object_key(scope, owner, digest)
+    directory = _directory(root)
+    try:
+        _private(directory, stat.S_IFDIR | 0o700)
+        fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as original:
+            _private(fd, stat.S_IFREG | 0o600)
+            raw = original.read(size + 1)
+            if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("Damaged original")
+            return raw
+    finally:
+        os.close(directory)
+
+
+def publish(root: Path, scope: Scope, owner: int, raw: bytes, source: Inspection) -> str:
+    directory = _directory(root)
     try:
         _private(directory, stat.S_IFDIR | 0o700)
         key = object_key(scope, owner, source.sha256)

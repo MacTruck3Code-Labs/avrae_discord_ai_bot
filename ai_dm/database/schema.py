@@ -39,7 +39,16 @@ def unique(*fields, **options):
     return IndexModel([(field, 1) for field in fields], unique=True, **options)
 
 
+SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_extractions": [
+        unique(*SOURCE, "job_id"),
+        IndexModel([(key, 1) for key in (*SOURCE, "names")]),
+    ],
+    "dm_source_index": [
+        unique(*SOURCE, "job_id", "candidate_id"),
+        IndexModel([(key, 1) for key in (*SOURCE, "job_id", "terms")]),
+    ],
     "dm_sourcebooks": [
         unique(*SCOPE, "owner_id", "sha256"),
         unique("interaction_id", partialFilterExpression={"interaction_id": {"$type": "number"}}),

@@ -145,3 +145,78 @@ Text: Road."""
         for digest, pages in (("0" * 64, (1,)), (hashlib.sha256(raw).hexdigest(), (2,))):
             with self.assertRaises(ValueError):
                 normalize(raw, d, digest, pages, "a")
+
+
+class PrivateOriginal(unittest.TestCase):
+    def test_reopen_private_bytes_only(self):
+        from pathlib import Path
+        import tempfile
+
+        from ai_dm import source_volume
+        from ai_dm.database.models import Scope
+
+        scope = Scope(guild_id=1, channel_id=2, campaign_id="frost")
+        raw = b"Snow."
+        source = inspect_source(raw, "txt")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = source_volume.publish(root, scope, 5, raw, source)
+
+            def read():
+                return source_volume.read(root, scope, 5, source.sha256, len(raw))
+
+            self.assertEqual(read(), raw)
+            path = root / key
+            path.chmod(0o644)
+            with self.assertRaises(PermissionError):
+                read()
+            path.chmod(0o600)
+            path.write_bytes(b"Rain.")
+            with self.assertRaises(ValueError):
+                read()
+            path.rename(root / "copy")
+            path.symlink_to(root / "copy")
+            with self.assertRaises(OSError):
+                read()
+
+
+class HostCLI(unittest.IsolatedAsyncioTestCase):
+    async def test_final_authority_and_request_shape(self):
+        from io import BytesIO
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from ai_dm import extract_source
+        from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
+
+        header = dict(
+            scope=dict(guild_id=1, channel_id=2, campaign_id="ice"),
+            host_id=3,
+            job_id="a" * 32,
+            edition="2014",
+            operation="status",
+            format="txt",
+            source_ref="ice",
+            rights="local-processing",
+            rights_ref="r",
+        )
+        setup = MagicMock()
+        setup.store.authority.resolve = AsyncMock(
+            return_value=Grant(Actor(1, 2, 3), "ice", 1, operator_role=OperatorRole.HOST)
+        )
+        setup._authorize = AsyncMock(side_effect=Denied)
+        with patch.object(extract_source.Extractions, "report", return_value=()) as report:
+            for changes in (
+                dict(term="ice"),
+                dict(operation="search", term={"$gt": ""}),
+                dict(operation="approve"),
+                dict(host_id=4),
+                dict(scope=dict(header["scope"], campaign_id="lake")),
+                dict(job_id="../x"),
+            ):
+                with self.assertRaises((Denied, ValueError)):
+                    await extract_source.run(setup, BytesIO(json.dumps({**header, **changes}).encode()))
+            report.assert_not_awaited()
+            with self.assertRaises(Denied):
+                await extract_source.run(setup, BytesIO(json.dumps(header).encode()))
+            report.assert_awaited_once()
+            setup._authorize.assert_awaited_once()
