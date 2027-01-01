@@ -1,6 +1,8 @@
 """Inventory reads and writes within the caller's authenticated campaign transaction."""
 
-from ai_dm.database.models import CampaignState, Character, Cost, Phase, Scope
+from typing import Literal
+
+from ai_dm.database.models import Activation, CampaignState, Character, Cost, Phase, Rules, Scope
 from ai_dm.database.schema import Conflict
 from ai_dm.inventory import (
     Claim,
@@ -18,58 +20,55 @@ from ai_dm.inventory import (
 from ai_dm.permissions import Denied
 
 
-async def _retained(db, campaign, item, session):
-    # A historic instance stays readable only under its exact original campaign activation.
-    if not campaign.settings or item.rules.edition != campaign.rules.edition or item.kind != "gear":
-        return False
-    from ai_dm.database.releases import Change, Publication
+Origin = Activation | Literal["empty"]
 
-    row = await db.dm_content_changes.find_one(
-        {**campaign.scope.query(), "release_id": item.rules.release_id, "after.books.package": item.version},
-        {"_id": 0},
-        session=session,
-    )
+
+async def _origin(db, campaign: CampaignState, rules: Rules, session) -> Origin:
+    """Prove the exact earlier campaign pin, including the empty manifest before first activation."""
+    from ai_dm.database.releases import Change
+
+    if not campaign.settings or rules.edition != campaign.rules.edition:
+        raise Denied()
+    empty = rules.release_id == f"empty-{rules.edition}-v1"
+    match = {"before": "empty"} if empty else {"release_id": rules.release_id}
+    row = await db.dm_content_changes.find_one({**campaign.scope.query(), **match}, {"_id": 0}, session=session)
     if not row:
-        return False
+        raise Denied()
     audit = Change.parse_obj(row)
-    active = audit.after
-    if audit.scope != campaign.scope or active == "empty" or active.rules != item.rules or not active.automation:
-        return False
-    row = await db.dm_content_releases.find_one(
-        {**campaign.scope.query(), "version": active.automation.version, "owner_id": active.host},
-        {"_id": 0},
-        session=session,
-    )
-    if not row:
-        return False
-    release = Publication.parse_obj(row)
-    package = release.approval.payload.package
-    return bool(
-        release.scope == campaign.scope
-        and package
-        and package.digest == item.version
-        and any(
-            r.candidate.candidate_id == item.definition_id
-            and r.candidate.section not in active.automation.exclude
-            and r.effect.kind == "conduit"
-            for r in package.recipes
-        )
-    )
+    if audit.scope != campaign.scope or audit.campaign_revision > campaign.revision or audit.after == "empty":
+        raise Denied()
+    if empty:
+        if audit.before != "empty" or audit.after.edition != rules.edition:
+            raise Denied()
+        return "empty"
+    if audit.after.rules != rules:
+        raise Denied()
+    return audit.after
 
 
-async def owned(db, owner: Owner, campaign: CampaignState, session) -> dict[str, Item]:
-    items = {}
+async def owned_with_history(
+    db, owner: Owner, campaign: CampaignState, session
+) -> tuple[dict[str, Item], dict[Rules, Origin]]:
+    """Validate the whole container graph. An old rules pin proves custody, never permission to use a recipe."""
+    if owner.scope != campaign.scope:
+        raise Denied()
+    items, history = {}, {}
     cursor = db.dm_inventory.find({**owner.query(), "offered": False}, {"_id": 0}, session=session)
     async for row in cursor:
         item = Item.parse_obj(row)
         if item.scope != campaign.scope or item.offered or item.instance_id in items:
             raise Denied()
-        if item.rules != campaign.rules and not await _retained(db, campaign, item, session):
-            raise Denied()
         if item.owner_id != owner.owner_id or item.character_id != owner.character_id:
             raise Denied()
+        if item.rules != campaign.rules and item.rules not in history:
+            history[item.rules] = await _origin(db, campaign, item.rules, session)
         items[item.instance_id] = item
     validate_pack(items)
+    return items, history
+
+
+async def owned(db, owner: Owner, campaign: CampaignState, session) -> dict[str, Item]:
+    items, _ = await owned_with_history(db, owner, campaign, session)
     return items
 
 

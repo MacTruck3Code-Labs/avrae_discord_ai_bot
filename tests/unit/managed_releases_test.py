@@ -1,12 +1,17 @@
-"""Pure manifest policy. The registered probe obtains real receipts through setup."""
+"""Manifest policy and inventory reads. The registered probe obtains real receipts through setup."""
 
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock
 
 from ai_dm import releases
 from ai_dm.content_review import digest
+from ai_dm.database import automation, inventory
 from ai_dm.database.models import CampaignState, Settings
+from ai_dm.database.releases import Change
 from ai_dm.database.review import Decision
 from ai_dm.database.setup import Status, proposal
+from ai_dm.inventory import Item, Owner
 from ai_dm.permissions import Denied, OperatorRole
 from tests.unit.managed_content_review_test import JOB, report
 
@@ -82,3 +87,114 @@ class Releases(unittest.TestCase):
         with self.assertRaises(ValueError):
             CampaignState.parse_obj({**active.dict(), "rules": initial.rules})
         self.assertEqual(base.install(active), initial.copy(update={"revision": 3}))
+
+
+class HistoricalInventory(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.approval = receipt()
+        scope = self.approval.scope
+        self.owner = Owner(scope=scope, owner_id=7, character_id="same")
+        self.empty = CampaignState(
+            scope=scope,
+            operators=[dict(user_id=3, role="host")],
+            revision=1,
+            rules=releases.project(scope, 3, "2014", ()).catalog.rules,
+            settings=Settings(party=(7,), auto_decline_seconds=None, manifest="empty"),
+        )
+        self.full = releases.project(scope, 3, "2014", ((self.approval, ()),))
+        self.excluded = releases.project(scope, 3, "2014", ((self.approval, (2, 4, 5)),))
+
+    def reader(self, origin, *items):
+        audit = Change(
+            scope=self.owner.scope,
+            owner_id=3,
+            interactions=(21, 22),
+            at_ms=200,
+            campaign_revision=2,
+            operation="activate",
+            target_revision=None,
+            before="empty",
+            after=origin.manifest,
+            release_id=origin.manifest.rules.release_id,
+            migration=dict(decision="retain", incompatible_gear=False, incompatible_sheets=False),
+        )
+
+        async def rows(query, *args, **kwargs):
+            self.assertEqual(query, {**self.owner.query(), "offered": False})
+            for item in items:
+                yield item.dict()
+
+        return SimpleNamespace(
+            dm_inventory=SimpleNamespace(find=rows),
+            dm_content_changes=SimpleNamespace(find_one=AsyncMock(return_value=audit.dict())),
+        )
+
+    async def test_empty_origin_and_nested_pack_are_scoped_and_require_history(self):
+        current = self.full.install(self.empty)
+        bag = Item(
+            **self.owner.dict(),
+            rules=self.empty.rules,
+            instance_id="pack",
+            definition_id="bag",
+            kind="container",
+            version="local",
+            quantity=1,
+            offered=False,
+        )
+        stack = Item(**{
+            **bag.dict(),
+            "instance_id": "stack",
+            "kind": "arrows",
+            "definition_id": "arrow",
+            "quantity": 9,
+            "container_id": "pack",
+        })
+        db = self.reader(self.full, bag, stack)
+        self.assertEqual(await inventory.owned(db, self.owner, current, None), {"pack": bag, "stack": stack})
+        db.dm_content_changes.find_one.assert_awaited_once_with(
+            {**self.owner.scope.query(), "before": "empty"}, {"_id": 0}, session=None
+        )
+        db.dm_content_changes.find_one.return_value = None
+        with self.assertRaises(Denied):
+            await inventory.owned(db, self.owner, current, None)
+        for bad in (
+            {"owner_id": 8},
+            {"character_id": "friend"},
+            {"container_id": "missing"},
+            {"scope": receipt(channel=4).scope},
+            {"rules": self.excluded.manifest.rules},
+            {"rules": self.empty.rules.copy(update={"edition": "2024"})},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(Denied):
+                await inventory.owned(self.reader(self.full, bag, stack.copy(update=bad)), self.owner, current, None)
+
+    async def test_excluded_or_incompatible_gear_is_readable_without_recharge(self):
+        recipe = self.full.automation.package.recipes[1]
+        event = recipe.effect.recharge
+        rod = Item(
+            **self.owner.dict(),
+            rules=self.full.manifest.rules,
+            definition_id=recipe.candidate.candidate_id,
+            instance_id="rod",
+            kind="gear",
+            quantity=1,
+            version=self.full.automation.package.digest,
+            offered=False,
+            slot=recipe.effect.slot,
+            attunable=True,
+            max_charges=2,
+            charges=1,
+        )
+        alternate = releases.project(self.owner.scope, 3, "2014", ((receipt(choices="2=conduit/1d8/hit"), ()),))
+        for origin, target in ((self.full, self.excluded), (self.excluded, self.full), (self.full, alternate)):
+            current = target.install(origin.install(self.empty))
+            item = rod.copy(update={"rules": origin.manifest.rules})
+            db = self.reader(origin, item)
+            self.assertEqual(await inventory.owned(db, self.owner, current, None), {"rod": item})
+            turns = SimpleNamespace(active=self.owner, round_num=event.round_num)
+            engine = SimpleNamespace(
+                scene=SimpleNamespace(automation=target.automation, turns=turns),
+                players={"same": SimpleNamespace(character=self.owner)},
+                progress=SimpleNamespace(expired=(event,)),
+            )
+            self.assertEqual(await automation.recharge(db, current, engine, None), ())

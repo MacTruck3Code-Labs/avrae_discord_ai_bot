@@ -136,16 +136,17 @@ def _key(campaign, grant):
     return {**campaign.scope.query(), "owner_id": grant.actor.user_id}
 
 
-async def _publication(db, campaign, grant, version, session):
+async def published_version(db, campaign, owner_id, version, session) -> Publication | None:
+    """Internal snapshot lookup by exact scoped owner and version, including historical gear provenance."""
     row = await db.dm_content_releases.find_one(
-        {**_key(campaign, grant), "version": version}, {"_id": 0}, session=session
+        {**campaign.scope.query(), "owner_id": owner_id, "version": version}, {"_id": 0}, session=session
     )
     if not row:
         return None
     release = Publication.parse_obj(row)
     if (
         release.scope != campaign.scope
-        or release.owner_id != grant.actor.user_id
+        or release.owner_id != owner_id
         or release.version != version
         or release.approval.payload.rules.edition != campaign.rules.edition
     ):
@@ -160,7 +161,7 @@ async def installed(db, campaign, grant, session):
         raise Denied()
     choices = []
     for book in active.books:
-        publication = await _publication(db, campaign, grant, book.version, session)
+        publication = await published_version(db, campaign, grant.actor.user_id, book.version, session)
         if not publication:
             raise Denied()
         choices.append((publication.approval, book.exclude))
@@ -250,7 +251,7 @@ class ReleaseService:
         await self.content._authorize(actor, grant)
         async with transaction(self.db) as session:
             campaign = await self._campaign(grant, session)
-            release = await _publication(self.db, campaign, grant, version, session)
+            release = await published_version(self.db, campaign, grant.actor.user_id, version, session)
             if not release:
                 raise Denied()
             query = campaign.scope.query()
@@ -290,7 +291,7 @@ class ReleaseService:
             versions = tuple((book.version, book.exclude) for book in prior.books)
         targets = []
         for version, exclude in versions:
-            release = await _publication(self.db, campaign, grant, version, session)
+            release = await published_version(self.db, campaign, grant.actor.user_id, version, session)
             if not release:
                 raise Denied()
             targets.append((release, exclude))
@@ -310,7 +311,7 @@ class ReleaseService:
             decisions.append(current.receipt)
         if req.selection:
             (decision,) = decisions
-            previous = await _publication(self.db, campaign, grant, decision.digest, session)
+            previous = await published_version(self.db, campaign, grant.actor.user_id, decision.digest, session)
             if previous and previous.approval != decision:
                 raise Denied()
             plan = Plan(campaign, tuple(decisions), None, previous is not None)
