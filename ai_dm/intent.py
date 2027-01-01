@@ -168,7 +168,7 @@ class CombatAction(Proposal):
     """Affirmative local requests only. Never proposed by the provider."""
 
     kind: Literal["fireball", "spark_lance", "extra_lance"]
-    target: Literal["goblin"]
+    target: Literal["goblin", "partner"]
 
     @property
     def spell_id(self) -> str | None:
@@ -183,6 +183,8 @@ def local_combat(action: str) -> CombatAction | Clarify | Unsupported | None:
     text = action.strip().lower()
     if not re.match(r"(?:i )?(?:cast|attack)\b", text):
         return None
+    if re.fullmatch(r"(?:i )?attack my sparring partner with my spark lance[.!]?", text):
+        return CombatAction(kind="spark_lance", target="partner")
     for kind, phrase in (
         ("fireball", r"cast fireball(?: (?:at|on) (?:the )?(goblin|it))?"),
         ("extra_lance", r"attack (?:the )?(goblin|it) with (?:my |the )?spark lance using my extra action"),

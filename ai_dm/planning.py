@@ -89,7 +89,12 @@ class Plan:
 
 
 def validate(
-    state: PlayerState, frame: Frame, request: Explore | CastRequest | CombatAction, interaction_id: int
+    state: PlayerState,
+    frame: Frame,
+    request: Explore | CastRequest | CombatAction,
+    interaction_id: int,
+    *,
+    window: Step | None = None
 ) -> Plan | Block:
     pc = state.character
     if (
@@ -115,7 +120,7 @@ def validate(
     rule = select(frame.manifest, subject, spell_id, attack_id)
     if rule is None:
         return Block.RULE
-    if rule.interrupts or frame.interrupts != ():
+    if rule.interrupts != ((window,) if window else ()) or frame.interrupts != ():
         return Block.INTERRUPT
     if rule.timing == "action" and not frame.action_available:
         return Block.TIMING
