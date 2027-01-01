@@ -52,8 +52,10 @@ The existing party chart still has its original marker vocabulary.
 A named object's `timing="action"` consumes its available scene action
 on either success or failure. A free definition has no such cost.
 There is no automatic replenishment in a static scene. Legacy bookshelf
-and door fixtures keep their independent checks. The bridge uses current
-scene discoveries and makes no changes to adventure progression or memory.
+and door fixtures keep their independent checks. The static bridge keeps its scene discoveries.
+[M5.2](M5_WORLD.md) reuses the same inspection preflight and Avrae
+resolver for a saved room. Its transaction updates the world, journal
+and outbox. General memory remains separate.
 
 ## Transaction and recovery
 

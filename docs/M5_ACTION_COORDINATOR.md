@@ -20,6 +20,9 @@ connect a provider or Discord without separate operator approval.
 
 ## Player flow
 
+* In a [saved adventure](M5_WORLD.md), begin explicitly and use a private
+  review for a visible inspection or a room action. `legal_actions` accepts
+  `group="world"` for travel, waiting and the supported offering.
 * Enter one action or question. Association, refresh, reaction checks,
   maps, exact citation and quantity requests and complete deterministic
   gameplay commands keep their existing handlers. An imported command
@@ -48,7 +51,7 @@ connect a provider or Discord without separate operator approval.
 [ActionCoordinator](../ai_dm/coordinator.py) binds a fresh
 [GameplayTools](M5_GAMEPLAY_TOOLS.md) to the interaction, current grant,
 linked character, idle campaign and release. It rejects journaled and
-reserved combat IDs. The [action-v3 prompt](../ai_dm/prompts.py) receives
+reserved combat IDs. The [action-v4 prompt](../ai_dm/prompts.py) receives
 up to 512 printable characters. The [provider](M5_TOOL_PROVIDER.md) uses
 its default cumulative budgets, including four rounds, eight tool calls,
 eight seconds and 16,384 total tokens, with 1,024 completion tokens for

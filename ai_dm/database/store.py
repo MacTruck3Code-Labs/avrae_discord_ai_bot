@@ -9,7 +9,8 @@ from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
 from ai_dm import campaign_context, combat, exploration, initiative, mechanics, reactions, refresh
-from ai_dm.database import automation, inventory, interrupts
+from ai_dm.database import automation, inventory, interrupts, worlds
+from ai_dm.world import Operation, WorldEntry
 from ai_dm.catalog import Lookup, Reference, references
 from ai_dm.rules import Catalog, verify_catalog
 from ai_dm.reactions import Ticket
@@ -74,7 +75,9 @@ _EXACT = (ExploreInstance, AimedAction, AimedInvocation)
 _RESERVABLE = (*_EXACT, CombatAction, Invocation, EndTurn, Drill, Move, Stance)
 
 
-def _request_key(request: ExploreInstance | CombatAction | Drill | EndTurn | Move | Stance) -> dict:
+def _request_key(request: Operation | ExploreInstance | CombatAction | Drill | EndTurn | Move | Stance) -> dict:
+    if isinstance(request, Operation):
+        return {"kind": "world", **request.dict()}
     # Other closed actions have one legal subject per kind. A movement kind alone could authorize another route.
     if isinstance(request, ExploreInstance):
         return {"kind": "explore", "instance_id": request.instance_id}
@@ -278,7 +281,7 @@ class Store:
         return campaign, pc
 
     async def lookup_rules(
-        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False
+        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False, interaction_id: int | None = None
     ) -> tuple[Reference, ...]:
         if type(review) is not bool or await authorize(self.authority, actor, "setup" if review else "dm") != expected:
             raise Denied()
@@ -292,7 +295,13 @@ class Store:
                     raise Denied()
             elif not pc or pc.character_id != expected.character_id or pc.owner_id != actor.user_id or not pc.sheet:
                 raise Denied()
-            if not campaign.catalog_digest:
+            world_read = (
+                not review
+                and campaign.adventure
+                and actor.user_id in campaign.adventure.party
+                and interaction_id is not None
+            )
+            if not campaign.catalog_digest and not world_read:
                 return ()
             query = {f"facts.manifest.{k}": v for k, v in campaign.scope.query().items()}
             for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
@@ -321,7 +330,12 @@ class Store:
 
                 current = await installed(self._db, campaign, expected, session)
                 return references(current.catalog, request, review=True)
-            raise Denied()
+            if not world_read:
+                raise Denied()
+        snapshot = await self.read_context(actor, expected, interaction_id)
+        if not snapshot.visit:
+            return ()
+        return campaign_context.player_references(snapshot.scene, request)
 
     async def read(self, actor: Actor, scope: Scope) -> PlayerState:
         async with transaction(self._db) as session:
@@ -440,6 +454,8 @@ class Store:
         start = campaign.adventure
         if start and actor.user_id not in start.party:
             start = None
+        if start and not scene:
+            return await worlds.context(self, actor, expected, interaction_id, campaign, state)
         if not scene or self._sources is None:
             return campaign_context.Snapshot(state, scene, start)
 
@@ -623,7 +639,7 @@ class Store:
         self,
         actor: Actor,
         grant: Grant,
-        request: ExploreInstance | CombatAction | EndTurn | Drill | Move | Stance,
+        request: Operation | ExploreInstance | CombatAction | EndTurn | Drill | Move | Stance,
         interaction_id: int,
         *,
         confirmation_id: int | None = None,
@@ -631,8 +647,8 @@ class Store:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in _RESERVABLE
-            or (type(request) in _EXACT and confirmation_id is None)
+            or type(request) not in (*_RESERVABLE, Operation)
+            or (type(request) in (*_EXACT, Operation) and confirmation_id is None)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -684,6 +700,23 @@ class Store:
                 session=session,
             )
         if campaign.revision != grant.revision or campaign.pending:
+            raise Denied()
+
+    async def _check_submission(self, state, number, session, *, request=None, confirmation_id=None):
+        """A reserved ID cannot authorize another action, PC or turn, even after a rollback."""
+        key = {"scope": state.scope.dict(), "interaction_id": number}
+        submission = await self._db.dm_combat_submissions.find_one({"_id": key}, None, session=session)
+        expected = None
+        if request is not None:
+            expected = {
+                "_id": key,
+                "actor_id": state.character.owner_id,
+                "character_id": state.character.character_id,
+                "revision": state.revision,
+                **({"confirmation_id": confirmation_id} if confirmation_id is not None else {}),
+                **_request_key(request),
+            }
+        if submission != expected:
             raise Denied()
 
     async def play(
@@ -777,23 +810,15 @@ class Store:
                 ):
                     raise Denied()
                 return _summaries(entry, scene, replayed=True)
-            # A fresh grant cannot repurpose a denied ID for another action, PC or turn.
-            key = {"scope": scope.dict(), "interaction_id": interaction_id}
-            submission = await self._db.dm_combat_submissions.find_one({"_id": key}, None, session=session)
-            if fighting or confirmed:
-                if submission != {
-                    "_id": key,
-                    "actor_id": actor.user_id,
-                    "character_id": pc.character_id,
-                    "revision": campaign.revision,
-                    **({"confirmation_id": confirmation_id} if confirmed else {}),
-                    **_request_key(request),
-                }:
-                    raise Denied()
-            elif submission:
-                raise Denied()
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+            )
+            await self._check_submission(
+                state,
+                interaction_id,
+                session,
+                request=request if fighting or confirmed else None,
+                confirmation_id=confirmation_id,
             )
             if isinstance(request, Invocation) and not scene.automation:
                 return Block.EFFECT
@@ -1060,6 +1085,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "world_digest" in doc:
+                return WorldEntry.parse_obj(doc)
             if doc and "review" in doc:
                 return refresh.RefreshEntry.parse_obj(doc)
             if doc and "encounter_id" in doc:
@@ -1117,7 +1144,11 @@ class Store:
             delivery = Delivery.parse_obj(row)
             if target == "sending" and delivery.public_result != (public_fact is not None):
                 raise Denied()
-            if target == "sending" and public_fact is not None:
+            if target == "sending" and phase.action_id.startswith("world:"):
+                fact = await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
+                if delivery.public_result and fact is not public_fact:
+                    raise Denied()
+            elif target == "sending" and public_fact is not None:
                 entry = await self._party_entry(campaign, pc, delivery, session)
                 if await self._public_fact(campaign, entry, session) is not public_fact:
                     raise Denied()
@@ -1245,6 +1276,10 @@ class Store:
             row = await self._db.dm_outbox.find_one(key, {"_id": 0}, session=session)
             if Delivery.parse_obj(row) != delivery:
                 raise Denied()
+            if delivery.phase.action_id.startswith("world:"):
+                if not delivery.public_result:
+                    raise Denied()
+                return await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
         return await self._public_fact(campaign, entry, session=None)

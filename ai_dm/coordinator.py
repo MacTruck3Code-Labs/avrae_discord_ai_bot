@@ -13,6 +13,7 @@ from ai_dm.integrations.tool_calls import ToolCall, ToolLimits, ToolPayload, Too
 from ai_dm.intent import Invocation
 from ai_dm.permissions import Actor, Denied, Grant
 from ai_dm.rules import Check, Save
+from ai_dm.world_scene import RoomScene
 
 if TYPE_CHECKING:
     from ai_dm.database.store import Store
@@ -113,6 +114,10 @@ def _render(data: wire.Result) -> str:
         return data.text or UNAVAILABLE
     elif isinstance(data, (wire.Positions, wire.Features)):
         lines = [f"{p.label} {p.cell}" for p in data.entries]
+        if isinstance(data, wire.Features) and data.elapsed_minutes is not None:
+            lines.insert(0, f"Elapsed time in minutes · {data.elapsed_minutes}")
+            if data.door_open is not None:
+                lines.append("The door is open." if data.door_open else "The door is closed.")
     elif isinstance(data, wire.Rules):
         lines = [_citation(r, data.edition) for r in data.entries]
     elif isinstance(data, wire.Content):
@@ -123,7 +128,8 @@ def _render(data: wire.Result) -> str:
         lines = []
         for option in data.entries:
             action = option.label if option.kind == "explore" else f"{option.kind.capitalize()} • {option.label}"
-            lines.append(f"Preview • {action} — {option.target_label}")
+            detail = option.cost if isinstance(option, wire.RoomOption) else option.target_label
+            lines.append(f"Preview • {action} — {detail}")
     else:
         raise Denied()
     if data.next_offset is not None:
@@ -139,7 +145,9 @@ def _proposal(candidate: Candidate, preview: bool) -> Response:
     description = f"{option.label} — {option.target_label}"
     review = candidate.review
     attempt = review.attempt
-    if option.kind == "move":
+    if isinstance(option, wire.RoomOption):
+        text = f"{option.label}. Cost · {option.cost}."
+    elif option.kind == "move":
         cost = mechanics.movement_cost(review.scene, attempt)
         text = f"{description} would use up to {cost} ft of movement."
     elif option.kind == "explore":
@@ -150,6 +158,8 @@ def _proposal(candidate: Candidate, preview: bool) -> Response:
         elif isinstance(test, Save):
             description = f"{test.ability.upper()} save — {option.target_label}"
         text = f"{description} would {cost}."
+        if isinstance(review.scene, RoomScene):
+            text += " One minute will pass."
     else:
         if option.kind == "cast":
             cost = f"a level {attempt.definition.resolution.level} slot"

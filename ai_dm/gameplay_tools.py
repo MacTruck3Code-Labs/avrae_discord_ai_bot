@@ -13,6 +13,7 @@ from ai_dm.database.models import PlayerState, Rules, Scope
 from ai_dm.integrations.tool_calls import ToolCall, ToolDefinition, ToolResult, validate
 from ai_dm.intent import AimedAction, AimedInvocation, Move
 from ai_dm.inventory import Item
+from ai_dm import world, world_scene
 from ai_dm.party_map import KEY, Snapshot
 from ai_dm.permissions import Actor, Authority, Denied, Grant, authorize
 from ai_dm.planning import Block, ExploreInstance
@@ -164,7 +165,7 @@ class GameplayTools:
             ToolDefinition("terrain", "Read shared terrain at a location_ref from location.", wire.Area, wire.Features),
             ToolDefinition(
                 "adventure",
-                "Read observed adventure features at a location_ref from location.",
+                "Read visible adventure features and progress at a location_ref from location.",
                 wire.Area,
                 wire.Features,
             ),
@@ -181,7 +182,7 @@ class GameplayTools:
             ToolDefinition("history", "Read discoveries you earned here as data.", wire.Empty, wire.History),
             ToolDefinition(
                 "legal_actions",
-                "List preflight options. Use group movement for charted routes. Propose only a returned action_ref.",
+                "Use group world for room actions, movement for charted routes. Propose only an issued action_ref.",
                 wire.Actions,
                 wire.LegalActions,
             ),
@@ -310,7 +311,10 @@ class GameplayTools:
                         self._grant.actor, self._grant, self._interaction, scene
                     )
                     await self.ensure_current()
-            if args.group == "movement":
+            if args.group == "world":
+                choices = self._room_options()
+                page = self._page(list(choices), args.offset)
+            elif args.group == "movement":
                 if not await self._map():
                     return dict(status="unavailable", entries=())
                 choices = self._moves()
@@ -410,9 +414,11 @@ class GameplayTools:
     async def _features(self, name: str, offset: int):
         version = None
         features = None
+        progress = {}
         if name == "adventure":
             visit = self._snapshot.visit
             if visit:
+                progress = dict(elapsed_minutes=visit.elapsed_minutes, door_open=visit.door_open)
                 version = self._ref("template", visit.pin.adventure_version)
                 features = [wire.Feature(label=f.label, cell=f.cell) for f in visit.observed]
         elif name == "terrain":
@@ -425,6 +431,7 @@ class GameplayTools:
             source="adventure" if name == "adventure" else "party_map",
             location_ref=self._location,
             version_ref=version,
+            **progress,
             status="ok" if features is not None else "unavailable",
             **self._page(features or [], offset),
         )
@@ -527,6 +534,37 @@ class GameplayTools:
             )
         return options
 
+    def _room_options(self) -> dict[wire.Option, Candidate]:
+        scene = self._scene
+        if not isinstance(scene, world_scene.RoomScene):
+            return {}
+        options = {}
+        for attempt in scene.options:
+            request = world.Operation(action=attempt.action, location=scene.scene_id, version=attempt.start.version)
+            label, cost = world.ROOM_OPTIONS[attempt.action]
+            option = wire.RoomOption(
+                action_ref=self._ref("room", request),
+                kind="world",
+                label=label,
+                target_ref=self._ref("location", scene.scene_id),
+                target_label="Current room",
+                cost=cost,
+                item_ref=self._ref("item", attempt.original.instance_id) if attempt.original else None,
+            )
+            options[option] = Candidate(
+                self._grant,
+                self._state.scope,
+                self._interaction,
+                self._state.rules,
+                scene.scene_id,
+                None,
+                request,
+                option,
+                False,
+                mechanics.Review(self._state, scene, attempt, mechanics.Participants()),
+            )
+        return options
+
     def _options(self, subjects: tuple[Subject | SceneObject | SceneNPC, ...]) -> dict[wire.Option, Candidate]:
         scene = self._scene
         if not scene:
@@ -576,7 +614,10 @@ class GameplayTools:
         if not issued or not self._scene:
             raise Denied()
         selected = tuple(s for s in visible(self._scene) if s.instance_id == issued.subject_id)
-        choices = self._moves() if isinstance(issued.request, Move) else self._options(selected)
+        if isinstance(issued.request, world.Operation):
+            choices = self._room_options()
+        else:
+            choices = self._moves() if isinstance(issued.request, Move) else self._options(selected)
         for option, candidate in choices.items():
             if option.action_ref == ref and issued == candidate:
                 return candidate

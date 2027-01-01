@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from pydantic import validator
+from pydantic import StrictBool, validator
 
 from ai_dm import combat, exploration
 from ai_dm.adventure import Feature
@@ -58,6 +58,8 @@ class Visit(Record):
     pin: Pin
     location: AdventureId
     observed: tuple[Feature, ...]
+    elapsed_minutes: Revision | None = None
+    door_open: StrictBool | None = None
 
     @validator("observed")
     def bounded(cls, features):
@@ -75,7 +77,7 @@ class Memory(Record):
 
 
 class Sources(Protocol):
-    """Optional trusted readers. Neither world nor general memory is installed in this release."""
+    """Optional trusted readers. Saved worlds use the store directly. General memory remains unavailable."""
 
     async def current_visit(self, pin: Pin) -> Visit | None:
         """Return positive current presence, never a template start or a guessed ID match."""

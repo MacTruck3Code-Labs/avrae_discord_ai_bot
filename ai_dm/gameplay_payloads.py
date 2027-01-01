@@ -25,7 +25,7 @@ class Page(ToolPayload):
 
 
 class Actions(Page):
-    group: Literal["actions", "movement"] = "actions"
+    group: Literal["actions", "movement", "world"] = "actions"
 
 
 class Search(Page):
@@ -102,7 +102,7 @@ class Spellbook(Listing):
 
 class Subject(ToolPayload):
     ref: Ref
-    label: Label
+    label: Label | FeatureLabel
     distance_ft: Quantity | None
 
 
@@ -200,6 +200,8 @@ class Features(Listing):
     location_ref: Ref
     version_ref: Ref | None
     entries: tuple[Feature, ...]
+    elapsed_minutes: Revision | None = None
+    door_open: StrictBool | None = None
 
 
 class Memory(Result):
@@ -213,10 +215,15 @@ class Option(Proposal):
     kind: Literal["explore", "cast", "attack", "item", "move"]
     label: Label
     target_ref: Ref
-    target_label: Label
+    target_label: Label | FeatureLabel
     item_ref: Ref | None = None
+
+
+class RoomOption(Option):
+    kind: Literal["world"]
+    cost: Label
 
 
 class LegalActions(Listing):
     source: Literal["preflight"] = "preflight"
-    entries: tuple[Option, ...]
+    entries: tuple[Option | RoomOption, ...]

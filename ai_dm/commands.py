@@ -9,7 +9,7 @@ from weakref import WeakValueDictionary
 import disnake
 from disnake.ext import commands
 
-from ai_dm import map_delivery
+from ai_dm import map_delivery, world
 from ai_dm.catalog import Lookup, Reference, lookup_request
 from ai_dm.coordinator import ActionCoordinator, Response
 from ai_dm.database.models import Delivery
@@ -127,12 +127,22 @@ class CommandService:
             if await authorize(self.authority, actor, "dm") != grant:
                 raise Denied()
             return result
+        adventure = world.parse(action)
+        if adventure and (self.coordinator is None or adventure == "begin") and self.gameplay and not self.planner:
+            return await self.gameplay.adventure(actor, grant, adventure, interaction_id)
         # Only complete deterministic commands bypass the exchange. A prefix match
         # (including an unsupported movement or cast) cannot consume ordinary language.
         if self.coordinator is not None and not admitted:
             exact_search = isinstance(local_exploration(action), Explore) and not action.strip().endswith("?")
+            if exact_search:
+                snapshot = await self.coordinator.store.read_context(actor, grant, interaction_id)
+                exact_search = snapshot.visit is None
             if not exact_search and not local_inventory(action):
                 return await self.coordinator.interpret(actor, grant, action, interaction_id)
+        if self.coordinator is None and self.provider is None and self.gameplay is not None and self.planner is None:
+            target = world.local_target(action)
+            if target and not local_exploration(action):
+                return await self.gameplay.adventure(actor, grant, "search", interaction_id, target=target)
         combat = self.combat_request(action)
         if combat is not None:
             if isinstance(combat, Clarify):
@@ -222,11 +232,11 @@ def _format_references(rows: tuple[Reference, ...]) -> str:
 
 async def _rule_reply(interaction, service, grant, number, request, *, review=False):
     try:
-        rows = await service.lookup_rules(grant.actor, grant, request, review=review)
+        rows = await service.lookup_rules(grant.actor, grant, request, review=review, interaction_id=number)
         text = _format_references(rows)
-        if rows != await service.lookup_rules(grant.actor, grant, request, review=review) or not map_delivery.routed(
-            interaction, grant.actor, number
-        ):
+        if rows != await service.lookup_rules(
+            grant.actor, grant, request, review=review, interaction_id=number
+        ) or not map_delivery.routed(interaction, grant.actor, number):
             raise Denied()
     except Exception:
         text = DENIAL
@@ -244,7 +254,8 @@ async def public_reply(interaction, result: GameplayResult, service: GameplaySer
             not isinstance(result.message, Narration)
             or not result.delivery.public_result
             or result.delivery.status != "sending"
-            or result.delivery.phase.action_id not in (f"combat:{submission}", f"explore:{submission}")
+            or result.delivery.phase.action_id
+            not in (f"combat:{submission}", f"explore:{submission}", f"world:{submission}")
             or result.delivery.phase.phase_id != "party"
             or channel.id != scope.channel_id
             or channel.guild.id != scope.guild_id

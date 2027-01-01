@@ -74,9 +74,11 @@ Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage camp
 
 [M5.AI.5 execution evidence](M5_MECHANICAL_EXECUTION.md#evidence) adds registered offline confirmation, scoped checks, aimed attacks and spells, charged inventory, charted movement, pending reactions and rollback cases. It covers portions of T07–T10, T13–T17, T25, T29 and T33 across G01–G07, G09, S07, A04 and O02. Real-model acceptance remains separate.
 
-[M5.AI.4 evidence](M5_CAMPAIGN_CONTEXT.md#evidence) covers scoped current-scene retrieval and portions of T24, T28 and T29. Adventure visits and broader memory have synthetic contract tests only.
+[M5.AI.4 evidence](M5_CAMPAIGN_CONTEXT.md#evidence) covers scoped current-scene retrieval and portions of T24, T28 and T29. M5.2 supplies current visits. Broader memory has contract tests only.
 
-[M5.1 evidence](M5_ADVENTURES.md#evidence) maps T26 and A01 to private synthetic JSON import, dependency review, exact template approval and chapter and party selection. Instance creation remains separate.
+[M5.1 evidence](M5_ADVENTURES.md#evidence) maps T26 and A01 to private synthetic JSON import, dependency review, exact template approval and chapter and party selection. Selection and player-initiated creation are separate.
+
+[M5.2 evidence](M5_WORLD.md#evidence) covers T27, T28, A02, A03 and the adventure portion of T31 through two scoped approvals, independent play, switching and restart.
 
 Depends on M4, M3. Objective: run independent adventure instances from approved template. Components: adventure graph, scene/geometry, encounter spawning, NPC knowledge, objectives, loot, world clock, disclosure. Tasks: validate chapter/location/edge/encounter/trigger/DC/reward refs and secrets; select start; bind campaign instance; store progression, doors, clues, NPC relationship, elapsed time, encounters, consumed loot and deviations; authored checks/trigger evaluation, lawful grants, no respawn by default; filter queries and model inputs/output by visibility and tenant; use NPC knowledge not DM omniscience. Acceptance: two instances differ without leaks; choices/discoveries/rewards persist; future chapters/other PCs cannot be revealed. Tests T26 import/review/start chapter, T27 independent instance progression/loot/NPC, T28 deviation/trigger/discovery/no duplicate reward restart, T29 adversarial spoiler/tenant/private access, T30 NPC context and disclosure filter. Risks: graph extraction ambiguity, prompt injection, unsupported narrative mechanics. Done: playable synthetic multi-scene module, privacy negative tests and operator docs, human gate.
 
@@ -107,8 +109,8 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
 | S08 | Rollback manifest without history/item corruption | M4 | T24 + [M4.7 releases](M4_RELEASES.md#evidence) |
 | A01 | Adventure import, review refs and start chapter | M5 | [T26, M5.1](M5_ADVENTURES.md#evidence) + [M4.1 setup portion](M4_SETUP.md#evidence) |
-| A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
-| A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
+| A02 | Two independent instances progression/loot/NPC/decisions | M5 | [T27, independent worlds](M5_WORLD.md#evidence) |
+| A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | [T28, progression and restart](M5_WORLD.md#evidence) + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
 | A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M5.AI.4 private context](M5_CAMPAIGN_CONTEXT.md#evidence) + [M5.AI.2 scoped registry](M5_GAMEPLAY_TOOLS.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
 | O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M5.AI.1 offline provider](M5_TOOL_PROVIDER.md#evidence) + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |

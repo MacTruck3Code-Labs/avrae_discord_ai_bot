@@ -4,12 +4,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field, conint, constr, root_validator, validator
+from pydantic import Field, conint, root_validator, validator
 
-from ai_dm.database.models import AdventureId, Record
+from ai_dm.database.models import AdventureId, AdventureLabel, Record
 from ai_dm.spatial import Cell, Grid, Piece, Terrain
 
-Label = constr(strict=True, regex=r"^[A-Za-z][A-Za-z0-9 '.!?,-]{0,119}\Z")
+Label = AdventureLabel
 
 
 class Node(Record):
@@ -99,6 +99,13 @@ class Trigger(Node):
         return values
 
 
+class ElapsedTrigger(Trigger):
+    """A separate shape keeps the serialized bytes of pre-clock approvals unchanged."""
+
+    event: Literal["elapsed"]
+    minute: conint(strict=True, ge=1, le=525600)
+
+
 class Objective(Node):
     text: Label
 
@@ -129,7 +136,7 @@ class Graph(Record):
     creatures: tuple[Creature, ...]
     encounters: tuple[Encounter, ...]
     checks: tuple[Check, ...]
-    triggers: tuple[Trigger, ...]
+    triggers: tuple[Trigger | ElapsedTrigger, ...]
     objectives: tuple[Objective, ...]
     secrets: tuple[Secret, ...]
     rewards: tuple[Reward, ...]

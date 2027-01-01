@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Iterator
 
-from ai_dm import combat, exploration, tactics
+from ai_dm import combat, exploration, tactics, world
 from ai_dm.automation import Balance
 from ai_dm.campaign_context import Scene, visible
 from ai_dm.database.models import PlayerState
@@ -16,8 +16,8 @@ from ai_dm.permissions import Denied
 from ai_dm.planning import Block, ExploreInstance
 from ai_dm.spatial import DIRECTIONS, crossed
 
-Request = ExploreInstance | AimedAction | AimedInvocation | Move
-Attempt = exploration.Attempt | combat.Attempt | combat.TurnEntry | tactics.Maneuver
+Request = world.Operation | ExploreInstance | AimedAction | AimedInvocation | Move
+Attempt = world.Attempt | exploration.Attempt | combat.Attempt | combat.TurnEntry | tactics.Maneuver
 
 
 @dataclass(frozen=True)

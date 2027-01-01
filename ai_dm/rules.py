@@ -5,7 +5,17 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, conint, constr, root_validator
 
-from ai_dm.database.models import CampaignState, DiscordId, Identifier, Label, Record, ReleaseDigest, Rules, Scope
+from ai_dm.database.models import (
+    AdventureLabel,
+    CampaignState,
+    DiscordId,
+    Identifier,
+    Label,
+    Record,
+    ReleaseDigest,
+    Rules,
+    Scope,
+)
 from ai_dm.permissions import Denied, OperatorRole
 
 Layer = Literal["house", "specific", "general", "supplement", "discretionary"]
@@ -247,7 +257,7 @@ class SceneObject(_SubjectFacts):
     """Trusted exploration facts. The player label is independent of instance and rule identity."""
 
     target: Literal["object"]
-    label: Label
+    label: Label | AdventureLabel
 
 
 class SceneNPC(_SubjectFacts):

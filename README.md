@@ -9,8 +9,9 @@ Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 contex
 See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
 
 
+- M5.2 adds [persistent synthetic adventure play](docs/M5_WORLD.md). Selected players use `/avrae-dm action:Begin the adventure` to start or resume.
 - M5.AI.5 connects [private action confirmation to deterministic mechanics](docs/M5_MECHANICAL_EXECUTION.md) for scoped exploration, combat, charged gear and charted movement with an injected offline provider.
-- M5.AI.4 adds [private scene context](docs/M5_CAMPAIGN_CONTEXT.md) for visible subjects, earned clues, citations and shared terrain. World and broader memory readers remain unavailable.
+- M5.AI.4 adds [private scene context](docs/M5_CAMPAIGN_CONTEXT.md) for visible subjects, earned clues, citations and shared terrain. See M5.2 for saved visits. Broader memory remains separate.
 - M5.AI.3 adds an [opt-in offline action coordinator](docs/M5_ACTION_COORDINATOR.md) for private tool reads and player-confirmed combat proposals. The default bootstrap has no provider.
 - M5.1 adds [private synthetic adventure import and chapter selection](docs/M5_ADVENTURES.md). Use `/avrae-setup instruction:show adventures` to inspect the current start.
 - M4.7 adds [immutable synthetic releases and rollback](docs/M4_RELEASES.md). Hosts can inspect the current selection with `/avrae-setup instruction:releases synthetic`.
@@ -103,7 +104,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules, read-only planning and campaign inventory. M4 adds private setup and sourcebook staging. World simulation remains planned.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules, read-only planning and campaign inventory. M4 adds private setup and sourcebook staging. M5 adds scoped adventure selections and saved room progression.
 
 ## Installation and configuration
 
@@ -156,7 +157,7 @@ Players use `/avrae-dm action:<natural-language text>` for all gameplay. In head
 
 In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. In a provisioned patrol, NPCs take their scheduled turns and react to movement.
 
-In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Hosts can [stage authorized originals](docs/M4_INGESTION.md) by attachment or private CLI. After private extraction, use `/avrae-setup instruction:review synthetic JOB` to inspect and [approve an exact selection](docs/M4_REVIEW.md). Then [publish and activate](docs/M4_RELEASES.md) separately. Rollback preserves history and pinned items. Play still requires independently supplied ownership, encounters and gear. Hosts can separately [approve and select an adventure template](docs/M5_ADVENTURES.md). Adventure play remains future work. OCR and paid-book downloads are out of scope.
+In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Hosts can [stage authorized originals](docs/M4_INGESTION.md) by attachment or private CLI. After private extraction, use `/avrae-setup instruction:review synthetic JOB` to inspect and [approve an exact selection](docs/M4_REVIEW.md). Then [publish and activate](docs/M4_RELEASES.md) separately. Rollback preserves history and pinned items. Play still requires independently supplied ownership, encounters and gear. Hosts can separately [approve and select an adventure template](docs/M5_ADVENTURES.md). Selected players can [explore a saved world](docs/M5_WORLD.md) with independently staged characters. OCR and paid-book downloads are out of scope.
 
 ## Testing
 

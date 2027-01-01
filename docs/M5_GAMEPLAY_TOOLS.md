@@ -58,12 +58,12 @@ logging payloads. Propagate cancellation.
 | `content` | Enabled, player-cited spell and item metadata bound to visible subjects. No candidate prose, sentries, private packages or setup records. |
 | `history` | Earned owner clues on visible subjects in the current exploration scene. No journal dump or DM clues. |
 | `context`, `terrain` | [Focused subject context and shared terrain](M5_CAMPAIGN_CONTEXT.md) from issued location references. |
-| `adventure`, `memory` | Require independent trusted visit and owner memory readers respectively. Both are unavailable by default. |
-| `legal_actions` | Exact-instance checks, aimed attacks, spells, charged items and charted movement. |
+| `adventure`, `memory` | A [saved visit](M5_WORLD.md) supplies current room observations. General owner memory is unavailable. |
+| `legal_actions` | Exact-instance checks, aimed attacks, spells, charged items and charted movement. Use `group="world"` for saved room options and their costs. |
 
-The selected adventure start is setup data. This base has no playable
-adventure instance or general history service. It cannot supply adventure
-locations, future scenes, loot or NPC knowledge. Legacy manifests without
+The selected adventure start is setup data. Only a current verified
+[world instance](M5_WORLD.md) supplies a visit. It cannot supply future
+scenes, loot or NPC knowledge. Legacy manifests without
 player citations cannot supply catalog or imported content reads.
 
 ## Named exploration objects
@@ -80,8 +80,9 @@ the verified campaign catalog for a proposal. A general rule can apply to
 several instances. A specific rule must match the exact instance. The
 [shared preflight](../ai_dm/exploration.py) checks precedence, conflicts,
 geometry, prerequisites, timing and discoveries without resolving the check.
-The current setup importer does not author these objects. This path starts
-with trusted provisioned scenes and pinned synthetic catalogs.
+Static scenes still require trusted provisioning. A saved world instead
+projects visible terrain and uniquely bound authored checks from the
+selected approved graph. Its projection is discarded after the read.
 
 For exploration, `legal_actions` checks the same page of visible subjects
 as `location`, even if some or all have no legal option. Continue with

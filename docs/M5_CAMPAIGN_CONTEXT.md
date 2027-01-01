@@ -17,7 +17,7 @@ player, version, room ID, visibility policy or query expression.
 | --- | --- | --- |
 | `context` | `location_ref` and one entry's `ref` as `subject_ref` | The visible label and known distance, current owner discoveries for that subject and the selected exploration citation if verified. |
 | `terrain` | `location_ref`, optional `offset` | Labels and cells from the existing roster-checked shared map. Unmapped squares and the mechanical grid stay private. |
-| `adventure` | `location_ref`, optional `offset` | Unavailable without independent current visit evidence. |
+| `adventure` | `location_ref`, optional `offset` | Only the current saved visit supplies observed features, elapsed minutes and single-door status. |
 | `memory` | `location_ref` | Unavailable without an authorized owner memory reader. |
 
 Use `history` for earned discoveries on currently visible subjects and
@@ -38,23 +38,23 @@ exchange and rechecks any used party chart. The coordinator replays the
 selected read for equality before rendering. The registered callback checks
 the grant, snapshot and interaction route again before private delivery.
 An edit or lost authority invalidates the exchange. Start a fresh read.
-The action-v3 prompt treats all retrieved fields as data. Only a fixed
+The action-v4 prompt treats all retrieved fields as data. Only a fixed
 server rendering is sent, with mentions disabled and no channel fallback.
 
-## Missing integrations and handoff
+## Saved visits and remaining integrations
 
 [Adventure selection](M5_ADVENTURES.md) records a start and party.
-Even a matching scene ID proves no visit. No production reader implements
-the optional [Sources contract](../ai_dm/campaign_context.py) here.
+Even a matching scene ID proves no visit. [M5.2](M5_WORLD.md) now
+supplies real visit evidence through the store when there is no static
+scene or encounter. The reader verifies the selected party and linked
+characters, host, approval, job, original bytes, chapter, switch,
+current save and latest matching journal digest. Original parsing runs
+outside transactions. The store rechecks the records before building
+the current player's view. Only party features with direct sight enter
+the projection. A visit never discloses a destination, private objective,
+trigger, future encounter or reward. An earned inspection clue stays
+bound to the owner. No extra scene record is maintained.
 
-* World persistence (#26) must independently supply current room membership
-  and still-observable authored features. Only selected PCs can use this
-  read. The store checks the current host, scoped template approval, exact
-  version, chapter and start, party, job and original hash. It parses the
-  original outside transactions and checks the database records again.
-  Only exact observed features marked party in the approved current room
-  pass. A visit never authorizes an exit, other room, secret, objective,
-  trigger, encounter or reward. No progression is inferred or written.
 * Broader memory (#29) needs a trusted service that authorizes and versions
   one disclosure-safe owner fact for the pinned scene. It must do its own
   knowledge and source checks. A version alone grants no permission.
@@ -83,8 +83,8 @@ and inspect the provider requests and private replies for hidden facts.
 The store, catalog, party projection, provider parser and registered command
 are real. Mongo rows, transactions, Discord and chat responses are doubles.
 The adventure case uses a synthetic original on disk and v1 records built
-in the test. Positive visit and general memory cases are contract tests
-only. They do not establish world persistence, progression, model reasoning,
+in the test. Positive visit and general memory cases in that unit suite are contract tests
+only. See [the registered world probe](M5_WORLD.md#evidence) for Mongo-backed visits. They do not establish world persistence, progression, model reasoning,
 replica-set behavior or live delivery. Real-model evidence remains under the
 separate operator gate.
 

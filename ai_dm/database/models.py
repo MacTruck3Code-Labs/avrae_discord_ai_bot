@@ -364,6 +364,7 @@ class Phase(Record):
         return {"phase.action_id": self.action_id, "phase.phase_id": self.phase_id}
 
 
+AdventureLabel = constr(strict=True, regex=r"^[A-Za-z][A-Za-z0-9 '.!?,-]{0,119}\Z")
 AdventureId = constr(strict=True, regex=r"^[a-z][a-z0-9-]{0,23}\Z")
 
 
