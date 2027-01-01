@@ -4,6 +4,9 @@ import asyncio
 import hashlib
 import re
 
+from bson import BSON
+from pymongo.errors import BulkWriteError
+
 from ai_dm import source_volume
 from ai_dm.database.library import Job, Library
 from ai_dm.database.schema import Conflict, transaction
@@ -89,11 +92,13 @@ class Extractions:
                 if not insert:
                     raise Conflict()
                 await self.db.dm_extractions.insert_one(dict(result), session=session)
-                await self.db.dm_source_index.insert_many([dict(row) for row in index], session=session)
+                try:
+                    await self.db.dm_source_index.insert_many([dict(row) for row in index], session=session)
+                except BulkWriteError:
+                    # Bulk error details include the original prose. Never propagate them.
+                    raise Conflict() from None
                 return
             # BSON round trips convert tuples to arrays. Compare the canonical stored documents.
-            from bson import BSON
-
             if existing != BSON.encode(result).decode():
                 raise Conflict()
             saved = await self.db.dm_source_index.find(key, {"_id": 0}, session=session).to_list(MAX_RECORDS + 1)

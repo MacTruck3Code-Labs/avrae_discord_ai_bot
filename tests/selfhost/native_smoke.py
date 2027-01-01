@@ -206,7 +206,7 @@ def native(mongod, redis_server):
                 from tests.selfhost.persistence import synthetic_pdf
 
                 # First delivery through the CLI has its own bytes. Replay after restarting all services.
-                pdf = synthetic_pdf(pages=3)
+                pdf = synthetic_pdf(pages=3, labelled=True)
                 target = {"scope.channel_id": 61002, "owner_id": 5, "origin": "cli"}
                 active = scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002})
                 previous = scoped.avrae.dm_sourcebooks.find_one(target)
@@ -240,6 +240,34 @@ def native(mongod, redis_server):
                     stage,
                     flush=True,
                 )
+                # Real module, stdin and private stdout. Read the pre-restart snapshot before retrying.
+                extract_cli = cli.replace("ai_dm.stage_source", "ai_dm.extract_source")
+                request = dict(**record["declaration"], scope=record["scope"], host_id=5, job_id=record["_id"])
+
+                def invoke(operation, **changes):
+                    return subprocess.run(
+                        [sys.executable, "-c", extract_cli],
+                        input=json.dumps({**request, "operation": operation, **changes}).encode(),
+                        env=env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+
+                denied = invoke("extract", host_id=6)
+                assert denied.returncode and not denied.stdout and denied.stderr.startswith(b"No private report.")
+                if index:
+                    assert invoke("status").stdout == first_report
+                report = invoke("extract")
+                assert not report.returncode and not report.stderr and b"silver drop" not in report.stdout
+                records = json.loads(report.stdout)["records"]
+                assert [r["page"] for r in records] == [1, 2, 3]
+                assert all(r["status"] == "candidate" for r in records)
+                assert [r["facts"]["charges"] for r in records] == [0, 1, 2]
+                if not index:
+                    first_report = report.stdout
+                assert report.stdout == first_report == invoke("search", term="glass").stdout
+                assert scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002}) == active
+                print("PASS T20/T21: private module CLI, three PDF pages, refusal and stable search", stage, flush=True)
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")
