@@ -7,9 +7,9 @@ from pydantic import Field, StrictBool, StrictInt, conint
 
 from ai_dm.combat import Attempt, Encounter, Impact
 from ai_dm.database.models import DiscordId, Identifier, Phase, PlayerState, Record, Revision, Roll, Rules, Scope
-from ai_dm.initiative import Patrol, Tactics, spend
+from ai_dm.initiative import Effects, Patrol, Tactics, spend
 from ai_dm.intent import EndTurn
-from ai_dm import tactics
+from ai_dm import effects, tactics
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
 from ai_dm.spatial import BONUS
@@ -76,6 +76,7 @@ class Journal(Record):
     costs: tuple[Expense, ...]
     rolls: tuple[Throw, ...]
     impacts: tuple[Impact, ...]
+    changes: tuple[effects.Change, ...] = ()
     waiting: StrictBool
     outcome: Literal["ended", "moved", "stopped", "ready", "disengaged", "waiting", "countered", "blast", "hit", "miss"]
     pin: Identifier
@@ -90,11 +91,16 @@ class Ticket(Record):
     scope: Scope
     actor: DiscordId
     pin: Identifier
-    message: str
+    summary: str
+    history: tuple[str, ...] = ()
     choices: tuple[Choice, ...] = ()
     operator: StrictBool = False
     movement: StrictBool = False
     deadline: Revision | None = Field(...)
+
+    @property
+    def message(self) -> str:
+        return " ".join((self.summary, *self.history))
 
 
 def validate_roster(scene, roster):
@@ -102,6 +108,7 @@ def validate_roster(scene, roster):
         not scene.turns.reactions
         or not scene.board()
         or scene.blocked()
+        or any(t.defenses() is None for t in scene.targets)
         or any(v.caster_effects for v in (scene, *scene.others))
         or any(seat.visible is None for seat in scene.turns.order)
     ):
@@ -110,6 +117,13 @@ def validate_roster(scene, roster):
     for state, seat in zip(roster, scene.turns.order, strict=True):
         pc = state.character
         view = scene.for_player(pc.owner_id, pc.character_id)
+        if isinstance(profile, Effects):
+            if (
+                (pc.hp and (pc.sheet.fails or pc.sheet.successes))
+                or (pc.sheet.successes == 3 and pc.sheet.fails)
+                or (profile.ready(pc.character_id) and (not pc.hp or scene.turns.has(pc.character_id, "incapacitated")))
+            ):
+                raise Denied()
         if isinstance(profile, Patrol):
             # Check all designated observers before the first roll or wait,
             # including later responders on a resumed or nested path.
@@ -145,6 +159,7 @@ class Coordinator:
         self.costs = []
         self.rolls = []
         self.impacts = ()
+        self.changes = []
         self.outcome = "waiting"
         seat = scene.turns.member(root.actor_id, root.character_id)
         expected = scene.turns.order.index(seat)
@@ -180,6 +195,8 @@ class Coordinator:
         data = [part.json(sort_keys=True) for part in parts]
         # Preserve the exact digest of older, non-movement checkpoints.
         ignored = {"pin"} if journal.progress else {"pin", "progress"}
+        if not journal.changes:
+            ignored.add("changes")
         data.append(journal.json(sort_keys=True, exclude=ignored))
         return sha256("\n".join(data).encode()).hexdigest()
 
@@ -193,6 +210,7 @@ class Coordinator:
         self.costs = list(entry.costs)
         self.rolls = list(entry.rolls)
         self.impacts = entry.impacts
+        self.changes = list(entry.changes)
         self.outcome = entry.outcome
         if entry.waiting:
             if not 1 <= len(self.stack) <= self.stack_limit or not entry.eligible or self.eligible() != entry.eligible:
@@ -228,14 +246,16 @@ class Coordinator:
 
     def hit(self):
         roll = self.rolls[0]
-        face = roll.faces[0]
+        face = min(roll.faces)
         target = self.root.affected[0]
         shield = target.instance_id in self.scene.turns.reactions.shielded
         ac = target.ac + BONUS[self.root.geometry.aim.cover] + (5 if shield else 0)
         return face == 20 or (face != 1 and roll.roll.total >= ac)
 
     def start(self):
-        if any(not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()):
+        if not isinstance(self.scene.turns.reactions, Effects) and any(
+            not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()
+        ):
             raise Denied()
         root = self.root
         pc = root.character_id
@@ -257,8 +277,7 @@ class Coordinator:
             stage.use_counter(effect.counter)
             self.save(pc, stage)
             self.costs.append(Expense(pc=pc, resource=root.costs[1].resource_id, step="pre_action"))
-            roll, face = stage.lance_attack(effect)
-            self.rolls.append(Throw(pc=pc, roll=roll, faces=(face,)))
+            self.attack(pc, False)
             self.stack.append(Window(kind="hit", caster=pc))
 
     def choice(self):
@@ -279,6 +298,7 @@ class Coordinator:
             if (
                 not pc.hp
                 or pc.sheet.fails == 3
+                or turns.has(key, "incapacitated")
                 or key == top.caster
                 or key in turns.reacted
                 or key in top.passed
@@ -333,42 +353,38 @@ class Coordinator:
         target = self.stack[-1].caster
         stats = self.players[caster].character.sheet.stats
         dc = 8 + stats.prof_bonus + stats.intelligence // 2 - 5
-        stage = self.stage(target)
-        roll = stage.save("con")
-        self.rolls.append(Throw(pc=target, roll=roll, faces=(roll.total - stage.save_modifier("con"),), dc=dc))
-        return roll.total < dc
+        return self.test(target, "con", dc, self.scene.turns) < dc
+
+    def test(self, pc, key, dc, turns):
+        stage = self.stage(pc)
+        roll, faces = stage.effect_roll(key, turns)
+        self.rolls.append(Throw(pc=pc, roll=roll, faces=faces, dc=dc))
+        if key == "death":
+            self.save(pc, stage)
+        return roll.total
 
     def drop_ready(self, pc):
         profile = self.scene.turns.reactions
         self.turns(reactions=profile.copy(update={"held": tuple(h for h in profile.held if h.pc != pc)}))
 
-    def check_concentration(self, pc, damage):
-        profile = self.scene.turns.reactions
-        held = profile.ready(pc) if isinstance(profile, Tactics) else None
-        if not held or not damage:
-            return
-        if not self.players[pc].character.hp:
-            self.drop_ready(pc)
-        elif held.concentrating:
-            dc = max(10, damage // 2)
-            stage = self.stage(pc)
-            roll = stage.save("con").copy(update={"roll_id": "concentration"})
-            self.rolls.append(Throw(pc=pc, roll=roll, faces=(roll.total - stage.save_modifier("con"),), dc=dc))
-            if roll.total < dc:
-                self.drop_ready(pc)
+    def attack(self, pc, spell):
+        poisoned = self.scene.turns.has(pc, "poisoned")
+        roll, faces = self.stage(pc).attack(spell=spell, poisoned=poisoned)
+        self.rolls.append(Throw(pc=pc, roll=roll, faces=faces))
+
+    def wound(self, attacker, pc, critical, kind):
+        roll, faces = self.stage(attacker).damage_roll(kind, critical)
+        self.rolls.append(Throw(pc=attacker, roll=roll, faces=faces))
+        element = {"arc": "force", "melee": "piercing", "lightning": "lightning"}[kind]
+        return effects.damage(self, pc, roll.total, element, critical, kind, self.scene.turns)
 
     def damage(self):
         pc = self.root.subject.instance_id
-        critical = self.rolls[0].faces == (20,)
+        critical = min(self.rolls[0].faces) == 20
         self.outcome = "hit" if self.hit() else "miss"
         damage = 0
         if self.outcome == "hit":
-            stage = self.stage(pc)
-            roll, faces = stage.lance_damage(critical)
-            self.save(pc, stage)
-            self.rolls.append(Throw(pc=self.root.character_id, roll=roll, faces=faces))
-            damage = roll.total
-            self.check_concentration(pc, damage)
+            damage = self.wound(self.root.character_id, pc, critical, "lightning")
         self.impacts = (
             Impact(
                 instance_id=pc,
@@ -450,6 +466,7 @@ class Coordinator:
             costs=self.costs,
             rolls=self.rolls,
             impacts=self.impacts,
+            changes=self.changes,
             outcome=self.outcome,
             waiting=waiting,
             pin="pending",
@@ -474,12 +491,13 @@ def party(entry: Journal, scene: Encounter) -> str | None:
         "blast": "A party member casts Fireball. The blast catches the targeted goblin.",
         "hit": "A party member fires a Spark Lance. It hits their sparring partner.",
         "miss": "A party member fires a Spark Lance. It misses their sparring partner.",
-    }[entry.outcome]
+    }[entry.outcome] + effects.observable(entry.changes, scene)
 
 
 def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Ticket:
     """Only actor-specific text and buttons are rendered. The binding fields stay server-side."""
     answers = ()
+    history = []
     if operator:
         if entry.waiting:
             answers = ("skip",)
@@ -510,6 +528,7 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
             mine
             or receipt
             or pc == entry.root.character_id
+            or any(c.pc == pc for c in entry.changes)
             or any(t.pc == pc for t in entry.rolls)
             or (entry.progress and any(i.instance_id == pc for i in entry.impacts))
         ):
@@ -534,27 +553,33 @@ def project(entry: Journal, pc: str | None, user_id: int, operator: bool) -> Tic
         if mine:
             resources = {"action": "action", "reaction": "reaction", "slot:1": "level 1 slot", "slot:3": "level 3 slot"}
             text += " Spent " + ", ".join(resources.get(c.resource, "one charge") for c in mine) + "."
+        text += effects.receipt(entry, pc)
         for t in entry.rolls:
+            if t.pc == pc and t.roll.roll_id == "death":
+                history.append(f"Death roll {t.roll.total} (natural {t.faces[0]}).")
+            if t.pc == pc and t.roll.roll_id == "perception":
+                history.append(f"Perception roll {t.roll.total}.")
             if t.pc == pc and t.roll.roll_id == "concentration":
                 status = "kept" if t.roll.total >= t.dc else "lost"
-                text += f" Constitution save {t.roll.total}. You {status} concentration."
+                history.append(f"Constitution save {t.roll.total}. You {status} concentration.")
             if t.pc == pc and t.roll.roll_id in ("attack", "fire", "lightning", "con", "arc", "melee"):
-                text += f" {t.roll.roll_id.title()} roll {t.roll.total}."
+                history.append(f"{t.roll.roll_id.title()} roll {t.roll.total}.")
         if entry.progress:
             received = [i for i in entry.impacts if i.instance_id == pc]
-            if received:
-                text += f" You have {received[-1].hp} HP remaining."
+            if received and not entry.changes:
+                history.append(f"You have {received[-1].hp} HP remaining.")
             for strike, impact in zip(entry.progress.strikes, entry.impacts):
                 if strike.pc == pc:
                     result = {"critical": "was a critical hit", "hit": "hit", "miss": "missed"}[impact.outcome]
-                    text += f" Your attack {result}."
+                    history.append(f"Your attack {result}.")
     return Ticket(
         phase=entry.phase,
         scope=entry.scope,
         actor=user_id,
         pin=entry.pin,
         revision=entry.committed_revision,
-        message=text,
+        summary=text,
+        history=history,
         choices=answers,
         operator=operator,
         movement=bool(

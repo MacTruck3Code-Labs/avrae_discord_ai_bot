@@ -286,16 +286,56 @@ class DecisionView(disnake.ui.View):
             self.add_item(button)
 
 
+CONTENT_LIMIT = 2000
+
+
+def _pages(parts):
+    """Pack whole, server-rendered sentences or roll results. Never split a map legend."""
+    pages = []
+    page = ""
+    for part in parts:
+        if not part or len(part) > CONTENT_LIMIT:
+            raise Denied()
+        if page and len(page) + 1 + len(part) > CONTENT_LIMIT:
+            pages.append(page)
+            page = ""
+        page = f"{page} {part}" if page else part
+    if page:
+        pages.append(page)
+    return pages
+
+
+def _private_pages(ticket: Ticket):
+    message = ticket.message
+    if len(message) <= CONTENT_LIMIT:
+        return [message]
+    # Controls stay on the short first send even if a later history page fails.
+    return _pages([ticket.summary]) + _pages(ticket.history)
+
+
+def _party_pages(message, view):
+    sentences = message.split(". ")
+    parts = [s + "." for s in sentences[:-1]] + [sentences[-1]]
+    if view:
+        parts.append(view.description())
+    return _pages(parts)
+
+
 async def decision_reply(interaction, service, actor, number, ticket):
     decisions = service.gameplay.decisions
+    delivered = False
     try:
-        grant = await decisions.dispatch(actor, ticket)
-        if not map_delivery.routed(interaction, actor, number):
-            raise Denied()
-        options = {"view": DecisionView(service, grant, ticket)} if ticket.choices else {}
-        await private_reply(interaction, ticket.message, **options)
+        for index, page in enumerate(_private_pages(ticket)):
+            grant = await decisions.dispatch(actor, ticket)
+            if not map_delivery.routed(interaction, actor, number):
+                raise Denied()
+            options = {"view": DecisionView(service, grant, ticket)} if not index and ticket.choices else {}
+            if not await private_reply(interaction, page, **options):
+                return
+            delivered = True
     except Exception:
-        await private_reply(interaction, DENIAL)
+        if not delivered:
+            await private_reply(interaction, DENIAL)
         return
     delivery = None
     sent = False
@@ -307,10 +347,17 @@ async def decision_reply(interaction, service, actor, number, ticket):
             if view:
                 options = await map_delivery.attachment(view)
             message = await decisions.dispatch(actor, ticket, public=True)
-            if message and map_delivery.routed(interaction, actor, number):
-                content = message + (" " + view.description() if view else "")
-                await interaction.channel.send(content, allowed_mentions=disnake.AllowedMentions.none(), **options)
-                sent = True
+            if not message:
+                raise Denied()
+            pages = _party_pages(message, view)
+            for index, page in enumerate(pages):
+                if index and await decisions.dispatch(actor, ticket, public=True) != message:
+                    raise Denied()
+                if not map_delivery.routed(interaction, actor, number):
+                    raise Denied()
+                files = options if index == len(pages) - 1 else {}
+                await interaction.channel.send(page, allowed_mentions=disnake.AllowedMentions.none(), **files)
+            sent = True
     except Exception:
         pass
     if delivery:

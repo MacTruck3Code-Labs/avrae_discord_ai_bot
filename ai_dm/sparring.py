@@ -1,11 +1,11 @@
 """Continuation for the approved sparring profile. Each boundary is visited exactly once."""
 
 from ai_dm.combat import Impact
-from ai_dm.initiative import Held, Tactics, spend
+from ai_dm.initiative import Effects, Held, Tactics, spend
 from ai_dm.intent import Move
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block
-from ai_dm.reactions import Coordinator, Expense, Throw, Window
+from ai_dm.reactions import Coordinator, Expense, Window
 from ai_dm.spatial import BONUS
 from ai_dm.tactics import Strike, candidates
 
@@ -18,7 +18,9 @@ class Sparring(Coordinator):
         return self.scene.turns.reactions
 
     def start(self):
-        if any(not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()):
+        if not isinstance(self.profile, Effects) and any(
+            not s.character.hp or s.character.sheet.fails == 3 for s in self.players.values()
+        ):
             raise Denied()
         pc = self.root.character_id
         request = self.root.request
@@ -84,8 +86,7 @@ class Sparring(Coordinator):
             raise Denied()
         strike = self.strike_record(pc, target, timing, spell, line)
         self.progress = self.progress.copy(update={"strikes": (*self.progress.strikes, strike)})
-        roll, face = self.stage(pc).sparring_attack(spell)
-        self.rolls.append(Throw(pc=pc, roll=roll, faces=(face,)))
+        self.attack(pc, spell)
         self.stack.append(Window(kind="strike", caster=pc))
 
     def strike_record(self, pc, target, timing, spell, line):
@@ -112,24 +113,19 @@ class Sparring(Coordinator):
         pc = self.hit_target()
         strike = self.progress.strikes[-1]
         roll = self.rolls[strike.roll_index]
-        face = roll.faces[0]
+        face = min(roll.faces)
         ac = self.armor(pc) + BONUS[strike.line.cover] + (5 if pc in self.profile.shielded else 0)
         return face == 20 or (face != 1 and roll.roll.total >= ac)
 
     def resolve_strike(self):
         pc = self.hit_target()
         strike = self.progress.strikes[-1]
-        critical = self.rolls[strike.roll_index].faces == (20,)
+        critical = min(self.rolls[strike.roll_index].faces) == 20
         damage = 0
         outcome = "miss"
         if self.hit():
-            stage = self.stage(pc)
-            roll, faces = stage.sparring_damage(critical, self.stage(strike.pc), strike.spell)
-            self.save(pc, stage)
-            self.rolls.append(Throw(pc=strike.pc, roll=roll, faces=faces))
-            damage = roll.total
+            damage = self.wound(strike.pc, pc, critical, "arc" if strike.spell else "melee")
             outcome = "critical" if critical else "hit"
-            self.check_concentration(pc, damage)
         impact = Impact(instance_id=pc, hp=self.hp(pc), damage=damage, outcome=outcome)
         self.impacts = (*self.impacts, impact)
 
