@@ -354,6 +354,9 @@ class Store:
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=expected.campaign_id)
         async with transaction(self._db) as session:
             campaign, state = await self._idle_player(actor, scope, interaction_id, session)
+            key = {"scope": scope.dict(), "interaction_id": interaction_id}
+            if await self._db.dm_combat_submissions.find_one({"_id": key}, {"_id": 1}, session=session):
+                raise Denied()
             pc = state.character
             if (
                 state.revision != expected.revision
@@ -566,6 +569,8 @@ class Store:
         expected: Grant,
         request: Explore | CombatAction | Drill | EndTurn | Move | Stance,
         interaction_id: int,
+        *,
+        confirmed: combat.Attempt | None = None,
     ) -> (
         tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None]
         | Block
@@ -627,6 +632,8 @@ class Store:
                 session=session,
             )
             if previous is not None:
+                if confirmed is not None:
+                    raise Denied()
                 entry = combat.receipt(previous) if fighting else exploration.ExplorationEntry.parse_obj(previous)
                 prefix = "combat" if fighting else "explore"
                 if (
@@ -657,6 +664,14 @@ class Store:
             )
             if isinstance(request, Invocation) and not scene.automation:
                 return Block.EFFECT
+            if confirmed is not None:
+                # Bind the player's exact review even on the interrupt path. Compare
+                # the full rule, instance, costs, geometry and affected targets before dice.
+                if not isinstance(request, CombatAction) or request.target != "goblin":
+                    raise Denied()
+                attempt = combat.prepare(state, scene, request, interaction_id)
+                if isinstance(attempt, Block) or attempt != confirmed:
+                    raise Denied()
             tactical = fighting and scene.turns and isinstance(scene.turns.reactions, initiative.Tactics)
             if isinstance(request, Stance) and not tactical:
                 return Block.EFFECT
@@ -683,7 +698,7 @@ class Store:
                 if isinstance(result, Block):
                     return result
                 attempt, updated = result
-            else:
+            elif confirmed is None:
                 prepare = combat.prepare if fighting else exploration.prepare
                 attempt = prepare(state, scene, request, interaction_id)
             if isinstance(attempt, Block):

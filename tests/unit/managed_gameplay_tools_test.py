@@ -177,7 +177,7 @@ async def read(registry, name, **args):
     return result.content
 
 
-class GameplayRegistryTests(IsolatedAsyncioTestCase):
+class GameplayFixture(IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = SimpleNamespace(
             active=False,
@@ -185,6 +185,7 @@ class GameplayRegistryTests(IsolatedAsyncioTestCase):
             dm_character_state=Rows(),
             dm_scenes=Rows(),
             dm_combat_state=Rows(),
+            dm_combat_submissions=Rows(),
             dm_action_journal=Rows(),
             dm_inventory=Rows(),
         )
@@ -228,6 +229,8 @@ class GameplayRegistryTests(IsolatedAsyncioTestCase):
         grant = await authorize(self.store.authority, actor, "dm")
         return await GameplayTools.bind(self.store, actor, grant, 777)
 
+
+class GameplayRegistryTests(GameplayFixture):
     async def test_provider_rounds_depend_on_active_data_and_do_not_execute(self):
         for channel, title in ((701, "Violet Loom"), (702, "Ashen Vane")):
             scene, _ = imported_fixture(channel)
