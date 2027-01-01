@@ -1,7 +1,7 @@
 # Private sourcebook staging
 
 [Refs #19](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/19).
-Headless staging only. The two commands and [M4.1 grants](M4_SETUP.md) are unchanged.
+Headless staging only. Hosts can separately [extract candidates](M4_EXTRACTION.md) from a staged job. The two commands and [M4.1 grants](M4_SETUP.md) are unchanged.
 Create a campaign in its reserved channel first. Only its current host can import
 or inspect their own jobs. Another host, a delegate, a player or a host in another
 channel cannot read them. A pending decision locks intake. Externally provisioned
