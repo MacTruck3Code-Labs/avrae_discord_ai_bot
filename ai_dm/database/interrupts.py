@@ -12,20 +12,20 @@ from ai_dm.planning import Block
 from ai_dm.reactions import Coordinator, Journal, Response, Ticket
 
 
-def _clock():
+def _clock() -> int:
     return time.time_ns() // 1_000_000
 
 
-def _expired(entry):
+def _expired(entry: Journal) -> bool:
     return entry.deadline is not None and _clock() >= entry.deadline
 
 
-def _number(number):
+def _number(number: int) -> None:
     if type(number) is not int or not 0 < number < 2**63:
         raise Denied()
 
 
-async def begin(store, campaign, state, scene, request, number, session):
+async def begin(store, campaign, state, scene, request, number: int, session) -> Ticket | Block:
     if scene.turns.active.character_id != state.character.character_id:
         return Block.TIMING
     roster = await store._roster(state, scene.turns, session)
@@ -39,7 +39,7 @@ async def begin(store, campaign, state, scene, request, number, session):
     return reactions.project(entry, root.character_id, root.actor_id, False)
 
 
-async def _advance(store, campaign, engine, number, response, session):
+async def _advance(store, campaign, engine: Coordinator, number: int, response: Response | None, session) -> Journal:
     """Claim the revision and interaction before the first draw, including continuation saves."""
     db, scope = store._db, campaign.scope
     before = engine.scene
@@ -110,7 +110,7 @@ async def _advance(store, campaign, engine, number, response, session):
     return entry
 
 
-def _destination(entry):
+def _destination(entry: Journal) -> Phase:
     return Phase(action_id=entry.phase.action_id, phase_id=f"notice:{entry.committed_revision}")
 
 
@@ -166,7 +166,16 @@ class Decisions:
             raise Denied()
         return campaign, entry, engine
 
-    async def check(self, actor: Actor, expected: Grant, number: int, *, operator=False, ticket=None, choice=None):
+    async def check(
+        self,
+        actor: Actor,
+        expected: Grant,
+        number: int,
+        *,
+        operator: bool = False,
+        ticket: Ticket | None = None,
+        choice: reactions.Choice | None = None,
+    ) -> Ticket:
         _number(number)
         grant = await authorize(self.store.authority, actor, "setup" if operator else "dm")
         if grant != expected:
@@ -195,7 +204,9 @@ class Decisions:
             result = await _advance(self.store, campaign, engine, number, response, session)
             return reactions.project(result, grant.character_id, actor.user_id, operator)
 
-    async def dispatch(self, actor, ticket, *, public=False, claim=False):
+    async def dispatch(
+        self, actor: Actor, ticket: Ticket, *, public: bool = False, claim: bool = False
+    ) -> Grant | Delivery | str | None:
         """Reproject at the live revision both on claim and immediately before Discord I/O."""
         grant = await authorize(self.store.authority, actor, "setup" if ticket.operator else "dm")
         if grant.revision != ticket.revision:
@@ -240,7 +251,7 @@ class Decisions:
                 raise Denied()
             return text
 
-    async def finish(self, delivery: Delivery, sent: bool):
+    async def finish(self, delivery: Delivery, sent: bool) -> None:
         if not delivery.public_result or not delivery.phase.phase_id.startswith("notice:"):
             raise Denied()
         await self.db.dm_outbox.update_one(
