@@ -159,6 +159,8 @@ def _sections(page: int, text: str):
 
 def _read(raw: bytes, declaration: Declaration, digest: str, pages: tuple[int, ...]):
     kind = declaration.format
+    if kind == "adventure":
+        raise ValueError("Adventure graphs require private template review")
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Changed original")
     if kind == "pdf":

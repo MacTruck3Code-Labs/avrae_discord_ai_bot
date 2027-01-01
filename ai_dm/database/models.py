@@ -364,7 +364,25 @@ class Phase(Record):
         return {"phase.action_id": self.action_id, "phase.phase_id": self.phase_id}
 
 
+AdventureId = constr(strict=True, regex=r"^[a-z][a-z0-9-]{0,23}\Z")
+
+
+class AdventureStart(Record):
+    scope: Scope
+    edition: Literal["2014", "2024"]
+    owner_id: DiscordId
+    version: ReleaseDigest
+    chapter: AdventureId
+    location: AdventureId
+    party: tuple[DiscordId, ...]
+
+    @validator("party")
+    def selected(cls, party):
+        return Settings.distinct_party(party)
+
+
 class CampaignState(Campaign):
+    adventure: AdventureStart | None = None
     revision: Revision
     pending: Phase | None = None
     settings: Settings | None = None
@@ -375,6 +393,14 @@ class CampaignState(Campaign):
     def pinned_manifest(cls, values):
         rules = values["rules"]
         settings = values["settings"]
+        start = values["adventure"]
+        if start and (
+            not settings
+            or start.scope != values["scope"]
+            or start.edition != rules.edition
+            or not set(start.party) <= set(settings.party)
+        ):
+            raise ValueError("Adventure start outside campaign")
         if settings and isinstance(settings.manifest, Activation):
             active = settings.manifest
             if (
