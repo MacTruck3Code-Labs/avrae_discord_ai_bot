@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M4.1 [private campaign setup](docs/M4_SETUP.md) lets a preauthorized host create a campaign and delegates review or change its reaction timeout.
 - M3.6 [effects and death saves](docs/M3_EFFECTS.md) resolves conditions, damage, concentration and turn effects in opted-in headless patrols.
 - M3.5 [autonomous NPC turns](docs/M3_NPC.md) adds bounded movement, attacks and reactions in synthetic patrols. End your turn through `/avrae-dm` and check private reactions there.
 - M3.4 [Ready and opportunity attacks](docs/M3_READY.md) adds private decisions for voluntary movement and visible steps in synthetic sparring encounters.
@@ -123,7 +124,7 @@ Only two standalone guild commands are registered. There are no aliases or subco
 | Command | Access | Options |
 | --- | --- | --- |
 | `/avrae-dm` | Authorized players | Required natural-language `action` text |
-| `/avrae-setup` | Authorized operators only | Private status menu, optional instruction and attachment (no ingestion yet) |
+| `/avrae-setup` | Authorized operators only | [Private campaign setup](docs/M4_SETUP.md), optional instruction and attachment (attachments unsupported) |
 
 Observable actions and verified consequences go to the originating campaign channel by default. Rolls, costs, inventory and earned private clues go only to the acting player. Explicitly private scenes and unknown visibility suppress party delivery. See [routing and recovery](docs/M2_NARRATION.md).
 
@@ -135,7 +136,7 @@ Players use `/avrae-dm action:<natural-language text>` for all gameplay. In head
 
 In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. In a provisioned patrol, NPCs take their scheduled turns and react to movement.
 
-Operators can exercise the private status menu through `/avrae-setup` in headless tests. Future setup work includes campaign creation, edition selection, authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
+In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Future setup work includes authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
 
 ## Testing
 

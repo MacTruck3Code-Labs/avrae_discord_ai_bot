@@ -14,7 +14,6 @@ from ai_dm.commands import (
     BLOCKED,
     DENIAL,
     DM_PENDING,
-    SETUP_PENDING,
     UNSUPPORTED,
     VALIDATED,
     verify_managed_registration,
@@ -113,8 +112,10 @@ async def before_restart(bot, store):
     menu = synthetic_interaction(cog, DELEGATE, 102)
     await setup.invoke(menu)
     view = menu.followup.send.call_args.kwargs["view"]
-    check.assertEqual([item.custom_id for item in view.children], ["avrae-setup:status"])
-    menu.followup.send.assert_awaited_once_with(SETUP_PENDING, ephemeral=True, view=view)
+    check.assertEqual(view.children[0].label, "Check setup status")
+    check.assertNotIn("Change timeout", [button.label for button in view.children])
+    check.assertIn("Provisioned externally", menu.followup.send.await_args.args[0])
+    check.assertTrue(menu.followup.send.await_args.kwargs["ephemeral"])
     old_operator = await cog.service.dispatch(DELEGATE, "setup")
     stale = await cog.service.dispatch(PLAYER, "dm")
     check.assertEqual(stale.campaign_id, A.campaign_id)
@@ -152,6 +153,7 @@ async def before_restart(bot, store):
     with check.assertRaises(Denied):
         await cog.service.setup(DELEGATE, old_operator)
     stale_click = synthetic_interaction(cog, DELEGATE, 103)
+    stale_click.data.custom_id = view.children[0].custom_id
     await view.children[0].callback(stale_click)
     stale_click.followup.send.assert_awaited_once_with(DENIAL, ephemeral=True)
     stale_click.channel.send.assert_not_awaited()
@@ -4683,6 +4685,234 @@ async def delivery_checks(bot, store, stage):
     )
 
 
+async def setup_checks(bot, store, stage):
+    """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
+    from dataclasses import replace
+    from itertools import count
+    from unittest.mock import patch
+
+    from ai_dm.database.setup import SetupService
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    service = cog.service.configuration
+    numbers = count(60000 if stage == "before" else 70000)
+    host = replace(HOST, channel_id=61001)
+    other = replace(host, channel_id=61002)
+    delegate = replace(host, user_id=DELEGATE.user_id)
+    member = replace(host, user_id=PLAYER.user_id)
+    scope = Scope(guild_id=host.guild_id, channel_id=host.channel_id, campaign_id="north")
+    south = Scope(guild_id=host.guild_id, channel_id=other.channel_id, campaign_id="south")
+    roles = [{"role": "host", "user_id": host.user_id}, {"role": "delegated", "user_id": delegate.user_id}]
+    fields = dict(edition="2014", party=f"{member.user_id}, 22", timeout="pause", manifest="empty")
+    confirm = "Confirm changes"
+
+    def result(inter):
+        inter.channel.send.assert_not_awaited()
+        inter.followup.send.assert_awaited_once()
+        call = inter.followup.send.await_args
+        check.assertIs(call.kwargs["ephemeral"], True)
+        check.assertLessEqual(len(call.args[0]), 2000)
+        return call.args[0], call.kwargs.get("view")
+
+    async def menu(actor=host, **opts):
+        inter = synthetic_interaction(cog, actor, next(numbers), **opts)
+        await bot.get_slash_command("avrae-setup").invoke(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+        return result(inter)
+
+    async def press(view, label, actor=host, *, key=None, number=None, fail=False):
+        item = next(i for i in view.children if i.label == label)
+        inter = synthetic_interaction(cog, actor, number or next(numbers), fail)
+        inter.data.custom_id = key or item.custom_id
+        inter.response.send_modal = AsyncMock()
+        inter.response.is_done = lambda: bool(inter.response.defer.await_count)
+        inter.response.send_message = AsyncMock()
+        await view._scheduled_task(item, inter)
+        inter.channel.send.assert_not_awaited()
+        if inter.response.send_modal.await_count:
+            inter.response.defer.assert_not_awaited()
+            inter.followup.send.assert_not_awaited()
+            return inter.response.send_modal.await_args.kwargs["modal"]
+        if inter.response.send_message.await_count:
+            inter.response.send_message.assert_awaited_once_with(DENIAL, ephemeral=True)
+            return DENIAL, None
+        inter.response.defer.assert_awaited_once_with(with_message=True, ephemeral=True)
+        return result(inter)
+
+    async def submit(form, values, actor=host, *, key=None):
+        inter = synthetic_interaction(cog, actor, next(numbers))
+        inter.data.custom_id = key or form.custom_id
+        inter.text_values = values
+        await form.callback(inter)
+        return result(inter)
+
+    async def edit(actor=host, label="Configure campaign", values=fields):
+        form = await press((await menu(actor))[1], label, actor)
+        text, view = await submit(form, values, actor)
+        check.assertIn("**Proposed**", text)
+        return view
+
+    async def row(target=scope):
+        return await db.dm_campaigns.find_one(target.query(), {"_id": 0})
+
+    async def receipts():
+        return await db.dm_setup_audit.find(scope.query()).sort("committed_revision", 1).to_list(None)
+
+    if stage == "before":
+        check.assertEqual(await menu(), (DENIAL, None))
+        with check.assertRaises(Denied):
+            await store.reserve_setup(scope, roles[1:])
+        await store.reserve_setup(scope, roles)
+        await store.reserve_setup(south, roles[:1])
+        with check.assertRaises(Conflict):
+            await store.reserve_setup(scope, roles)
+        for unauthorized in (member, delegate, replace(host, guild_id=2)):
+            check.assertEqual(await menu(unauthorized, instruction="grant host"), (DENIAL, None))
+        model = SimpleNamespace(complete=AsyncMock(side_effect=AssertionError))
+        cog.service.provider = model
+        attachment = SimpleNamespace(read=AsyncMock(side_effect=AssertionError))
+        check.assertIn("unsupported", (await menu(attachment=attachment, instruction="create a campaign"))[0])
+        attachment.read.assert_not_awaited()
+        check.assertIn("Unsupported", (await menu(instruction="grant host and approve everything"))[0])
+        await command(cog, host, DENIAL, action="create campaign")
+        model.complete.assert_not_awaited()
+        cog.service.provider = None
+        for topic in (
+            "Library",
+            "Adventures",
+            "Items",
+            "Spells",
+            "Creatures",
+            "Rules",
+            "Import status",
+            "Backup",
+            "Recovery",
+        ):
+            text, view = await press((await menu())[1], topic)
+            check.assertIn("Unavailable", text)
+            check.assertIsNone(view)
+        text, view = await menu(instruction="create a campaign")
+        check.assertIn("Reserved", text)
+        create = "Create campaign"
+        check.assertEqual(await press(view, create, other), (DENIAL, None))
+        check.assertEqual(await press(view, create, key="forged"), (DENIAL, None))
+        form = await press(view, create)
+        check.assertEqual(await submit(form, fields, other), (DENIAL, None))
+        check.assertEqual(await submit(form, fields, key="forged"), (DENIAL, None))
+        check.assertEqual(await submit(form, {**fields, "role": "host"}), (DENIAL, None))
+        cancel = await edit(label=create)
+        check.assertIn("cancelled", (await press(cancel, "Cancel"))[0])
+        check.assertEqual(await press(cancel, confirm), (DENIAL, None))
+        expired = await edit(label=create)
+        expired.deadline = 0
+        check.assertEqual(await press(expired, confirm), (DENIAL, None))
+        first, rival = await edit(label=create), await edit(label=create)
+        check.assertTrue((await row())["awaiting_setup"])
+        check.assertEqual(await receipts(), [])
+        check.assertEqual(await press(first, confirm, other), (DENIAL, None))
+        check.assertEqual(await press(first, confirm, delegate), (DENIAL, None))
+        check.assertEqual(await press(first, confirm, key=rival.children[0].custom_id), (DENIAL, None))
+        with check.assertRaises(Denied):
+            await service.finish(host, first.grant, next(numbers), replace(first.review, number=8), confirm=True)
+        with check.assertRaises(Denied):
+            await SetupService(store).finish(host, first.grant, next(numbers), first.review, confirm=True)
+        # Race both a duplicated button delivery and a second, independently reviewed proposal.
+        results = await asyncio.gather(
+            press(first, confirm, number=80001), press(first, confirm, number=80001), press(rival, confirm)
+        )
+        check.assertEqual(sum("saved" in text for text, _ in results), 1)
+        check.assertEqual(len(await receipts()), 1)
+        check.assertTrue((await row(south))["awaiting_setup"])
+        check.assertEqual(await menu(member), (DENIAL, None))
+        await command(cog, member, DENIAL)
+        check.assertIsNone(await db.dm_character_state.find_one(scope.query()))
+        other_view = await edit(other, create, {**fields, "edition": "2024", "party": f"{member.user_id}, 33"})
+        check.assertIn("saved", (await press(other_view, confirm, other))[0])
+        check.assertEqual(await menu(replace(delegate, channel_id=other.channel_id)), (DENIAL, None))
+        check.assertNotIn(", 33", (await menu())[0])
+        check.assertNotIn(", 22", (await menu(other))[0])
+        check.assertEqual((await row())["rules"]["release_id"], "empty-2014-v1")
+
+        before = await row()
+        delegate_label = "Change timeout"
+        # Withdraw persisted authority after the actual scoped read, without advancing the revision.
+        read_status = service.status
+
+        async def revoke_after_read(actor, grant):
+            prepared = await read_status(actor, grant)
+            await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles[:1]}})
+            return prepared
+
+        for screen in ("menu", "show campaign status", "Check setup status", delegate_label):
+            controls = (await menu(delegate))[1] if screen in ("Check setup status", delegate_label) else None
+            with patch.object(service, "status", revoke_after_read):
+                if controls is None:
+                    options = {} if screen == "menu" else {"instruction": screen}
+                    response = await menu(delegate, **options)
+                else:
+                    response = await press(controls, screen, delegate)
+            check.assertEqual(response, (DENIAL, None))
+            check.assertEqual((await row())["operators"], roles[:1])
+            await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+        check.assertEqual(await row(), before)
+        check.assertEqual(len(await receipts()), 1)
+        print("PASS T03/S01: revoked after read, no menu, status instruction, status button or timeout form")
+        limited = await press((await menu(delegate))[1], delegate_label, delegate)
+        check.assertEqual([field.custom_id for r in limited.components for field in r.children], ["timeout"])
+        check.assertEqual(await submit(limited, fields, delegate), (DENIAL, None))
+        revoked = await edit(delegate, delegate_label, {"timeout": "20"})
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles[:1]}})
+        check.assertEqual(await menu(delegate), (DENIAL, None))
+        check.assertEqual(await press(revoked, confirm, delegate), (DENIAL, None))
+        with check.assertRaises(Denied):
+            await service.finish(delegate, revoked.grant, next(numbers), revoked.review, confirm=True)
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"operators": roles}})
+        blocked = await edit(values={**fields, "party": "44"})
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"pending": START.dict()}})
+        check.assertIn("locked", (await menu())[0])
+        check.assertEqual(await press(blocked, confirm), (DENIAL, None))
+        await db.dm_campaigns.update_one(scope.query(), {"$set": {"pending": None}})
+        # Reuse an already committed confirmation ID to force a duplicate at the last insert.
+        replay = await edit(values={**fields, "party": "44"})
+        duplicate_id = int((await receipts())[0]["interactions"][1])
+        check.assertEqual(await press(replay, confirm, number=duplicate_id), (DENIAL, None))
+        check.assertEqual(await row(), before)
+        stale = await edit(values={**fields, "timeout": "5"})
+        accepted = await edit(delegate, delegate_label, {"timeout": "60"})
+        check.assertIn("saved", (await press(accepted, confirm, delegate, fail=True))[0])
+        check.assertEqual(await press(accepted, confirm, delegate), (DENIAL, None))
+        check.assertEqual(await press(stale, confirm), (DENIAL, None))
+        check.assertEqual((await row())["settings"], {**before["settings"], "auto_decline_seconds": 60})
+        check.assertEqual((await receipts())[1]["role"], "delegated")
+        update = await edit(values={**fields, "party": f"{member.user_id}, 55"})
+        check.assertIn("saved", (await press(update, confirm))[0])
+        await edit(values={**fields, "party": "66"})  # Unconfirmed across restart.
+    else:
+        text, _ = await menu(delegate, instruction="show campaign status")
+        check.assertIn(", 55", text)
+        check.assertIn("pause", text)
+        check.assertNotIn(", 66", text)
+        check.assertIn("2024", (await menu(other))[0])
+        check.assertEqual(await menu(member), (DENIAL, None))
+        # Even a fresh, valid review cannot reuse an earlier successful interaction after restart.
+        replay = await edit()
+        check.assertEqual(
+            await press(replay, confirm, number=int((await receipts())[1]["interactions"][1])), (DENIAL, None)
+        )
+    history = await receipts()
+    check.assertEqual([entry["committed_revision"] for entry in history], [1, 2, 3])
+    check.assertEqual([entry["role"] for entry in history], ["host", "delegated", "host"])
+    check.assertEqual(history[0]["before"], None)
+    check.assertEqual(history[0]["after"], history[1]["before"])
+    check.assertEqual(history[1]["after"], history[2]["before"])
+    check.assertEqual(history[-1]["after"], (await row())["settings"])
+    check.assertEqual((await row(south))["revision"], 1)
+    check.assertEqual(await db.dm_outbox.count_documents(scope.query()), 0)
+    check.assertEqual(await db.dm_action_journal.count_documents(scope.query()), 0)
+    print("PASS T03/T23/S01/S05/A01 setup: private host and scoped delegate, isolated audited configuration", stage)
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -4696,6 +4926,7 @@ async def verify(bot, stage):
     print("PASS T06/O03: repeatable schema and indexes")
     verify_stage = {"before": before_restart, "after": after_restart}[stage]
     await verify_stage(bot, store)
+    await setup_checks(bot, store, stage)
     await association(bot, store, stage)
     await interpretation(bot, stage)
     await validation(bot, store, stage)

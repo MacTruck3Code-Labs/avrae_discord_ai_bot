@@ -18,8 +18,10 @@ from ai_dm.database.models import (
     Delivery,
     Entry,
     LocalSheet,
+    Operator,
     Phase,
     PlayerState,
+    Reservation,
     Scope,
 )
 from ai_dm.database.schema import Conflict, migrate, transaction
@@ -75,20 +77,31 @@ def _route(actor: Actor) -> dict:
     return {"scope.guild_id": actor.guild_id, "scope.channel_id": actor.channel_id}
 
 
-async def _binding(db, actor: Actor, session) -> tuple[CampaignState, Character | None]:
+async def _campaign(db, actor: Actor, session) -> CampaignState | Reservation:
     document = await db.dm_campaigns.find_one(_route(actor), {"_id": 0}, session=session)
     if document is None or not isinstance(document.get("scope"), dict):
         raise Denied()
-    campaign = CampaignState.parse_obj(document)
+    model = Reservation if "awaiting_setup" in document else CampaignState
+    campaign = model.parse_obj(document)
     if campaign.scope.guild_id != actor.guild_id or campaign.scope.channel_id != actor.channel_id:
         raise Denied()
+    return campaign
+
+
+async def _binding(db, actor: Actor, session, *, allow_reservation=False):
+    campaign = await _campaign(db, actor, session)
+    if isinstance(campaign, Reservation):
+        if not allow_reservation or campaign.role(actor.user_id) != OperatorRole.HOST:
+            raise Denied()
+        return campaign, None
     row = await db.dm_character_state.find_one(
         {**campaign.scope.query(), "owner_id": actor.user_id}, {"_id": 0}, session=session
     )
     if row is None:
         return campaign, None
+    if campaign.settings and actor.user_id not in campaign.settings.party:
+        raise Denied()
     # Dotted Mongo predicates can match arrays and numerically equal floats.
-    # Validate the actual stored binding before granting access to this PC.
     scope = row.pop("scope", None)
     if not isinstance(scope, dict) or Scope.parse_obj(scope) != campaign.scope:
         raise Denied()
@@ -101,7 +114,7 @@ class MongoAuthority:
 
     async def resolve(self, actor: Actor) -> Grant | None:
         async with transaction(self._db) as session:
-            campaign, pc = await _binding(self._db, actor, session)
+            campaign, pc = await _binding(self._db, actor, session, allow_reservation=True)
             role = campaign.role(actor.user_id)
             if pc is None and role is None:
                 return None
@@ -126,6 +139,14 @@ class Store:
     async def open(cls, db: AsyncIOMotorDatabase) -> "Store":
         await migrate(db)
         return cls(db)
+
+    async def reserve_setup(self, scope: Scope, operators: tuple[Operator, ...]) -> None:
+        """Trusted insert-only bootstrap, never exposed to Discord or providers."""
+        reservation = Reservation(scope=scope, operators=operators, awaiting_setup=True, revision=0)
+        if not any(op.role == "host" for op in reservation.operators):
+            raise Denied()
+        async with transaction(self._db) as session:
+            await self._db.dm_campaigns.insert_one(reservation.dict(), session=session)
 
     async def provision(
         self,

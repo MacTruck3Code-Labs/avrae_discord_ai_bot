@@ -75,7 +75,7 @@ def native(mongod, redis_server):
                     raise RuntimeError("Local service failed graceful shutdown")
 
         try:
-            start(
+            mongo = start(
                 [
                     mongod,
                     "--dbpath",
@@ -92,7 +92,7 @@ def native(mongod, redis_server):
                 ],
                 "mongo",
             )
-            start([redis_server, str(redis_config)], "redis")
+            redis_proc = start([redis_server, str(redis_config)], "redis")
             local = MongoClient(f"mongodb://127.0.0.1:{mp}/?directConnection=true", serverSelectionTimeoutMS=800)
             wait_for(lambda: local.admin.command("hello").get("ok"))
             local.admin.command(
@@ -169,6 +169,15 @@ def native(mongod, redis_server):
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")
                 print("PASS: authenticated inherited bot boot/readiness/shutdown", index + 1, flush=True)
+                if index == 0:
+                    stop(redis_proc)
+                    stop(mongo)
+                    start(mongo.args, "mongo-restarted")
+                    start(redis_proc.args, "redis-restarted")
+                    wait_for(lambda: scoped.admin.command("hello").get("isWritablePrimary"))
+                    wait_for(c.ping)
+                    c.close()
+                    print("PASS: disposable replica set and empty Redis restarted", flush=True)
             scoped.close()
             print("PASS: anonymous access denied; app admin denied; fixture remained unique on restart")
         except Exception:

@@ -82,7 +82,7 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
     else:
         engine.start()
     await engine.advance()
-    entry = engine.checkpoint(campaign.revision, number, previous, response, _clock())
+    entry = engine.checkpoint(campaign.revision, number, previous, response, _clock(), settings=campaign.settings)
     if entry.waiting or previous:
         changed = await db.dm_campaigns.update_one(
             {**scope.query(), "revision": entry.committed_revision},
