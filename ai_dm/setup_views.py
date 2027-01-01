@@ -147,7 +147,9 @@ async def open_setup(interaction, service, grant, number, instruction, attachmen
         if release_views.accepts(instruction):
             return await release_views.open_release(interaction, service, grant, number, instruction)
         if (instruction or "").strip().startswith(("review synthetic ", "correct synthetic ")):
-            return await content_views.open_review(interaction, service, grant, number, instruction)
+            return await content_views.open_review(
+                interaction, service, grant, number, instruction, status.settings.manifest
+            )
         if (instruction or "").strip().casefold().removesuffix(".") in (
             "library",
             "show library",

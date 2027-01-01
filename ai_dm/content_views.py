@@ -56,7 +56,7 @@ def _line(report, row, choice=None, trial=None):
     return text
 
 
-def render(review: Review) -> str:
+def render(review: Review, manifest="empty") -> str:
     prepared, request = review.snapshot, review.request
     report, job = prepared.report, prepared.job
     counts = Counter(p.split(":")[0] if p else "validated" for p in report.problems)
@@ -95,7 +95,9 @@ def render(review: Review) -> str:
     if prepared.payload:
         lines.append(f"Decision SHA-256 `{digest(prepared.payload)}`")
     if prepared.receipt:
-        lines.append("Approved. Check `releases synthetic` for publication and activation. No gameplay change here.")
+        included = manifest != "empty" and any(b.version == prepared.receipt.digest for b in manifest.books)
+        status = "in manifest · check exclusions" if included else "not active"
+        lines.append(f"Approved · {status}. See `releases synthetic`. No gameplay change.")
     elif prepared.payload:
         lines.append("Not approved · not active. Confirm within two minutes or cancel.")
     else:
@@ -106,10 +108,10 @@ def render(review: Review) -> str:
     return message
 
 
-async def open_review(interaction, service, grant, number, instruction):
+async def open_review(interaction, service, grant, number, instruction, manifest):
     content = service.configuration.content
     review = await content.prepare(grant.actor, grant, number, instruction)
-    message = render(review)
+    message = render(review, manifest)
     options = {}
     if review.snapshot.payload and not review.snapshot.receipt:
         options["view"] = ContentView(service, review)
