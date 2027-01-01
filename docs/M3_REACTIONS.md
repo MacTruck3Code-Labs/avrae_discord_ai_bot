@@ -1,5 +1,7 @@
 # M3.3 · Player reactions and pending actions (#14)
 
+[M3.4](M3_READY.md) extends this baseline with opt-in sparring, Ready and opportunity attacks in both editions.
+
 The headless bot can pause a Fireball cast or a Spark Lance hit in an
 explicitly provisioned synthetic grid encounter. Startup provisions none.
 
