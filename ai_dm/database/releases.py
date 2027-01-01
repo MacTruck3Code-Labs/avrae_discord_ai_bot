@@ -6,7 +6,7 @@ import time
 from typing import Literal
 from weakref import WeakValueDictionary
 
-from pydantic import conint, root_validator
+from pydantic import StrictBool, conint, root_validator
 
 from ai_dm import content_review, releases
 from ai_dm.automation import Sentry
@@ -48,13 +48,42 @@ class Publication(Audit):
         return content_review.Request(job_id=self.approval.job_id, choices=self.approval.payload.proposal.choices)
 
 
+class Migration(Record):
+    """Only retention is authorized. No instance balances or character details in the operator audit."""
+
+    decision: Literal["retain"]
+    incompatible_gear: StrictBool
+    incompatible_sheets: StrictBool
+
+
+async def _migration(db, scope, projection, session):
+    rules = projection.catalog.rules
+    query = scope.query()
+    active = projection.automation
+    ids = [r.candidate.candidate_id for r in active.enabled if r.effect.kind == "conduit"] if active else []
+    gear = {**query, "kind": "gear"}
+    if ids:
+        gear["$or"] = [{"version": {"$ne": active.package.digest}}, {"definition_id": {"$nin": ids}}]
+    sheets = [
+        {f"{field}.beyond": {"$ne": None}, f"{field}.beyond.rules": {"$ne": rules.dict()}}
+        for field in ("staged", "sheet")
+    ]
+    return Migration(
+        decision="retain",
+        incompatible_gear=bool(await db.dm_inventory.find_one(gear, {"_id": 1}, session=session)),
+        incompatible_sheets=bool(
+            await db.dm_character_state.find_one({**query, "$or": sheets}, {"_id": 1}, session=session)
+        ),
+    )
+
+
 class Change(Audit):
     operation: Literal["activate", "rollback"]
     target_revision: Revision | None
     before: Activation | Literal["empty"]
     after: Activation | Literal["empty"]
     release_id: ReleaseDigest | Literal["empty"]
-    migration: Literal["retain"] = "retain"
+    migration: Migration
 
     @root_validator(skip_on_failure=True)
     def bound(cls, v):
@@ -73,6 +102,7 @@ class Plan:
     decisions: tuple[Decision, ...]
     projection: releases.Projection | None
     unchanged: bool
+    migration: Migration | None = None
 
 
 @dataclass(frozen=True)
@@ -293,7 +323,13 @@ class ReleaseService:
                 campaign.rules.edition,
                 tuple((p.approval, excluded) for p, excluded in targets),
             )
-            plan = Plan(campaign, tuple(decisions), projection, projection.manifest == campaign.settings.manifest)
+            plan = Plan(
+                campaign,
+                tuple(decisions),
+                projection,
+                projection.manifest == campaign.settings.manifest,
+                await _migration(self.db, campaign.scope, projection, session),
+            )
         await _scenes(self.db, campaign, plan.projection, session)
         return plan
 
@@ -349,6 +385,7 @@ class ReleaseService:
             before=campaign.settings.manifest,
             after=updated.settings.manifest,
             target_revision=review.request.revision,
+            migration=plan.migration,
             release_id="empty" if updated.settings.manifest == "empty" else updated.rules.release_id,
         )
         await self.db.dm_content_changes.insert_one(change.dict(), session=session)

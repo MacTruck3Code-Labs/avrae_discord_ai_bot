@@ -6051,7 +6051,7 @@ Text: Silver rain.
         async def switch(instruction, *, fail=False):
             preview, control = await setup(instruction)
             check.assertIn("Retain all sheet and gear versions", preview)
-            button = "Confirm rollback" if instruction.startswith("rollback") else "Activate selection"
+            button = "Roll back and retain pins" if instruction.startswith("rollback") else "Activate and retain pins"
             msg, _ = await press(control, button, host, fail=fail)
             check.assertIn("Manifest saved", msg)
             return await campaign()
@@ -6121,13 +6121,25 @@ Text: Silver rain.
             activate = f"activate synthetic {version}=none"
             preview, control = await setup(activate)
             check.assertIn(version, preview)
-            check.assertEqual(await press(control, "Activate selection", delegate), (DENIAL, None))
-            check.assertEqual(await press(control, "Activate selection", other), (DENIAL, None))
-            check.assertEqual(await press(control, "Activate selection", host, key="forged"), (DENIAL, None))
+            check.assertEqual(await press(control, "Activate and retain pins", delegate), (DENIAL, None))
+            check.assertEqual(await press(control, "Activate and retain pins", other), (DENIAL, None))
+            check.assertEqual(await press(control, "Activate and retain pins", host, key="forged"), (DENIAL, None))
             check.assertEqual(
-                await press(control, "Activate selection", host, number=control.review.interaction), (DENIAL, None)
+                await press(control, "Activate and retain pins", host, number=control.review.interaction),
+                (DENIAL, None),
             )
             check.assertIn("cancelled", (await press(control, "Cancel", host))[0])
+            check.assertEqual(await campaign(), empty)
+            # An undelivered review, a copied object and a stale file cannot authorize anything.
+            grant = await service.dispatch(host, "setup")
+            prepared = await releases.prepare(host, grant, next(numbers), activate)
+            with check.assertRaises(Denied):
+                await releases.finish(host, grant, next(numbers), prepared, confirm=True)
+            control = (await setup(activate))[1]
+            with check.assertRaises(Denied):
+                await releases.finish(host, grant, next(numbers), replace(control.review), confirm=True)
+            with patch("ai_dm.source_volume.read", return_value=b"changed original"):
+                check.assertEqual(await press(control, "Activate and retain pins", host), (DENIAL, None))
             check.assertEqual(await campaign(), empty)
             check.assertNotIn(version, (await menu(replace(host, user_id=8), instruction=activate))[0])
             first = await switch(activate, fail=True)
@@ -6175,7 +6187,7 @@ Text: Silver rain.
             # Concurrent confirmations have one winner. No activation ever grants a second instance.
             reduced = f"activate synthetic {version}=1"
             controls = [(await setup(reduced))[1] for _ in range(2)]
-            outcomes = await asyncio.gather(*(press(view, "Activate selection", host) for view in controls))
+            outcomes = await asyncio.gather(*(press(view, "Activate and retain pins", host) for view in controls))
             check.assertEqual(sum("Manifest saved" in msg for msg, _ in outcomes), 1)
             check.assertEqual(await db.dm_content_changes.count_documents(key), 2)
             stale = (await setup("rollback synthetic 2"))[1]
@@ -6188,14 +6200,14 @@ Text: Silver rain.
             check.assertEqual((await invoke(actor, "How many arrows do I have?"))[0], "Arrows: 0")
             restored = await switch("rollback synthetic 2")
             check.assertEqual(restored["rules"], first["rules"])
-            check.assertEqual(await press(stale, "Confirm rollback", host), (DENIAL, None))
+            check.assertEqual(await press(stale, "Roll back and retain pins", host), (DENIAL, None))
             stale = (await setup(reduced))[1]
             action = "I cast Ember Wake at the goblin." if spell else "I use my Hollow Reed on my sparring partner."
             with patch(dice, side_effect=[] if spell else [9]):
                 private, _, post = await invoke(actor, action, number=81000)
             check.assertIn("Waiting for a decision", private)
             check.assertIn("paused", post.await_args.args[0])
-            check.assertEqual(await press(stale, "Activate selection", host), (DENIAL, None))
+            check.assertEqual(await press(stale, "Activate and retain pins", host), (DENIAL, None))
         published = await db.dm_content_releases.find(key).sort("at_ms", 1).to_list(None)
         check.assertEqual(len(published), 2)
         version, other_version = [p["version"] for p in published]
@@ -6232,11 +6244,21 @@ Text: Silver rain.
             before = await state()
             # Fail the final immutable audit insert, after the manifest, scene views and turn pin have changed.
             new_version = f"activate synthetic {other_version}=none"
-            change = (await setup(new_version))[1]
+            preview, change = await setup(new_version)
+            check.assertIn("Existing gear", preview)
+            check.assertEqual("prevent refresh" in preview, spell)
             with patch("motor.motor_asyncio.AsyncIOMotorCollection.insert_one", side_effect=RuntimeError):
-                check.assertEqual(await press(change, "Activate selection", host), (DENIAL, None))
+                check.assertEqual(await press(change, "Activate and retain pins", host), (DENIAL, None))
             check.assertEqual(await state(), before)
-            await switch(new_version)
+            changed = await switch(new_version)
+            audit = await db.dm_content_changes.find_one({**key, "campaign_revision": changed["revision"]})
+            check.assertEqual(
+                audit["migration"], dict(decision="retain", incompatible_gear=True, incompatible_sheets=spell)
+            )
+            protection = await releases.protection(host, await service.dispatch(host, "setup"), version)
+            check.assertFalse(protection.deletion_allowed)
+            check.assertEqual((await setup(f"delete synthetic {version}"))[1], None)
+            check.assertEqual((await setup(f"migrate synthetic {version}"))[1], None)
             check.assertEqual(
                 (await invoke(actor, "Find rules about Hollow Reed"))[0], "No matching rule is available here."
             )
@@ -6270,7 +6292,38 @@ Text: Silver rain.
                 await switch(rollback)
                 check.assertEqual((await state())[1:], after[1:])
             check.assertEqual(await db.dm_content_releases.find(key).sort("at_ms", 1).to_list(None), published)
-        job = await db.dm_sourcebooks.find_one(key)
+            if not spell:
+                # A second, independent book can be enabled alongside an automation package.
+                original = await state()
+                with patch.object(source_upload, "read_attachment", return_value=b"Rule: Ripple\nDC: 8\nText: Mist."):
+                    msg, _ = await menu(
+                        host,
+                        instruction=f"stage {edition} md tide local-processing host-record",
+                        attachment=SimpleNamespace(),
+                    )
+                extra = msg.split("`")[1]
+                await extract(await db.dm_sourcebooks.find_one({**key, "_id": extra}))
+                add = f"synthetic {extra} 1=supplement/1d20/action"
+                await press((await setup("review " + add))[1], "Approve selection", host)
+                extra_version = (await press((await setup("publish " + add))[1], "Publish release", host))[0].split(
+                    "`"
+                )[1]
+                both = f"{activate} {extra_version}=none"
+                together = await switch(both)
+                check.assertIn("Ripple (supplement)", (await setup("Find rules about Ripple"))[0])
+                check.assertEqual(len(together["settings"]["manifest"]["books"]), 2)
+                await switch(rollback)
+                check.assertEqual((await state())[1:], original[1:])
+                # Supersede the approval between preview and commit through the correction path.
+                old = (await setup(both))[1]
+                change = (await setup(f"correct synthetic {extra} 0 1.dc=9"))[1]
+                check.assertIn("Correction saved", (await press(change, "Save correction", host))[0])
+                check.assertEqual(await press(old, "Activate and retain pins", host), (DENIAL, None))
+                check.assertEqual(await setup(f"rollback synthetic {together['revision']}"), (DENIAL, None))
+                check.assertEqual((await state())[1:], original[1:])
+                check.assertIn("Protected release", (await setup(f"retention synthetic {extra_version}"))[0])
+                check.assertEqual(await db.dm_content_releases.count_documents(key), 3)
+        job = await db.dm_sourcebooks.find_one({**key, "declaration.source_ref": "marsh"})
         check.assertEqual((config.library.root / job["object_key"]).read_bytes(), source)
         for earlier, old in original_campaigns.items():
             check.assertEqual(await db.dm_campaigns.find_one({"scope.channel_id": earlier}), old)

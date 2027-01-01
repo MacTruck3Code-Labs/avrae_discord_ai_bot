@@ -8,7 +8,11 @@ from ai_dm.map_delivery import routed
 from ai_dm.permissions import Denied
 from ai_dm.private import private_reply
 
-BUTTONS = {"publish": "Publish release", "activate": "Activate selection", "rollback": "Confirm rollback"}
+BUTTONS = {
+    "publish": "Publish release",
+    "activate": "Activate and retain pins",
+    "rollback": "Roll back and retain pins",
+}
 
 
 def accepts(text):
@@ -76,6 +80,10 @@ def _preview(review: Review):
             "Checks stay host-only. Retain all sheet and gear versions. Mismatched pins block use or refresh. "
             "No grants, migration, refunds or history changes."
         )
+        if plan.migration.incompatible_gear:
+            lines.append("Existing gear would lose access to imported actions or recharge.")
+        if plan.migration.incompatible_sheets:
+            lines.append("Existing character pins would prevent refresh.")
         if plan.unchanged:
             lines.append("Already current.")
     if not plan.unchanged:
