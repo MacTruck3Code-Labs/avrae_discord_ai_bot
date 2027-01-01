@@ -31,6 +31,13 @@ def _key(number: str, job: Job) -> dict:
     return dict(**_scope(job), job_id=number, sha256=job.sha256, binding=binding)
 
 
+def _lookup(job: Job, number: str | None = None) -> dict:
+    """Match the dotted scope fields that lead the compound indexes."""
+    query = _key(number, job) if number is not None else _scope(job)
+    del query["scope"]
+    return {**job.scope.query(), **query}
+
+
 def _prepare(number: str, job: Job, raw: bytes):
     rows, texts = normalize(raw, job.declaration, job.sha256, job.pages, job.object_key)
     key = _key(number, job)
@@ -86,7 +93,7 @@ class Extractions:
         async with transaction(self.db) as session:
             if job != await self._job(grant, number, job.declaration, session):
                 raise Denied()
-            key = _key(number, job)
+            key = _lookup(job, number)
             existing = await self.db.dm_extractions.find_one(key, {"_id": 0}, session=session)
             if existing is None:
                 if not insert:
@@ -125,7 +132,7 @@ class Extractions:
         """Compare both sides at inspection time, independent of concurrent commit order."""
         if not names:
             return set()
-        query = {**_scope(job), "job_id": {"$ne": number}, "names": {"$in": names}}
+        query = {**_lookup(job), "job_id": {"$ne": number}, "names": {"$in": names}}
         others = await self.db.dm_extractions.find(
             query, {"names": 1, "job_id": 1, "binding": 1}, session=session
         ).to_list(33)
@@ -166,7 +173,7 @@ class Extractions:
         await self.setup._authorize(grant.actor, grant)
         async with transaction(self.db) as session:
             job = await self._job(grant, number, declaration, session)
-            key = _key(number, job)
+            key = _lookup(job, number)
             result = await self.db.dm_extractions.find_one(key, session=session)
             if not result or not 1 <= len(result["records"]) <= MAX_RECORDS:
                 raise Denied()
