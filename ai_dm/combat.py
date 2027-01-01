@@ -13,7 +13,7 @@ from ai_dm.party_map import Chart
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
 from ai_dm.spatial import BONUS, Board, Cell, Grid, Line, distance, steps
-from ai_dm.rules import Attack, Cast, Definition, Subject, select
+from ai_dm.rules import Attack, Cast, CitedDefinition, Definition, Subject, select
 
 
 class Target(Record):
@@ -199,7 +199,7 @@ class Attempt(Entry):
     request: Invocation | CombatAction
     grant: Timed | None = None
     round_num: Round | None = None
-    definition: Definition
+    definition: CitedDefinition | Definition
     subject: Subject
     affected: tuple[Target, ...]
     geometry: Geometry | None = None
@@ -506,7 +506,7 @@ def prepare(
     if isinstance(plan, Block):
         return plan
     rule = plan.definition
-    if recipe and rule != release.definition(recipe):
+    if recipe and rule != release.bound_definition(recipe, facts.manifest):
         return Block.RULE
     effect = rule.resolution
     aim = next(s for s in encounter.facts.subjects if s.instance_id == plan.instance_id)

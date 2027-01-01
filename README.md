@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M4.5 adds [edition and house rules](docs/M4_RULES.md) with private citations and scoped, approved synthetic rules. Try `/avrae-dm action:Find rules about silver shelf` in the test campaign.
 - M4.4 [imported automation](docs/M4_AUTOMATION.md) exercises approved synthetic spells, charged gear and patrol creatures through the headless player command.
 - M4.3 [private candidate extraction](docs/M4_EXTRACTION.md) lets hosts inspect labelled staged records, conflicts and missing values through the local CLI.
 - M4.2 [private sourcebook staging](docs/M4_INGESTION.md) supports bounded prose, paged JSON, manual entries and descriptive Pack items. The [text PDF profile](docs/M4_INGESTION.md#text-pdf-profile) uses an isolated Linux worker.

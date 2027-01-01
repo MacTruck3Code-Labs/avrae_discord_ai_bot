@@ -10,6 +10,7 @@ import disnake
 from disnake.ext import commands
 
 from ai_dm import map_delivery
+from ai_dm.catalog import Lookup, Reference, lookup_request
 from ai_dm.database.models import Delivery
 from ai_dm.gameplay import GameplayResult, GameplayService, Replies
 from ai_dm.integrations.provider import Provider
@@ -71,7 +72,9 @@ class CommandService:
         inventory_count: Callable[[Actor, Grant, str], Awaitable[int]] | None = None,
         gameplay: GameplayService | None = None,
         configuration=None,
+        lookup_rules=None,
     ):
+        self.lookup_rules = lookup_rules
         self.configuration = configuration
         self.gameplay = gameplay
         self.inventory_count = inventory_count
@@ -97,6 +100,9 @@ class CommandService:
                 raise Denied()
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
+        request = lookup_request(action.strip())
+        if request:
+            return request
         phrase = action.strip().casefold().removesuffix(".")
         if phrase == "check my reaction" and self.gameplay:
             return await self.gameplay.decisions.check(actor, grant, interaction_id)
@@ -182,6 +188,35 @@ class CommandService:
         if self.configuration is None:
             return SETUP_PENDING
         return await self.configuration.status(actor, grant)
+
+
+def _format_references(rows: tuple[Reference, ...]) -> str:
+    if not rows:
+        return "No matching rule is available here."
+    if len(rows) > 6:
+        return "Please narrow the rule title or look up a rule by ID."
+    if len(rows) > 1:
+        return "Look up a rule by ID. " + ", ".join(f"{r.title} ({r.definition_id})" for r in rows)
+    row = rows[0]
+    text = (
+        f"{row.title} ({row.layer}), {row.rules.edition}, release {row.rules.release_id}. "
+        f"Rule {row.definition_id} version {row.version}. "
+        f"Source {row.source_id} revision {row.source_revision}, page {row.page}."
+    )
+    return text + (f" Review status is {row.review}." if row.review else "")
+
+
+async def _rule_reply(interaction, service, grant, number, request, *, review=False):
+    try:
+        rows = await service.lookup_rules(grant.actor, grant, request, review=review)
+        text = _format_references(rows)
+        if rows != await service.lookup_rules(grant.actor, grant, request, review=review) or not map_delivery.routed(
+            interaction, grant.actor, number
+        ):
+            raise Denied()
+    except Exception:
+        text = DENIAL
+    await private_reply(interaction, text, allowed_mentions=disnake.AllowedMentions.none())
 
 
 async def public_reply(interaction, result: GameplayResult, service: GameplayService) -> bool:
@@ -475,6 +510,8 @@ class ManagedCommands(commands.Cog):
             message = DENIAL
         if isinstance(message, Ticket):
             return await decision_reply(interaction, self.service, actor, number, message)
+        if isinstance(message, Lookup):
+            return await _rule_reply(interaction, self.service, grant, number, message)
         if isinstance(message, MapRequest):
             return await map_delivery.requested(interaction, actor, grant, number, self.service.gameplay)
         if isinstance(message, Review):
@@ -553,6 +590,10 @@ class ManagedCommands(commands.Cog):
             ):
                 ticket = await self.service.gameplay.decisions.check(actor, grant, number, operator=True)
                 return await decision_reply(interaction, self.service, actor, number, ticket)
+            if instruction and attachment is None:
+                request = lookup_request(instruction.strip())
+                if request:
+                    return await _rule_reply(interaction, self.service, grant, number, request, review=True)
             await open_setup(interaction, self.service, grant, number, instruction, attachment)
         except Exception:
             await private_reply(interaction, DENIAL)

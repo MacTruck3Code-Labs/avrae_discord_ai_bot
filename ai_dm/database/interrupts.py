@@ -5,6 +5,7 @@ import time
 from pymongo import ReturnDocument
 
 from ai_dm import combat, reactions, tactics
+from ai_dm.rules import verify_catalog
 from ai_dm.sparring import Sparring
 from ai_dm.intent import EndTurn, Invocation, Move, Stance
 from ai_dm.initiative import Patrol
@@ -19,6 +20,7 @@ from ai_dm.reactions import Coordinator, Journal, Response, Ticket
 
 
 def validate_release(campaign, scene):
+    verify_catalog(campaign, scene.facts.manifest)
     active = scene.automation
     if campaign.automation_digest != (active.active_digest if active else None):
         raise Denied()
@@ -26,6 +28,7 @@ def validate_release(campaign, scene):
         if campaign.settings or campaign.role(active.package.host) != OperatorRole.HOST:
             raise Denied()
         active.validate_scene(scene)
+        active.extend(scene.facts.manifest)
 
 
 def _clock() -> int:
@@ -91,6 +94,8 @@ async def _advance(store, campaign, engine: Coordinator, number: int, response: 
         "previous_phase_id": previous.phase_id if previous else None,
         "phase": dict(action_id=engine.root.phase.action_id, phase_id="reserved"),
     }
+    if campaign.catalog_digest:
+        reservation["root"] = engine.root.dict()
     reserved = await db.dm_action_journal.insert_one(reservation, session=session)
     old = engine.players.copy()
     if response:

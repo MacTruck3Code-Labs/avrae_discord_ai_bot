@@ -9,7 +9,7 @@ from ai_dm.intent import Explore
 from ai_dm.narration import Fact
 from ai_dm.permissions import Denied
 from ai_dm.planning import Block, Frame, SceneFacts, validate
-from ai_dm.rules import Check, Definition, NoRoll, Passive, Save, Subject, select
+from ai_dm.rules import Check, CitedDefinition, Definition, NoRoll, Passive, Save, Subject, select
 
 
 ClueText = constr(strict=True, regex=r"^[A-Za-z][a-zA-Z0-9 ,.'!?-]{0,239}\Z")
@@ -86,7 +86,7 @@ class Attempt(Entry):
 
     scene_id: Identifier
     subject: Subject
-    definition: Definition
+    definition: CitedDefinition | Definition
     modifier: StrictInt | None = Field(...)
     effects: tuple[Passive, ...]
 

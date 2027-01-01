@@ -157,7 +157,7 @@ class Coordinator:
         if isinstance(root.request, Invocation):
             release = scene.automation
             recipe = release.lookup(root.request) if release else None
-            if not recipe or root.definition != release.definition(recipe):
+            if not recipe or root.definition != release.bound_definition(recipe, scene.facts.manifest):
                 raise Denied()
         self.scene = scene
         self.players = {s.character.character_id: s for s in roster}

@@ -10,9 +10,9 @@ future work under #23 and #24.
 ## Play the synthetic examples
 
 Use the registered `/avrae-dm` in the corresponding campaign channel.
-The [test harness](../tests/selfhost/persistence.py#L3940) provides the party,
+The [test harness](../tests/selfhost/persistence.py#L4188) provides the party,
 ground grid, initiative, preparation, opposition and separate inventory grant.
-The four campaigns share a guild, player, PC IDs, item instance and interaction
+The four playable campaigns share a guild, player, PC IDs, item instance and interaction
 numbers. Each starts independently.
 
 | Example | What happens |
@@ -37,11 +37,12 @@ The [fixture](../tests/selfhost/persistence.py#L3790) uses real intake checks
 and the [M4.3 preparation function](../ai_dm/database/extraction.py) on labelled
 synthetic Markdown and a synthetic job record. Only the fixture combines selected
 typed candidates with independently authored, closed mechanical profiles.
-Four fixed test digests stand in for the later approval and activation decisions.
+Six fixed test digests stand in for the later approval and activation decisions.
 No gameplay code opens a staged file, searches candidate records, interprets
 descriptions, evaluates a script, runs an alias or asks a provider to supply facts.
 
-The [package](../ai_dm/automation.py) binds the scoped host, original SHA-256,
+[M4.5](M4_RULES.md) additionally checks a separate scoped catalog pin and tests
+refusals in 705 and 706. The [package](../ai_dm/automation.py) binds the scoped host, original SHA-256,
 source reference, job ID, complete job binding hash, parser version, candidate
 IDs and page, line and section, edition, release, encounter and mechanics.
 The candidate ID is rederived from the scoped original. The approval and
@@ -119,7 +120,7 @@ python -m tests.selfhost.native_smoke --mongod /path/to/mongod --redis-server /p
 | Acceptance | Evidence |
 | --- | --- |
 | T21 | [Detached simulations](../tests/unit/managed_automation_test.py) reject unsafe fields, conflicts, unsupported profiles, scope and edition drift, absent approval, stale events and rule overrides. Compare controlled saves, damage, costs, misses, critical hits and unchanged originals with the Avrae primitives. |
-| T25, S07 | [Registered command scenarios](../tests/selfhost/persistence.py#L3940) verify spending, owner and equipment checks, depleted charges and counters, unchanged state on invalid actions, rollback after a draw, recorded replenishment, duplicate denial and imported creature behavior. |
+| T25, S07 | [Registered command scenarios](../tests/selfhost/persistence.py#L4188) verify spending, owner and equipment checks, depleted charges and counters, unchanged state on invalid actions, rollback after a draw, recorded replenishment, duplicate denial and imported creature behavior. |
 | T14, T16, S07 | The same four campaigns pause across restart, reject foreign and stale responses, exercise Counterspell, Shield and declines, protect post-cost state and suppress a public result on late revocation. [Nested windows](M3_REACTIONS.md#evidence) remain covered separately. |
 | T36, T37 regressions | A separate associated owner in 703 can refresh only after resolution. The imported inventory, other PC and combat history remain unchanged. The sentry step delivers an updated map. The [broader effects scenarios](M3_EFFECTS.md#evidence) also run on both boots. |
 

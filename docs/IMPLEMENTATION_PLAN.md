@@ -44,6 +44,8 @@ the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases
 
 ## M4 — Campaign setup and sourcebook ingestion
 
+[M4.5 evidence](M4_RULES.md#evidence) covers T21, T23 and T24 for scoped synthetic rules and imported actions. Release approval, activation changes and rollback remain open.
+
 [M4.4 evidence](M4_AUTOMATION.md#evidence) covers T21, T25, T14, T16 and S07 for approved synthetic fixtures, with T36 and T37 regressions. Approval and activation services remain separate.
 
 [M4.3 evidence](M4_EXTRACTION.md#evidence) covers candidate extraction for T20, T21, S02, S03 and S06. Extraction alone grants no permission to play.
@@ -80,8 +82,8 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) |
 | S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 + [M4.3 candidates](M4_EXTRACTION.md#evidence) |
 | S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 + [M4.2 staging](M4_INGESTION.md#evidence) |
-| S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) |
-| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) |
+| S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) |
+| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) |
 | S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) |
 | S08 | Rollback manifest without history/item corruption | M4 | T24 |
 | A01 | Adventure import, review refs and start chapter | M5 | T26 + [M4.1 setup portion](M4_SETUP.md#evidence) |

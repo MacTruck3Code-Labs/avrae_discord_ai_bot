@@ -113,6 +113,7 @@ async def bind_store(bot):
         inventory_count=store.inventory_count,
         gameplay=GameplayService(store),
         configuration=SetupService(store),
+        lookup_rules=store.lookup_rules,
     )
     return store
 
