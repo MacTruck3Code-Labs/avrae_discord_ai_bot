@@ -1,5 +1,7 @@
 # M4.3 private candidate extraction
 
+**M4.7 update.** See [publication, activation and rollback](M4_RELEASES.md) for the current operator steps, synthetic limits and fixture-only play prerequisites. The earlier evidence below is scoped to its original milestone.
+
 **M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
 
 [Refs #20](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/20).

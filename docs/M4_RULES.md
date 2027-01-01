@@ -1,5 +1,7 @@
 # Edition and house rules in headless campaigns
 
+**M4.7 update.** See [publication, activation and rollback](M4_RELEASES.md) for the current operator steps, synthetic limits and fixture-only play prerequisites. The earlier evidence below is scoped to its original milestone.
+
 **M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
 
 [Refs #22](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/22).
@@ -103,9 +105,8 @@ and the [delivery procedure](M2_NARRATION.md#recovery).
   adds candidate validation and simulations, rights and dependency review,
   corrections, partial selection and idempotent host approval of immutable hashes.
 - [#24](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/24)
-  still owns publication, explicit campaign activation and exclusion changes,
-  preview and audit, pending-action locks on updates, migration and retention
-  of referenced versions, atomic rollback and protected deletion.
+  adds [publication, explicit campaign activation, exclusions and rollback](M4_RELEASES.md),
+  including pending locks and protected retention.
 
 ## Publisher provenance before any distribution
 

@@ -44,9 +44,11 @@ the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases
 
 ## M4 — Campaign setup and sourcebook ingestion
 
+[M4.7 evidence](M4_RELEASES.md#evidence) connects T22–T25 and S04–S08 across actual approval, immutable publication, explicit selection, exclusions, registered synthetic play, restart and rollback, including T36 and T37 regressions. [Play prerequisites](M4_RELEASES.md#reaching-playable-state) remain fixture-only.
+
 [M4.6 evidence](M4_REVIEW.md#evidence) maps T21, T22, T23, S01, S03 and S04 to private review, isolated validation, corrections and explicit host approval. Publication and activation remain separate under #24.
 
-[M4.5 evidence](M4_RULES.md#evidence) covers T21, T23 and T24 for scoped synthetic rules and imported actions. Publication, activation changes and rollback remain open.
+[M4.5 evidence](M4_RULES.md#evidence) covers T21, T23 and T24 for scoped synthetic rules and imported actions. Changes to active versions are covered in M4.7.
 
 [M4.4 evidence](M4_AUTOMATION.md#evidence) covers T21, T25, T14, T16 and S07 for approved synthetic fixtures, with T36 and T37 regressions. Approval and activation services remain separate.
 
@@ -83,11 +85,11 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | S01 | Unauthorized /avrae-setup access, import/approval/read incl forged/model | M4 | T03,T07,T23,T29 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) |
 | S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) |
 | S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) |
-| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) |
-| S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) |
-| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) |
-| S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) |
-| S08 | Rollback manifest without history/item corruption | M4 | T24 |
+| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 + [M4.2 staging](M4_INGESTION.md#evidence) + [M4.6 review](M4_REVIEW.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
+| S08 | Rollback manifest without history/item corruption | M4 | T24 + [M4.7 releases](M4_RELEASES.md#evidence) |
 | A01 | Adventure import, review refs and start chapter | M5 | T26 + [M4.1 setup portion](M4_SETUP.md#evidence) |
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
