@@ -1,5 +1,7 @@
 # M4.1 private campaign setup
 
+**M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
+
 [Refs #18](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/18).
 Headless only. The two [registered standalone commands](M1_COMMANDS.md) are unchanged.
 The [setup menu](../ai_dm/setup_views.py) and [setup service](../ai_dm/database/setup.py)
@@ -49,15 +51,14 @@ The roster grants neither a player binding nor an operator role. Gameplay still
 requires an independently provisioned, owned PC in that exact scope. A bound owner
 cannot be dropped by editing the roster. This slice does not provision playable
 scenes or attach sheets to new campaigns. The only selectable manifest is empty
-(`empty-2014-v1` or `empty-2024-v1`, no sources or definitions). No text, attachment,
-model output, release name or party ID can approve or activate content.
+(`empty-2014-v1` or `empty-2024-v1`, no sources or definitions). A setup instruction can now open a private content review. Only the owner's explicit confirmation can approve the reviewed selection. Nothing here activates content.
 
 Instructions use local phrases such as `show campaign status`, `configure campaign`,
 `change timeout` and `show adventures`. [M4.2 sourcebooks](M4_INGESTION.md) enables Library, Import status and declared
 attachments only for hosts of configured campaigns, plus a private local CLI.
 The catalog host can [inspect synthetic rule citations](M4_RULES.md#look-up-a-rule-privately) by instruction.
 Adventures, items, spells, creatures, rule editing, backup and recovery remain unavailable.
-No general language model, approval, activation, exclusion, rollback, adventure start,
+No general language model, activation, exclusion, rollback, adventure start,
 backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 

@@ -13,6 +13,17 @@ class Conflict(Exception):
     """Duplicate key or conflicting write. Re-read the scoped record before deciding what to do."""
 
 
+class WriteConflict(Conflict):
+    """A known-aborted snapshot, distinct from a duplicate key or uncertain commit."""
+
+
+async def content_fence(db, scope, session):
+    """Serialize setup changes, extraction inserts and decisions without modifying gameplay or original records."""
+    await db.dm_content_epochs.update_one(
+        {"_id": scope.dict()}, {"$inc": {"sequence": 1}}, upsert=True, session=session
+    )
+
+
 @asynccontextmanager
 async def transaction(db: AsyncIOMotorDatabase):
     # Single attempt. Never re-execute application code on an ambiguous commit.
@@ -26,7 +37,7 @@ async def transaction(db: AsyncIOMotorDatabase):
         raise Conflict() from None
     except OperationFailure as exc:
         if exc.code == 112 and not exc.has_error_label("UnknownTransactionCommitResult"):
-            raise Conflict() from None
+            raise WriteConflict() from None
         raise
 
 
@@ -41,6 +52,11 @@ def unique(*fields, **options):
 
 SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_content_decisions": [
+        unique(*SCOPE, "owner_id", "job_id", "digest"),
+        unique(*SCOPE, "owner_id", "job_id", "revision", partialFilterExpression={"operation": "corrected"}),
+        unique(*SCOPE, "interactions"),
+    ],
     "dm_extractions": [
         unique(*SOURCE, "job_id"),
         IndexModel([(key, 1) for key in (*SOURCE, "names")]),

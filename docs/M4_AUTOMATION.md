@@ -1,11 +1,10 @@
 # M4.4 imported automation in headless encounters
 
+**M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
+
 [Refs #21](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/21).
 Only the synthetic bootstrap below supplies approvals. Normal startup has none.
-The [host library](M4_INGESTION.md), [extraction CLI](M4_EXTRACTION.md) and
-`/avrae-setup` still stop before approval and activation. Do not edit Mongo to
-activate a job. The review, publication and campaign activation services remain
-future work under #23 and #24.
+The [host library](M4_INGESTION.md) and [extraction CLI](M4_EXTRACTION.md) supply the separate M4.6 review path. Do not edit Mongo to activate a job. Publication and campaign activation remain future work under #24.
 
 ## Play the synthetic examples
 
@@ -35,7 +34,7 @@ before sending. A change after that final check cannot recall a message.
 
 The [fixture](../tests/selfhost/persistence.py#L3790) uses real intake checks
 and the [M4.3 preparation function](../ai_dm/database/extraction.py) on labelled
-synthetic Markdown and a synthetic job record. Only the fixture combines selected
+synthetic Markdown and a synthetic job record. This fixture combines selected
 typed candidates with independently authored, closed mechanical profiles.
 Six fixed test digests stand in for the later approval and activation decisions.
 No gameplay code opens a staged file, searches candidate records, interprets
@@ -48,8 +47,7 @@ IDs and page, line and section, edition, release, encounter and mechanics.
 The candidate ID is rederived from the scoped original. The approval and
 activation digests must match the canonical package. The trusted insert-only
 bootstrap also pins the digest on the campaign. A digest checks consistency.
-Only a trusted fixture supplies authority. There is no user-facing signing,
-approval, grant or activation operation. Keep this fixture limited to synthetic
+Only a trusted fixture supplies authority. The fixture exposes no signing, approval, grant or activation operation. Keep this fixture limited to synthetic
 content. The job binding preserves the original declaration by hash. Live rights
 reassessment, competing jobs and dependency closure belong at the later
 review boundary.

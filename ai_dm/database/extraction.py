@@ -9,7 +9,7 @@ from pymongo.errors import BulkWriteError
 
 from ai_dm import source_volume
 from ai_dm.database.library import Job, Library
-from ai_dm.database.schema import Conflict, transaction
+from ai_dm.database.schema import Conflict, WriteConflict, content_fence, transaction
 from ai_dm.extraction import Candidate, MAX_RECORDS, VERSION, normalize, resolve
 from ai_dm.ingestion import Declaration, LIMITS
 from ai_dm.permissions import Denied, Grant
@@ -108,6 +108,7 @@ class Extractions:
             if existing is None:
                 if not insert:
                     raise Conflict()
+                await content_fence(self.db, job.scope, session)
                 await self.db.dm_extractions.insert_one(dict(result), session=session)
                 try:
                     await self.db.dm_source_index.insert_many([dict(row) for row in index], session=session)
@@ -115,12 +116,15 @@ class Extractions:
                     # Bulk error details include the original prose. Never propagate them.
                     raise Conflict() from None
                 return
-            # BSON round trips convert tuples to arrays. Compare the canonical stored documents.
-            if existing != BSON.encode(result).decode():
-                raise Conflict()
-            saved = await self.db.dm_source_index.find(key, {"_id": 0}, session=session).to_list(MAX_RECORDS + 1)
-            if sorted(saved, key=lambda r: r["candidate_id"]) != sorted(index, key=lambda r: r["candidate_id"]):
-                raise Conflict()
+            await self.verify(key, existing, result, index, session)
+
+    async def verify(self, key, existing, result, index, session):
+        # Byte comparison also distinguishes boolean or float substitutions for integers.
+        if not existing or BSON.encode(existing) != BSON.encode(result):
+            raise Conflict()
+        saved = await self.db.dm_source_index.find(key, {"_id": 0}, session=session).to_list(MAX_RECORDS + 1)
+        if sorted(saved, key=lambda r: r["candidate_id"]) != sorted(index, key=lambda r: r["candidate_id"]):
+            raise Conflict()
 
     async def extract(self, grant: Grant, number: str, declaration: Declaration) -> None:
         declaration = Declaration.parse_obj(declaration)
@@ -132,11 +136,16 @@ class Extractions:
             if job != await self._current(grant, number, declaration):
                 raise Denied()
             result, index = await asyncio.to_thread(_prepare, number, job, raw)
-            try:
-                await self._save(grant, number, job, result, index, insert=True)
-            except Conflict:
-                # Concurrent winner only. Never reissue writes on an uncertain commit.
-                await self._save(grant, number, job, result, index, insert=False)
+            for attempt in range(4):
+                try:
+                    return await self._save(grant, number, job, result, index, insert=True)
+                except WriteConflict:
+                    # A different job in this campaign may have committed. Only retry known aborts.
+                    if attempt == 3:
+                        raise
+                    await asyncio.sleep(0.01 * (attempt + 1))
+                except Conflict:
+                    return await self._save(grant, number, job, result, index, insert=False)
 
     async def _conflicts(self, job: Job, number: str, names: list[str], session) -> set[str]:
         """Compare both sides at inspection time, independent of concurrent commit order."""

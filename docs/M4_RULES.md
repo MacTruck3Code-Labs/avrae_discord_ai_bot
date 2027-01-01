@@ -1,5 +1,7 @@
 # Edition and house rules in headless campaigns
 
+**M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
+
 [Refs #22](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/22).
 The examples use labelled **synthetic** releases in the disposable harness.
 Normal startup has no grants or catalogs. [Campaign setup](M4_SETUP.md)
@@ -28,7 +30,7 @@ example `/avrae-setup instruction:Look up rule ID gate`. This private review
 also shows excluded and host-only entries. A single match includes status
 and, where applicable, the approving host and decision ID. A delegate cannot
 perform this review. A host playing a PC gets only the player view through
-`/avrae-dm`. Neither command accepts an approval or override.
+`/avrae-dm`. Neither lookup accepts an approval or override.
 
 The [reader](../ai_dm/database/store.py) checks grants, campaign revision,
 scope, player association or host role, and exact catalog binding. The
@@ -98,9 +100,8 @@ or retry a committed action under a new ID. Use [reaction recovery](M3_REACTIONS
 and the [delivery procedure](M2_NARRATION.md#recovery).
 
 - [#23](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/23)
-  still owns general candidate validation and simulations, rights and dependency
-  review, corrections, partial release closure and idempotent operator approval
-  of immutable candidate hashes.
+  adds candidate validation and simulations, rights and dependency review,
+  corrections, partial selection and idempotent host approval of immutable hashes.
 - [#24](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/24)
   still owns publication, explicit campaign activation and exclusion changes,
   preview and audit, pending-action locks on updates, migration and retention

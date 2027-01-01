@@ -1,5 +1,7 @@
 # M4.3 private candidate extraction
 
+**M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
+
 [Refs #20](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/20).
 A host can inspect candidate fields and warnings from their own staged originals.
 The two managed commands stay unchanged. Nothing here validates automation,
@@ -156,5 +158,5 @@ The operator sees current conflicts on both sides without changing past IDs.
 Run `python -m unittest tests.unit.managed_extraction_test tests.unit.managed_pdf_test`
 and the [setup regression and native smoke commands](M4_SETUP.md#evidence).
 See the draft PR for local versions, results and skips. Automation simulation,
-release approval, activation, version rollback, live Discord and gameplay use
+publication, activation, version rollback, live Discord and gameplay use
 of imported candidates remain unverified.

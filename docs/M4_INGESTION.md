@@ -1,5 +1,7 @@
 # Private sourcebook staging
 
+**M4.6 update.** [Private host review](M4_REVIEW.md) now connects extracted synthetic jobs to corrections and explicit approval through `/avrae-setup`. The milestone evidence below describes the earlier scope. Publication and activation remain separate.
+
 [Refs #19](https://github.com/MacTruck3Code-Labs/avrae_discord_ai_bot/issues/19).
 Headless staging only. Hosts can separately [extract candidates](M4_EXTRACTION.md) from a staged job. The two commands and [M4.1 grants](M4_SETUP.md) are unchanged.
 Create a campaign in its reserved channel first. Only its current host can import
@@ -85,8 +87,7 @@ JSON has a three-level nesting limit, a conservative punctuation budget,
 unique keys and closed fields. Prose excludes controls, active markup, code
 fences, alias syntax and common script forms. This rejects some legitimate
 prose and cannot recognize every program disguised as text. The bytes must
-always be treated as untrusted data. Nothing executes, renders or resolves
-references. No archives, OCR, generic homebrew, typed spell or item
+always be treated as untrusted data. At intake nothing executes, renders or resolves references. No archives, OCR, generic homebrew, typed spell or item
 normalization, review, approval, release or activation.
 
 ## Text PDF profile

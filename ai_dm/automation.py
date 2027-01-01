@@ -170,6 +170,41 @@ class Package(Record):
                 raise ValueError("Incompatible burst")
         return v
 
+    def definition(self, recipe: Recipe) -> Definition:
+        """Compile the closed shape for rehearsal or a pinned release. Grants no authority."""
+        if recipe not in self.recipes:
+            raise Denied()
+        effect, row = recipe.effect, recipe.candidate
+        if isinstance(effect, Burst):
+            resolution = Cast(
+                kind="cast", spell_id=recipe.key, level=row.facts.level, cost_at="pre_cast", effect_id=effect.effect
+            )
+        elif isinstance(effect, Conduit):
+            resolution = Attack(
+                kind="attack",
+                attack_id=recipe.key,
+                counter=effect.counter or "inventory",
+                cost_at="pre_action",
+                effect_id=effect.effect,
+            )
+        else:
+            raise Denied()
+        return Definition(
+            rules=self.rules,
+            definition_id=row.candidate_id,
+            version=self.digest,
+            source_id=self.sha256,
+            locator=row.candidate_id,
+            approval_id=self.digest,
+            target="goblin" if isinstance(effect, Burst) else "partner",
+            instance_id=effect.target,
+            max_distance=row.facts.range_ft if isinstance(effect, Burst) else 60,
+            timing="action",
+            layer="specific",
+            resolution=resolution,
+            interrupts=(effect.window,),
+        )
+
 
 class Approved(Record):
     """Test bootstrap supplies both decisions. Hash equality alone is never operator authority."""
@@ -205,36 +240,7 @@ class Approved(Record):
         )
 
     def definition(self, recipe: Recipe) -> Definition:
-        effect, row = recipe.effect, recipe.candidate
-        if isinstance(effect, Burst):
-            resolution = Cast(
-                kind="cast", spell_id=recipe.key, level=row.facts.level, cost_at="pre_cast", effect_id=effect.effect
-            )
-        elif isinstance(effect, Conduit):
-            resolution = Attack(
-                kind="attack",
-                attack_id=recipe.key,
-                counter=effect.counter or "inventory",
-                cost_at="pre_action",
-                effect_id=effect.effect,
-            )
-        else:
-            raise Denied()
-        return Definition(
-            rules=self.package.rules,
-            definition_id=row.candidate_id,
-            version=self.approved_digest,
-            source_id=self.package.sha256,
-            locator=row.candidate_id,
-            approval_id=self.approved_digest,
-            target="goblin" if isinstance(effect, Burst) else "partner",
-            instance_id=effect.target,
-            max_distance=row.facts.range_ft if isinstance(effect, Burst) else 60,
-            timing="action",
-            layer="specific",
-            resolution=resolution,
-            interrupts=(effect.window,),
-        )
+        return self.package.definition(recipe)
 
     def bound_definition(self, recipe: Recipe, manifest: Manifest) -> Definition:
         expected = self.definition(recipe)
