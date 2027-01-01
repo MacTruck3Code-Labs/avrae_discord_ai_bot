@@ -129,7 +129,7 @@ and its pypdf 7.4.2 isolation, limits and refusal behavior remain unchanged.
 | Acceptance | Automated checks |
 | --- | --- |
 | T21, S03 | [Unit cases](../tests/unit/managed_content_review_test.py) cover both editions, changed scope, source and mechanics, corrections, bounds, invalid dice, timing, conflicts, simulations and valid transitive closure. |
-| T22, S04 | [Registered content checks](../tests/selfhost/persistence.py#L6337) exercise real staged jobs and CLI extraction, unconfirmed and mixed reports, original preservation, conflicting writes, duplicate clicks, lost replies, stale corrections, receipt revalidation and unchanged campaigns on both boots. |
+| T22, S04 | [Registered content checks](../tests/selfhost/persistence.py#L6752) exercise real staged jobs and CLI extraction, unconfirmed and mixed reports, original preservation, conflicting writes, duplicate clicks, lost replies, stale corrections, receipt revalidation and unchanged campaigns on both boots. |
 | T23, S01 | The same checks cover host ownership, another host, delegate, player, stale and forged controls, missing delivery, pending locks, changed rights, late revocation and explicit confirmation. [Command boundaries](../tests/unit/managed_commands_test.py) and [model isolation](../tests/unit/managed_intent_test.py) remain in the managed suite. |
 | T14, T16, T25, T36, T37 regressions | [Full probe](../tests/selfhost/persistence.py) includes overlapping identities, private mechanics, observable actions in the originating channel, delivery checks, maps, reactions, character refresh and restart. |
 

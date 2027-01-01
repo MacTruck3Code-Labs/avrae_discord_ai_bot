@@ -84,8 +84,9 @@ These formats are inert and deliberately narrow.
 | manual | 16 KiB | One manually authored prose entry on stdin, one page |
 | json | 1 MiB | .json with application/json, e.g. `{"pages":[{"page":9,"text":"High tide."}]}`. Up to 2,048 strictly increasing page numbers from 1 to 999999 |
 | pack | 1 MiB | .json with application/json, e.g. `{"name":"Fog","items":[{"name":"Fog Bell","desc":"A pale bell."}]}`. Avrae Pack content subset with 1–256 descriptive items. No page numbers, container metadata, sharing, effects, images or scripts |
+| adventure | 64 KiB | [Synthetic adventure-v1 JSON](M5_ADVENTURES.md#format-and-limits) uses a separate six-level profile and private template review. No book extraction. |
 
-JSON has a three-level nesting limit, a conservative punctuation budget,
+Paged JSON and Pack input have a three-level nesting limit, a conservative punctuation budget,
 unique keys and closed fields. Prose excludes controls, active markup, code
 fences, alias syntax and common script forms. This rejects some legitimate
 prose and cannot recognize every program disguised as text. The bytes must
