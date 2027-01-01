@@ -5,6 +5,8 @@ host services). Starts only disposable loopback processes in a temporary directo
 """
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -126,12 +128,17 @@ def native(mongod, redis_server):
                 "HOME": str(temp),
                 "AVRAE_SELF_HOSTED": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONUNBUFFERED": "1",
             }
+            volume = temp / "sourcebooks"
+            volume.mkdir(mode=0o700)
+            storage = f"from ai_dm import source_volume\nsource_volume.ROOT = Path({str(volume)!r})\n"
             config = (
                 "from pathlib import Path\n"
                 "from scripts.selfhost.bootstrap import configure, serve\n"
                 f"configure(Path({str(directory)!r}), mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
             )
+            config += storage
             code = config + (
                 "from dbot import bot\n"
                 "from gamedata.compendium import compendium\n"
@@ -160,11 +167,79 @@ def native(mongod, redis_server):
                 test = config + f"from tests.selfhost.persistence import run; run({stage!r})"
                 probe = start([sys.executable, "-c", test], stage, env)
                 # Each probe runs the full managed suite, including the T36 import and contention cases.
-                if probe.wait(timeout=180) != 0:
+                if probe.wait(timeout=420) != 0:
                     raise RuntimeError("Managed persistence checks failed")
                 for line in (temp / (stage + ".log")).read_text().splitlines():
                     if line.startswith("PASS "):
                         print(line, flush=True)
+                # Exercise __main__ and real stdin. Only substitute native paths and loopback ports.
+                cli = (
+                    "from pathlib import Path\nfrom functools import partial\nimport runpy\n"
+                    "from scripts.selfhost import bootstrap\n"
+                    f"bootstrap.configure = partial(bootstrap.configure, directory=Path({str(directory)!r}), "
+                    f"mongo_host='127.0.0.1:{mp}', redis_host='127.0.0.1:{rp}')\n"
+                    + storage
+                    + "runpy.run_module('ai_dm.stage_source', run_name='__main__')"
+                )
+                raw = b"Foam.\n" * 180000
+                header = dict(
+                    scope=dict(guild_id=100000000000000001, channel_id=61001, campaign_id="north"),
+                    host_id=5,
+                    edition="2014",
+                    source_ref="tides",
+                    format="txt",
+                    rights_ref="host-record",
+                    rights="local-processing",
+                    sha256=hashlib.sha256(raw).hexdigest(),
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", cli],
+                    input=json.dumps(header).encode() + b"\n" + raw,
+                    env=env,
+                    capture_output=True,
+                    timeout=30,
+                )
+                assert result.returncode == 0 and result.stdout == b"Staged privately. No gameplay change.\n"
+                assert not result.stderr
+                assert scoped.avrae.dm_sourcebooks.count_documents({"owner_id": 5, "scope.channel_id": 61001}) == 6
+                print("PASS: large stdin CLI entry point and private acknowledgement", stage, flush=True)
+                from tests.selfhost.persistence import synthetic_pdf
+
+                # First delivery through the CLI has its own bytes. Replay after restarting all services.
+                pdf = synthetic_pdf(pages=3)
+                target = {"scope.channel_id": 61002, "owner_id": 5, "origin": "cli"}
+                active = scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002})
+                previous = scoped.avrae.dm_sourcebooks.find_one(target)
+                assert bool(previous) == bool(index)
+                header.update(
+                    scope=dict(header["scope"], channel_id=61002, campaign_id="south"), edition="2024", format="pdf"
+                )
+                for data, accepted in ((synthetic_pdf(blank=True), False), (pdf, True)):
+                    header["sha256"] = hashlib.sha256(data).hexdigest()
+                    response = subprocess.run(
+                        [sys.executable, "-c", cli],
+                        input=json.dumps(header).encode() + b"\n" + data,
+                        env=env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if accepted:
+                        assert response.returncode == 0 and not response.stderr
+                        assert response.stdout == b"Staged privately. No gameplay change.\n"
+                    else:
+                        assert response.returncode and not response.stdout
+                        assert response.stderr.startswith(b"No staging acknowledgement.")
+                        assert scoped.avrae.dm_sourcebooks.find_one(target) == previous
+                assert active and scoped.avrae.dm_campaigns.find_one({"scope.channel_id": 61002}) == active
+                record = scoped.avrae.dm_sourcebooks.find_one(target)
+                assert scoped.avrae.dm_sourcebooks.count_documents(target) == 1
+                assert not index or previous == record
+                assert record["pages"] == [1, 2, 3] and (volume / record["object_key"]).read_bytes() == pdf
+                print(
+                    "PASS: PDF CLI, rejected blank input, preserved compressed original and page references",
+                    stage,
+                    flush=True,
+                )
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")

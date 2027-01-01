@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M4.2 [private sourcebook staging](docs/M4_INGESTION.md) supports bounded prose, paged JSON, manual entries and descriptive Pack items. The [text PDF profile](docs/M4_INGESTION.md#text-pdf-profile) uses an isolated Linux worker.
 - M4.1 [private campaign setup](docs/M4_SETUP.md) lets a preauthorized host create a campaign and delegates review or change its reaction timeout.
 - M3.6 [effects and death saves](docs/M3_EFFECTS.md) resolves conditions, damage, concentration and turn effects in opted-in headless patrols.
 - M3.5 [autonomous NPC turns](docs/M3_NPC.md) adds bounded movement, attacks and reactions in synthetic patrols. End your turn through `/avrae-dm` and check private reactions there.
@@ -83,7 +84,7 @@ Single Python process using disnake, Avrae d20 and automation, Pydantic v1, Moto
 
 ## Repository layout
 
-Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules, read-only planning and campaign inventory. Content ingestion and world simulation remain planned.
+Existing: dbot.py (bot), cogs5e/ (mechanics/cogs), gamedata/ (compendium), aliasing/ (legacy customization), ddb/ (external integration), utils/ (config/services), scripts/ (indexes), tests/ (unit, mocked Discord E2E and gamedata), docs/ (upstream Sphinx plus M0 docs), Dockerfile and Compose files. M1.2 adds ai_dm/commands.py and permissions.py. M1.3 adds ai_dm/database for managed storage and its typed records. M1.4 adds ai_dm/association.py and ai_dm/integrations/avrae.py. M2 adds typed intent, prompts, scoped rules, read-only planning and campaign inventory. M4 adds private setup and sourcebook staging. World simulation remains planned.
 
 ## Installation and configuration
 
@@ -124,7 +125,7 @@ Only two standalone guild commands are registered. There are no aliases or subco
 | Command | Access | Options |
 | --- | --- | --- |
 | `/avrae-dm` | Authorized players | Required natural-language `action` text |
-| `/avrae-setup` | Authorized operators only | [Private campaign setup](docs/M4_SETUP.md), optional instruction and attachment (attachments unsupported) |
+| `/avrae-setup` | Authorized operators only | [Private campaign setup](docs/M4_SETUP.md), optional instruction and [host attachment](docs/M4_INGESTION.md#setup-and-status) |
 
 Observable actions and verified consequences go to the originating campaign channel by default. Rolls, costs, inventory and earned private clues go only to the acting player. Explicitly private scenes and unknown visibility suppress party delivery. See [routing and recovery](docs/M2_NARRATION.md).
 
@@ -136,7 +137,7 @@ Players use `/avrae-dm action:<natural-language text>` for all gameplay. In head
 
 In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. In a provisioned patrol, NPCs take their scheduled turns and react to movement.
 
-In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Future setup work includes authorized imports, provenance review, immutable release approval, book and house rule activation, adventure selection and player association. A secure large-file path is planned. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
+In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Hosts can [stage authorized originals](docs/M4_INGESTION.md) by attachment or private CLI. Future work includes provenance review, immutable release approval, book and house rule activation, adventure selection and player association. Sourcebook activation differs from item grants. Rollback will change the manifest while preserving history and pinned items. OCR and paid-book downloads are out of scope.
 
 ## Testing
 
@@ -144,7 +145,7 @@ Existing [test guide](tests/README.md) describes pytest unit, mocked Discord E2E
 
 ## Persistence, backup and security
 
-The [M1.3 store](docs/M1_PERSISTENCE.md) uses a Mongo replica set for revisioned campaign state, an action journal and an outbox. Redis is ephemeral. Backing up a protected original document volume alongside Mongo remains planned. Backup procedure to validate: pause writes/imports, take consistent authenticated DB backup and document-volume snapshot, record schema/release/checksum manifest, encrypt and restrict backup; restore into isolated DB/storage, verify hashes and migrations, reconcile outbox and pending reactions before allowing play. Never delete named volumes casually. Exact production commands and recovery objectives are M6 deliverables, not verified here.
+The [M1.3 store](docs/M1_PERSISTENCE.md) uses a Mongo replica set for revisioned campaign state, an action journal and an outbox. Redis is ephemeral. Include the protected sourcebook volume alongside Mongo. Restore verification remains planned. Backup procedure to validate: pause writes/imports, take consistent authenticated DB backup and document-volume snapshot, record schema/release/checksum manifest, encrypt and restrict backup; restore into isolated DB/storage, verify hashes and migrations, reconcile outbox and pending reactions before allowing play. Never delete named volumes casually. Exact production commands and recovery objectives are M6 deliverables, not verified here.
 
 Security: deny untrusted callers at transport and services, revalidate interactions, scope all queries/cache keys, prevent legacy bypass, no raw model code/DB operations, filter secrets before model and send, redact logs and disable unnecessary analytics/sync, restrict network and admin tools. Use private content only with processing rights; no public fallback on private delivery failures. Retain GPLv3 license and upstream notices; content licenses separate. See [assessment](docs/REPOSITORY_ASSESSMENT.md) for blockers: empty compendium bootstrap, external service dependencies, non-atomic upstream commits, legacy bypass and untested self-host startup.
 

@@ -40,6 +40,11 @@ def unique(*fields, **options):
 
 
 INDEXES = {
+    "dm_sourcebooks": [
+        unique(*SCOPE, "owner_id", "sha256"),
+        unique("interaction_id", partialFilterExpression={"interaction_id": {"$type": "number"}}),
+        IndexModel([(key, 1) for key in (*SCOPE, "owner_id")] + [("created", -1), ("_id", -1)]),
+    ],
     "dm_campaigns": [unique("scope.guild_id", "scope.channel_id"), unique("scope.guild_id", "scope.campaign_id")],
     "dm_setup_audit": [
         unique(*SCOPE, "committed_revision"),

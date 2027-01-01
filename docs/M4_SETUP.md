@@ -53,10 +53,10 @@ scenes or attach sheets to new campaigns. The only selectable manifest is empty
 model output, release name or party ID can approve or activate content.
 
 Instructions use local phrases such as `show campaign status`, `configure campaign`,
-`change timeout` and `show adventures`. Library, adventures, items, spells, creatures,
-rules, import status, backup and recovery report that they are unavailable.
-Attachments are rejected without downloading or echoing them. No general language
-model, parser, import, approval, activation, exclusion, rollback, adventure start,
+`change timeout` and `show adventures`. [M4.2 sourcebooks](M4_INGESTION.md) enables Library, Import status and declared
+attachments only for hosts of configured campaigns, plus a private local CLI.
+Adventures, items, spells, creatures, rules, backup and recovery remain unavailable.
+No general language model, approval, activation, exclusion, rollback, adventure start,
 backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 

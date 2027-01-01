@@ -44,6 +44,8 @@ the registered callbacks. Extends T13, T29, T33 and the G05/A04 acceptance cases
 
 ## M4 — Campaign setup and sourcebook ingestion
 
+[M4.2 evidence](M4_INGESTION.md#evidence) covers T20 and T22 staging and the intake and restart portions of S01, S02, S04 and O01. [ADR 0005](decisions/0005-pdf-intake.md) covers the approved local text PDF reader and its limits.
+
 [M4.1 evidence](M4_SETUP.md#evidence) covers private campaign creation, configuration, confirmation and denial for T03, T23 and setup portions of S01, S05 and A01.
 
 Extend T21–T25 with T36 across version conflicts, activation and rollback. Recheck rights and retain historical references for spells, features and counters.
@@ -70,10 +72,10 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | G08 | NPC legal autonomous choices, never PC | M3 | [T18 and scoped T30 patrol evidence](M3_NPC.md#evidence) |
 | G09 | Duplicate/timeout/restart/nested consistency | M3 | T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M3.3 staged reactions](M3_REACTIONS.md#evidence) + [M3.4 Ready and opportunity](M3_READY.md#evidence) + [M3.6 rollback and recovery](M3_EFFECTS.md#evidence) |
 | G10 | Concentration/effects/saves/damage types/counters/turns | M3 | T12,T19 + [M3.6 effects and death saves](M3_EFFECTS.md#evidence) + [M3.1 turns](M3_INITIATIVE.md#evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.5 combat](M2_COMBAT.md#evidence) |
-| S01 | Unauthorized /avrae-setup access, import/approval/read incl forged/model | M4 | T03,T07,T23,T29 + [M4.1 setup portion](M4_SETUP.md#evidence) |
-| S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 |
+| S01 | Unauthorized /avrae-setup access, import/approval/read incl forged/model | M4 | T03,T07,T23,T29 + [M4.1 setup portion](M4_SETUP.md#evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
+| S02 | Supported uploads/manual typed spells/items, source/edition | M4 | T20,T25 + [M4.2 staging](M4_INGESTION.md#evidence) |
 | S03 | Review candidates, missing/conflict/unsupported not fabricated | M4 | T21 |
-| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 |
+| S04 | Failed/unapproved unchanged; duplicate import/approval | M4 | T22,T33 + [M4.2 staging](M4_INGESTION.md#evidence) |
 | S05 | Approve release, selective activation and exclusions | M4 | T23 + [M4.1 setup portion](M4_SETUP.md#evidence) |
 | S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) |
 | S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) |
@@ -82,7 +84,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
 | A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
 | A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
-| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) |
+| O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
 | O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 

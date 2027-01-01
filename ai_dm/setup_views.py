@@ -1,10 +1,11 @@
-"""Private setup transport. No provider, attachment reads, public sends or gameplay dispatch."""
+"""Private setup transport. No provider, public sends or gameplay dispatch."""
 
 import time
 from dataclasses import replace
 
 import disnake
 
+from ai_dm import source_upload
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
@@ -94,8 +95,61 @@ def _menu(service, grant, status, instruction, attachment):
     return _status(grant, status), {"view": SetupView(service, grant, status)}
 
 
+def _library_enabled(grant, status):
+    return isinstance(status, Status) and status.settings is not None and grant.operator_role is OperatorRole.HOST
+
+
+async def _library_reply(interaction, service, grant, number, status, *, staged=None, control=None):
+    library = service.configuration.library
+    rows = await library.recent(grant)
+    message = "Private library • up to eight recent staged jobs. Nothing activated."
+    if staged:
+        message = f"Staged job `{staged}`. Nothing activated."
+    else:
+        for job, kind, size in rows:
+            message += f"\n`{job}` • {kind} • {size} bytes"
+        message += (
+            "\nOnly upload material you may process locally and share with Discord. "
+            "Attach a file with instruction `stage EDITION FORMAT SOURCE_REF local-processing RIGHTS_REF`. "
+            "Use pdf, txt, md, json or pack. Use the private host CLI for manual entries or large files."
+        )
+    if await library.recent(grant) != rows:
+        raise Denied()
+    await _verify_display(interaction, service, grant, number, status)
+    if control:
+        view, key = control
+        view.check(interaction, number, key)
+        view.stop()
+    await private_reply(interaction, message)
+
+
 async def open_setup(interaction, service, grant, number, instruction, attachment):
     status = await service.setup(grant.actor, grant)
+    if _library_enabled(grant, status):
+        if attachment is not None:
+            if not status.editable:
+                raise Denied()
+            declaration = source_upload.declaration(instruction or "")
+
+            async def read(limit):
+                if not routed(interaction, grant.actor, number):
+                    raise Denied()
+                data = await source_upload.read_attachment(
+                    attachment, grant.actor.channel_id, declaration.format, limit
+                )
+                if not routed(interaction, grant.actor, number):
+                    raise Denied()
+                return data
+
+            job = await service.configuration.library.stage(grant, declaration, read, interaction_id=number)
+            return await _library_reply(interaction, service, grant, number, status, staged=job)
+        if (instruction or "").strip().casefold().removesuffix(".") in (
+            "library",
+            "show library",
+            "import status",
+            "show import status",
+        ):
+            return await _library_reply(interaction, service, grant, number, status)
     message, options = _menu(service, grant, status, instruction, attachment)
     await _verify_display(interaction, service, grant, number, status)
     await private_reply(interaction, message, **options)
@@ -183,6 +237,8 @@ class SetupView(disnake.ui.View):
             message = f"Campaign settings saved at revision {updated.revision}." if confirm else "Review cancelled."
             return await private_reply(interaction, message)
 
+        if operation in ("Library", "Import status") and _library_enabled(self.grant, status):
+            return await _library_reply(interaction, self.service, self.grant, number, status, control=(self, key))
         if operation == "edit":
             if not status.editable:
                 raise Denied()
