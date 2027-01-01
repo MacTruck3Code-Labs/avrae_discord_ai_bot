@@ -6108,13 +6108,22 @@ Text: Silver rain.
                 await db.dm_character_state.find(key).sort("owner_id", 1).to_list(None),
             )
 
-        async def switch(instruction, *, fail=False):
+        async def check_migration(current, incompatible):
+            audit = await db.dm_content_changes.find_one({**key, "campaign_revision": current["revision"]})
+            check.assertIs(audit["migration"]["incompatible_gear"], incompatible)
+
+        async def switch(instruction, *, fail=False, incompatible=False):
             preview, control = await setup(instruction)
             check.assertIn("Retain all sheet and gear versions", preview)
+            warning = "Existing gear would lose access to imported actions or recharge."
+            check.assertEqual(warning in preview, incompatible)
+            check.assertNotIn("compass", preview.lower())
             button = "Roll back and retain pins" if instruction.startswith("rollback") else "Activate and retain pins"
             msg, _ = await press(control, button, host, fail=fail)
             check.assertIn("Manifest saved", msg)
-            return await campaign()
+            current = await campaign()
+            await check_migration(current, incompatible)
+            return current
 
         async def refused(who, action, reason, number=None):
             before = await state()
@@ -6218,6 +6227,40 @@ Text: Silver rain.
             check.assertIn("Already current", (await setup(activate))[0])
             check.assertIn(version, (await setup("releases synthetic"))[0])
             check.assertIn("Rain (house)", (await setup("Find rules about Rain"))[0])
+            if not spell:
+                # A charged local tool is the only inventory in this channel. No rod has been offered yet.
+                from ai_dm.database.schema import transaction
+
+                scout = local_pc(1).copy(update={"owner_id": reserve.user_id, "character_id": "scout"})
+                grant = await service.dispatch(host, "setup")
+                async with transaction(db) as session:
+                    initial, _ = await config._current(host, grant, session)
+                    tool = Item(
+                        scope=scope,
+                        rules=initial.rules,
+                        character_id=scout.character_id,
+                        owner_id=scout.owner_id,
+                        instance_id="tool",
+                        definition_id="local-tool",
+                        version="synthetic-v1",
+                        kind="gear",
+                        quantity=1,
+                        slot="hand",
+                        attunable=True,
+                        max_charges=2,
+                        charges=1,
+                    )
+                    await store._insert_play_state(initial, (scout,), (tool,), (), None, session)
+                check.assertEqual((await invoke(reserve, "associate my character"))[0], ASSOCIATED)
+                request = inventory_request(
+                    await store.read(reserve, scope), next(numbers), kind="claim", instance_id="tool"
+                )
+                await store.change_inventory(reserve, request)
+                ordinary = await inventory()
+                check.assertEqual([(i["instance_id"], i["offered"]) for i in ordinary], [("tool", False)])
+                await switch("rollback synthetic 0")
+                first = await switch("rollback synthetic 2")
+                check.assertEqual(await inventory(), ordinary)
             await playable_fixture(store, service, host, spell=spell)
             check.assertEqual(await campaign(), first)
             for who in (actor, peer, reserve) if spell else (actor, peer):
@@ -6258,10 +6301,14 @@ Text: Silver rain.
             check.assertEqual((await invoke(actor, "Find rules about Rain"))[0], "No matching rule is available here.")
             # Concurrent confirmations have one winner. No activation ever grants a second instance.
             reduced = f"activate synthetic {version}=1"
-            controls = [(await setup(reduced))[1] for _ in range(2)]
+            previews = [await setup(reduced) for _ in range(2)]
+            for preview, _ in previews:
+                check.assertNotIn("Existing gear", preview)
+            controls = [view for _, view in previews]
             outcomes = await asyncio.gather(*(press(view, "Activate and retain pins", host) for view in controls))
             check.assertEqual(sum("Manifest saved" in msg for msg, _ in outcomes), 1)
-            check.assertEqual(await db.dm_content_changes.count_documents(key), 2)
+            check.assertEqual(await db.dm_content_changes.count_documents(key), 2 if spell else 4)
+            await check_migration(await campaign(), False)
             stale = (await setup("rollback synthetic 2"))[1]
             check.assertEqual(
                 (await invoke(actor, "Find rules about Ember Wake"))[0], "No matching rule is available here."
@@ -6277,7 +6324,7 @@ Text: Silver rain.
             await check_pack()
             check.assertEqual(await press(stale, "Roll back and retain pins", host), (DENIAL, None))
             if not spell:
-                await switch(f"activate synthetic {version}=2,3,4")
+                await switch(f"activate synthetic {version}=2,3,4", incompatible=True)
                 await check_pack()
                 await refused(actor, shot, UNSUPPORTED_EFFECT)
                 compatible = await switch(reduced)
@@ -6337,7 +6384,7 @@ Text: Silver rain.
             with patch("motor.motor_asyncio.AsyncIOMotorCollection.insert_one", side_effect=RuntimeError):
                 check.assertEqual(await press(change, "Activate and retain pins", host), (DENIAL, None))
             check.assertEqual(await state(), before)
-            changed = await switch(new_version)
+            changed = await switch(new_version, incompatible=True)
             audit = await db.dm_content_changes.find_one({**key, "campaign_revision": changed["revision"]})
             check.assertEqual(
                 audit["migration"], dict(decision="retain", incompatible_gear=True, incompatible_sheets=spell)
@@ -6378,7 +6425,7 @@ Text: Silver rain.
                 await refused(peer, "I end my turn.", DENIAL, number=81001)
                 await check_pack()
                 after = await state()
-                await switch("rollback synthetic 0")
+                await switch("rollback synthetic 0", incompatible=True)
                 check.assertEqual((await scene())["automation"], None)
                 await check_pack()
                 await switch(rollback)
@@ -6420,7 +6467,7 @@ Text: Silver rain.
                 rod_only = f"synthetic {published[0]['approval']['job_id']} {profiles.split()[1]}"
                 await press((await setup("review " + rod_only))[1], "Approve selection", host)
                 receipt, _ = await press((await setup("publish " + rod_only))[1], "Publish release", host)
-                alternate = await switch(f"activate synthetic {receipt.split('`')[1]}=none")
+                alternate = await switch(f"activate synthetic {receipt.split('`')[1]}=none", incompatible=True)
                 check.assertNotEqual(
                     alternate["settings"]["manifest"]["books"][0]["package"], (await gear())["version"]
                 )
@@ -6433,7 +6480,7 @@ Text: Silver rain.
                 check.assertEqual((await gear())["charges"], 1)
                 await refused(actor, shot, DENIAL, number=81002)
                 spent = await state()
-                await switch("rollback synthetic 0")
+                await switch("rollback synthetic 0", incompatible=True)
                 await check_pack()
                 await switch("rollback synthetic 2")
                 await check_pack()
@@ -6445,6 +6492,7 @@ Text: Silver rain.
         for earlier, old in original_campaigns.items():
             check.assertEqual(await db.dm_campaigns.find_one({"scope.channel_id": earlier}), old)
         original_campaigns[channel] = await campaign()
+    print("PASS T23/T24/S05/S08: scoped gear warnings and retained migration audits", stage)
     print("PASS T08/G02/T24/T25/S07/S08: mixed packs, private counts and retained pins", stage)
     print(
         "PASS T22/T23/T24/T25/S04-S08/T36/T37: approved publication, exclusions, reaction pins, rollback and retention",

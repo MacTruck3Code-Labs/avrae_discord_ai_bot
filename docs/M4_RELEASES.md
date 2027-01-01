@@ -142,6 +142,22 @@ pack without permission to spend or recharge. In 63002 the first shot leaves
 one charge, the scheduled turn restores one and a second shot leaves one.
 Retries and rollback preserve that last balance and the consumed turn.
 
+### Reading the gear warning
+
+The private switch preview and the saved `migration.incompatible_gear`
+flag use the same campaign check. An item counts as imported gear only when
+its package version and definition ID identify a conduit enabled under its
+original activation. An ordinary tool can have charges and an equipment slot
+without triggering the warning. Excluding a spell while keeping the rod
+enabled also leaves the flag clear.
+
+The warning appears if the proposed manifest omits an imported conduit,
+excludes it or substitutes a different package. Rolling back to empty
+therefore warns when the campaign has an imported rod. Reinstating its
+compatible package clears the warning for that switch. Earlier audits,
+ownership and balances stay unchanged. The warning concerns content
+compatibility only. Equipment, attunement and payment checks still apply.
+
 ## Authority, limits and recovery
 
 - The [release service](../ai_dm/database/releases.py) uses the same
@@ -189,6 +205,7 @@ Retries and rollback preserve that last balance and the consumed turn.
 | Criteria | Reproducible checks |
 | --- | --- |
 | T08, G02, T24, T25, S07, S08 | [Mixed packs](#checking-a-mixed-pack) cover private counts, multiple owners, compatible payment and recharge, restart, duplicate actions and two rollbacks. [Unit regressions](../tests/unit/managed_releases_test.py) reject invalid scope, missing audit, orphaned contents and recharge under excluded or incompatible recipes. |
+| T23, T24, S05, S08 | [Registered previews and audits](../tests/selfhost/persistence.py#L6111) compare the warning with each saved flag for a [local tool alone](../tests/selfhost/persistence.py#L6231), mixed packs, exclusions, incompatible packages, empty rollback and reinstatement. [Identity checks](../tests/unit/managed_releases_test.py#L171) cover partial matches and originally excluded recipes. |
 | T22, S04 | [Registered setup](../tests/selfhost/persistence.py#L5975) covers duplicate staging, missing approval and publication, stale originals, superseded corrections, lost replies, duplicate controls and failure of the final audit insert. [Earlier review tests](M4_REVIEW.md#evidence) cover rights drift and extraction consistency. |
 | T23, S05 | [Release policy](../tests/unit/managed_releases_test.py) and the same probe check host ownership, forged and cross-channel controls, undelivered and copied reviews, exclusion closure, two enabled books, concurrent confirmations and pending locks. |
 | T24, S06, S08 | Both editions use identical names, player and instance IDs. The probe verifies independent versions, blocked superseded rollback, protected references, explicit retention, empty rollback, original bytes and unchanged journals, budgets and balances. |
