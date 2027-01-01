@@ -6,6 +6,7 @@ import re
 import time
 from weakref import WeakValueDictionary
 
+from ai_dm.database.library import Library
 from ai_dm.database.models import CampaignState, Reservation, Rules, Settings
 from ai_dm.database.schema import Conflict, transaction
 from ai_dm.database.store import Store, _campaign
@@ -74,6 +75,7 @@ class SetupService:
     def __init__(self, store: Store):
         self.store = store
         self.db = store._db
+        self.library = Library(self)
         # Only live server-rendered reviews can be confirmed. Restart drops all outstanding controls.
         self._reviews = WeakValueDictionary()
 
