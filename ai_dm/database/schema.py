@@ -52,6 +52,12 @@ def unique(*fields, **options):
 
 SOURCE = (*SCOPE, "owner_id", "visibility", "edition", "version")
 INDEXES = {
+    "dm_adventure_templates": [
+        unique(*SCOPE, "version"),
+        unique(*SCOPE, "owner_id", "template.job_id"),
+        unique(*SCOPE, "interactions"),
+    ],
+    "dm_adventure_changes": [unique(*SCOPE, "campaign_revision"), unique(*SCOPE, "interactions")],
     "dm_content_releases": [unique(*SCOPE, "version"), unique(*SCOPE, "interactions")],
     "dm_content_changes": [
         unique(*SCOPE, "campaign_revision"),
