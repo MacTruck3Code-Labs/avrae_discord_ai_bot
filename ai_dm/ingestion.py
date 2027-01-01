@@ -12,13 +12,21 @@ from ai_dm.database.models import Identifier, Record
 from ai_dm.integrations.provider import document
 
 MIB = 1024 * 1024
-LIMITS = {"pdf": 32 * MIB, "txt": 32 * MIB, "md": 32 * MIB, "json": MIB, "pack": MIB, "manual": 16384}
+LIMITS = {
+    "pdf": 32 * MIB,
+    "txt": 32 * MIB,
+    "md": 32 * MIB,
+    "json": MIB,
+    "pack": MIB,
+    "manual": 16384,
+    "adventure": 65536,
+}
 MAX_PAGES = 2048
 
 
 class Declaration(Record):
     edition: Literal["2014", "2024"]
-    format: Literal["pdf", "txt", "md", "json", "pack", "manual"]
+    format: Literal["pdf", "txt", "md", "json", "pack", "manual", "adventure"]
     source_ref: Identifier
     rights: Literal["local-processing"]
     rights_ref: Identifier
@@ -51,7 +59,7 @@ def _prose(value: str) -> None:
         raise ValueError("Unsupported source")
 
 
-def _structured(text: str, pack: bool) -> tuple[int, ...]:
+def _bounded_json(text: str, depth_limit: int) -> dict:
     # Limit structural work before decoding, including arrays of tiny tokens and nesting bombs.
     if sum(text.count(c) for c in "{}[],:") > 20000 or sum(text.count(c) for c in "[{") > MAX_PAGES + 2:
         raise ValueError("Too many tokens")
@@ -72,13 +80,17 @@ def _structured(text: str, pack: bool) -> tuple[int, ...]:
             quoted = not quoted
         elif not quoted and char in "[{":
             depth += 1
-            if depth > 3:
+            if depth > depth_limit:
                 raise ValueError("Unsupported nesting")
         elif not quoted and char in "]}":
             depth -= 1
             if depth < 0:
                 raise ValueError("Invalid nesting")
-    obj = document(text, MIB)
+    return document(text, MIB)
+
+
+def _structured(text: str, pack: bool) -> tuple[int, ...]:
+    obj = _bounded_json(text, 3)
     if pack:
         if set(obj) != {"name", "items"} or type(obj["items"]) is not list or not 1 <= len(obj["items"]) <= 256:
             raise ValueError("Unsupported pack")
@@ -103,7 +115,18 @@ def _structured(text: str, pack: bool) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-def inspect_source(raw: bytes, kind: str, expected: str | None = None) -> Inspection:
+def adventure_graph(raw: bytes, edition: str):
+    from ai_dm.adventure import Graph
+
+    if type(raw) is not bytes or not 0 < len(raw) <= LIMITS["adventure"]:
+        raise ValueError("Invalid adventure size")
+    graph = Graph.parse_obj(_bounded_json(raw.decode("utf-8"), 6))
+    if graph.edition != edition:
+        raise ValueError("Adventure edition mismatch")
+    return graph
+
+
+def inspect_source(raw: bytes, kind: str, expected: str | None = None, *, edition: str | None = None) -> Inspection:
     if type(raw) is not bytes or not 0 < len(raw) <= LIMITS[kind]:
         raise ValueError("Invalid size")
     digest = hashlib.sha256(raw).hexdigest()
@@ -111,6 +134,9 @@ def inspect_source(raw: bytes, kind: str, expected: str | None = None) -> Inspec
         raise ValueError("Checksum mismatch")
     if kind == "pdf":
         return Inspection(digest, len(raw), pdf_intake.pages(raw))
+    if kind == "adventure":
+        adventure_graph(raw, edition)
+        return Inspection(digest, len(raw), ())
     text = raw.decode("utf-8")
     if kind in ("json", "pack"):
         pages = _structured(text, kind == "pack")

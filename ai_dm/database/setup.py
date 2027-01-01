@@ -6,6 +6,7 @@ import re
 import time
 from weakref import WeakValueDictionary
 
+from ai_dm.database.adventures import AdventureService
 from ai_dm.database.library import Library
 from ai_dm.database.review import ContentService
 from ai_dm.database.releases import ReleaseService
@@ -85,6 +86,7 @@ class SetupService:
         self.library = Library(self)
         self.content = ContentService(self.library)
         self.releases = ReleaseService(self.content)
+        self.adventures = AdventureService(self.content)
         # Only live server-rendered reviews can be confirmed. Restart drops all outstanding controls.
         self._reviews = WeakValueDictionary()
 
@@ -158,7 +160,9 @@ class SetupService:
                     settings=review.settings,
                 )
             else:
-                updated = campaign.copy(update={"settings": review.settings, "revision": revision})
+                updated = CampaignState.parse_obj(
+                    {**campaign.dict(), "settings": review.settings, "revision": revision}
+                )
             changed = await self.db.dm_campaigns.replace_one(
                 {**scope.query(), "revision": campaign.revision, "pending": None}, updated.dict(), session=session
             )

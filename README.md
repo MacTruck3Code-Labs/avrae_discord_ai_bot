@@ -1,5 +1,6 @@
 # Discord AI Dungeon Master (Avrae-based)
 
+- M5.1 adds [private synthetic adventure import and chapter selection](docs/M5_ADVENTURES.md). Use `/avrae-setup instruction:show adventures` to inspect the current start.
 - M4.7 adds [immutable synthetic releases and rollback](docs/M4_RELEASES.md). Hosts can inspect the current selection with `/avrae-setup instruction:releases synthetic`.
 - M4.6 adds [private host review and approval](docs/M4_REVIEW.md) for extracted synthetic jobs. Approval leaves all content inactive.
 - M4.5 adds [edition and house rules](docs/M4_RULES.md) with private citations and scoped, approved synthetic rules. Try `/avrae-dm action:Find rules about silver shelf` in the test campaign.
@@ -143,7 +144,7 @@ Players use `/avrae-dm action:<natural-language text>` for all gameplay. In head
 
 In a provisioned headless encounter, `/avrae-dm action:I cast Fireball at the goblin.` spends a slot only after validation. Unknown or unsupported interruptions block execution. In a provisioned headless scene, `/avrae-dm action:Search the bookshelf` uses the scoped rule and rolls only when required. In an opted-in grid, supported reactions pause play and offer private controls through `/avrae-dm`. In a provisioned patrol, NPCs take their scheduled turns and react to movement.
 
-In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Hosts can [stage authorized originals](docs/M4_INGESTION.md) by attachment or private CLI. After private extraction, use `/avrae-setup instruction:review synthetic JOB` to inspect and [approve an exact selection](docs/M4_REVIEW.md). Then [publish and activate](docs/M4_RELEASES.md) separately. Rollback preserves history and pinned items. Play still requires independently supplied ownership, encounters and gear. Adventure selection remains future work. OCR and paid-book downloads are out of scope.
+In headless tests a host can open `/avrae-setup` in a [reserved channel](docs/M4_SETUP.md#prepare-a-channel), choose edition, party, reaction timeout and an empty manifest, then review and confirm privately. A delegated operator can inspect that campaign and update the timeout. Hosts can [stage authorized originals](docs/M4_INGESTION.md) by attachment or private CLI. After private extraction, use `/avrae-setup instruction:review synthetic JOB` to inspect and [approve an exact selection](docs/M4_REVIEW.md). Then [publish and activate](docs/M4_RELEASES.md) separately. Rollback preserves history and pinned items. Play still requires independently supplied ownership, encounters and gear. Hosts can separately [approve and select an adventure template](docs/M5_ADVENTURES.md). Adventure play remains future work. OCR and paid-book downloads are out of scope.
 
 ## Testing
 

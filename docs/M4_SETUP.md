@@ -59,9 +59,9 @@ Instructions use local phrases such as `show campaign status`, `configure campai
 `change timeout` and `show adventures`. [M4.2 sourcebooks](M4_INGESTION.md) enables Library, Import status and declared
 attachments only for hosts of configured campaigns, plus a private local CLI.
 The catalog host can [inspect synthetic rule citations](M4_RULES.md#look-up-a-rule-privately) by instruction.
-Adventures, items, spells, creatures, rule editing, backup and recovery remain unavailable.
+Hosts can use **Adventures** for [synthetic adventure import and selection](M5_ADVENTURES.md). Direct item, spell, creature and rule editing, backup and recovery remain unavailable.
 Use [release management](M4_RELEASES.md) for activation, exclusions and rollback.
-No general language model, adventure start, backup or restore is provided. Keep all administrative requests away from
+No general language model, adventure instance, backup or restore is provided. Keep all administrative requests away from
 `/avrae-dm action:<text>`. The separate player and party delivery paths remain unchanged.
 
 ## Private delivery and revocation
@@ -107,7 +107,7 @@ configuration. Reopen setup and review again if a change is still needed.
 | T03, S01 | [Registration and private errors](../tests/unit/managed_commands_test.py), [SetupDelivery tests for revocation, stale data, route changes and failed reads](../tests/unit/managed_setup_test.py), [model isolation](../tests/unit/managed_intent_test.py), [registered setup_checks](../tests/selfhost/persistence.py) | Mock Discord and providers, no live guild |
 | T23, S01 | [Policy tests](../tests/unit/managed_setup_test.py) and setup_checks exercise host reservation, scoped delegate, two channels with overlapping identities, forged, expired and revoked controls, pending changes, competing confirmations, rollback on duplicate audit ID, lost reply and restart | Setup only. No content approval service |
 | S05 | Explicit empty edition pin, invalid alternatives rejected, separate review and confirmation, no active content changes | Selective activation and exclusions remain later M4 work |
-| A01 | Private Adventures control reports unsupported, no template or start writes | Adventure import, review and chapter start remain future work |
+| A01 | Private Adventures control reports unsupported, no template or start writes | See [M5.1 evidence](M5_ADVENTURES.md#evidence) for the later host workflow |
 
 Run with the repository Python 3.10 environment and disposable local binaries.
 

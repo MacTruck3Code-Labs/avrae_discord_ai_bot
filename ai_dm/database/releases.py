@@ -4,15 +4,15 @@ from dataclasses import dataclass
 import re
 import time
 from typing import Literal
-from weakref import WeakValueDictionary
 
 from pydantic import StrictBool, conint, root_validator
 
 from ai_dm import content_review, releases
 from ai_dm.automation import Sentry
 from ai_dm.database import interrupts, inventory
+from ai_dm.database.confirmation import ConfirmationService
 from ai_dm.database.models import Activation, CampaignState, DiscordId, Record, ReleaseDigest, Revision, Rules, Scope
-from ai_dm.database.review import ContentService, Decision, _number
+from ai_dm.database.review import ContentService, Decision
 from ai_dm.database.schema import Conflict, content_fence, transaction
 from ai_dm.database.store import _scene
 from ai_dm.permissions import Actor, Denied, Grant
@@ -147,6 +147,10 @@ class Review:
     request: releases.Request
     plan: Plan
 
+    @property
+    def actionable(self):
+        return not self.plan.unchanged
+
 
 @dataclass(frozen=True)
 class Protection:
@@ -251,12 +255,9 @@ async def _scenes(db, campaign, projection, session, *, write=False):
                     raise Conflict()
 
 
-class ReleaseService:
+class ReleaseService(ConfirmationService[Review]):
     def __init__(self, content: ContentService):
-        self.content = content
-        self.db = content.db
-        self._prepared = WeakValueDictionary()
-        self._live = WeakValueDictionary()
+        super().__init__(content, releases.parse, Review)
 
     async def _campaign(self, grant, session):
         campaign, status = await self.content.setup._current(grant.actor, grant, session)
@@ -425,58 +426,6 @@ class ReleaseService:
         )
         await self.db.dm_content_changes.insert_one(change.dict(), session=session)
         return change
-
-    async def prepare(self, actor: Actor, grant: Grant, interaction: int, instruction: str) -> Review:
-        _number(interaction)
-        req = releases.parse(instruction)
-        plan = await self._read(actor, grant, req)
-        if interaction in self._prepared or interaction in self._live:
-            raise Denied()
-        review = Review(grant, interaction, time.monotonic() + 120, req, plan)
-        self._prepared[interaction] = review
-        return review
-
-    async def verify_display(self, actor, grant, review):
-        if (
-            review.grant != grant
-            or self._prepared.get(review.interaction) is not review
-            or review.plan != await self._read(actor, grant, review.request)
-            or time.monotonic() >= review.deadline
-        ):
-            raise Denied()
-
-    def delivered(self, review):
-        if (
-            self._prepared.get(review.interaction) is not review
-            or review.plan.unchanged
-            or time.monotonic() >= review.deadline
-        ):
-            raise Denied()
-        del self._prepared[review.interaction]
-        self._live[review.interaction] = review
-
-    def _check(self, grant, number, review):
-        _number(number)
-        if (
-            type(review) is not Review
-            or self._live.get(review.interaction) is not review
-            or review.grant != grant
-            or number == review.interaction
-            or time.monotonic() >= review.deadline
-        ):
-            raise Denied()
-
-    async def finish(self, actor: Actor, grant: Grant, number: int, review: Review, *, confirm: bool):
-        await self.content._authorize(actor, grant)
-        self._check(grant, number, review)
-        if type(confirm) is not bool:
-            raise Denied()
-        if not confirm:
-            del self._live[review.interaction]
-            return None
-        result = await self._read(actor, grant, review.request, review=review, number=number)
-        self._live.pop(review.interaction, None)
-        return result
 
     async def verify_receipt(self, actor, grant, receipt):
         await self.content._authorize(actor, grant)

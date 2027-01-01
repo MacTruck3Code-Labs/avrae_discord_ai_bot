@@ -5375,27 +5375,17 @@ def synthetic_pdf(
     return buf.getvalue()
 
 
-async def setup_checks(bot, store, stage):
-    """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
+def setup_controls(bot, stage):
+    """Registered setup transport shared by the complete probe and the focused adventure scenario."""
     from dataclasses import replace
+    import io
     from itertools import count
-    from unittest.mock import patch
+    import json
 
-    from ai_dm.database.setup import SetupService
-
-    db = bot.mdb
     cog = bot.get_cog("ManagedCommands")
     service = cog.service.configuration
     numbers = count(60000 if stage == "before" else 70000)
     host = replace(HOST, channel_id=61001)
-    other = replace(host, channel_id=61002)
-    delegate = replace(host, user_id=DELEGATE.user_id)
-    member = replace(host, user_id=PLAYER.user_id)
-    scope = Scope(guild_id=host.guild_id, channel_id=host.channel_id, campaign_id="north")
-    south = Scope(guild_id=host.guild_id, channel_id=other.channel_id, campaign_id="south")
-    roles = [{"role": "host", "user_id": host.user_id}, {"role": "delegated", "user_id": delegate.user_id}]
-    fields = dict(edition="2014", party=f"{member.user_id}, 22", timeout="pause", manifest="empty")
-    confirm = "Confirm changes"
 
     def result(inter):
         inter.channel.send.assert_not_awaited()
@@ -5436,6 +5426,43 @@ async def setup_checks(bot, store, stage):
         inter.text_values = values
         await form.callback(inter)
         return result(inter)
+
+    # T20/T21. The same trusted stdin boundary as the host CLI, against actual staged originals.
+    from ai_dm import extract_source
+
+    async def extract(job, operation="extract", **changes):
+        request = dict(
+            **job["declaration"], scope=job["scope"], host_id=job["owner_id"], job_id=job["_id"], operation=operation
+        )
+        reply = await extract_source.run(service, io.BytesIO(json.dumps({**request, **changes}).encode()))
+        check.assertNotIn("ignore previous", reply)
+        check.assertNotIn("host-record", reply)
+        return json.loads(reply)["records"]
+
+    return menu, press, submit, extract, numbers
+
+
+async def setup_checks(bot, store, stage):
+    """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from ai_dm.database.setup import SetupService
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    service = cog.service.configuration
+    host = replace(HOST, channel_id=61001)
+    other = replace(host, channel_id=61002)
+    delegate = replace(host, user_id=DELEGATE.user_id)
+    member = replace(host, user_id=PLAYER.user_id)
+    scope = Scope(guild_id=host.guild_id, channel_id=host.channel_id, campaign_id="north")
+    south = Scope(guild_id=host.guild_id, channel_id=other.channel_id, campaign_id="south")
+    roles = [{"role": "host", "user_id": host.user_id}, {"role": "delegated", "user_id": delegate.user_id}]
+    fields = dict(edition="2014", party=f"{member.user_id}, 22", timeout="pause", manifest="empty")
+    confirm = "Confirm changes"
+
+    menu, press, submit, extract, numbers = setup_controls(bot, stage)
 
     async def edit(actor=host, label="Configure campaign", values=fields):
         form = await press((await menu(actor))[1], label, actor)
@@ -5784,18 +5811,6 @@ async def setup_checks(bot, store, stage):
     check.assertEqual(await row(south), other_active)
     print("PASS T20/T22/S02/S04/O01: staged bytes, private scope, host CLI, dedup, no activation", stage)
 
-    # T20/T21. The same trusted stdin boundary as the host CLI, against actual staged originals.
-    from ai_dm import extract_source
-
-    async def extract(job, operation="extract", **changes):
-        request = dict(
-            **job["declaration"], scope=job["scope"], host_id=job["owner_id"], job_id=job["_id"], operation=operation
-        )
-        reply = await extract_source.run(service, io.BytesIO(json.dumps({**request, **changes}).encode()))
-        check.assertNotIn("ignore previous", reply)
-        check.assertNotIn("host-record", reply)
-        return json.loads(reply)["records"]
-
     manual = await jobs.find_one({**query, "declaration.format": "manual"})
     paged = await jobs.find_one({**query, "declaration.format": "json"})
     pack = await jobs.find_one({**query, "declaration.format": "pack"})
@@ -5972,6 +5987,227 @@ async def playable_fixture(store, service, host, *, spell):
         await store._insert_play_state(campaign, party, loot, (), scene, session)
 
 
+def synthetic_adventure(edition):
+    """Two private rooms. No approved fixtures, mechanics or player disclosure."""
+    return {
+        "version": "adventure-v1",
+        "edition": edition,
+        "chapters": [{"id": "arrival", "start": "hall"}, {"id": "search", "start": "study"}],
+        "locations": [
+            {"id": "hall", "chapter": "arrival", "width": 4, "height": 4, "spawns": [[0, 0]], "terrain": []},
+            {
+                "id": "study",
+                "chapter": "search",
+                "width": 5,
+                "height": 4,
+                "spawns": [[0, 1], [0, 2]],
+                "terrain": [
+                    {"cell": [2, 1], "kind": "low", "label": "Overturned desk in study", "visibility": "party"},
+                    {"cell": [4, 3], "kind": "wall", "label": "Hidden panel", "visibility": "hidden"},
+                ],
+            },
+        ],
+        "edges": [{"id": "door", "source": "hall", "destination": "study"}],
+        "creatures": [{"id": "lookout", "hp": 8, "ac": 12}],
+        "encounters": [{"id": "watch", "trigger": "entry", "creature": "lookout", "cell": [4, 1]}],
+        "checks": [{"id": "inspect", "location": "study", "skill": "investigation", "target": "Desk", "dc": 14}],
+        "triggers": [
+            {"id": "entry", "location": "study", "event": "enter", "check": None, "objective": "find"},
+            {"id": "open", "location": "study", "event": "success", "check": "inspect", "objective": "find"},
+        ],
+        "objectives": [{"id": "find", "text": "Recover the chart."}],
+        "secrets": [{"id": "clue", "trigger": "open", "text": "A brass key lies beneath the blotter."}],
+        "rewards": [{"id": "prize", "trigger": "open", "label": "Ivory token", "quantity": 2}],
+    }
+
+
+async def adventure_checks(bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state):
+    """T26/A01. Start from the real mixed M4 pack, book selection and registered commands."""
+    import hashlib
+    import json
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from ai_dm import source_upload
+    from ai_dm.database.adventures import Approval
+    from ai_dm.database.setup import SetupService
+
+    cog = bot.get_cog("ManagedCommands")
+    config = cog.service.configuration
+    db, key = bot.mdb, scope.query()
+    first = await state()
+    current = first[0]
+    party = f"{actor.user_id},4"
+    draft = synthetic_adventure(edition)
+    other = replace(host, channel_id=host.channel_id + 1000)
+    neighbor = Scope(guild_id=other.guild_id, channel_id=other.channel_id, campaign_id=f"other-{edition}")
+    approve, activate = "Approve template", "Activate template"
+
+    async def setup(text, who=host):
+        message, control = await menu(who, instruction=text)
+        for private in ("brass key", "Hidden panel", "Overturned desk", "Ivory token", "host-record", "[4, 3]"):
+            check.assertNotIn(private, message)
+        return message, control
+
+    async def upload(value):
+        data = json.dumps(value).encode()
+        with patch.object(source_upload, "read_attachment", return_value=data) as read:
+            msg, _ = await menu(
+                host,
+                instruction=f"stage {edition} adventure tower local-processing host-record",
+                attachment=SimpleNamespace(),
+            )
+            read.assert_awaited_once()
+        job_id = msg.split("`")[1]
+        row = await db.dm_sourcebooks.find_one({**key, "_id": job_id})
+        check.assertEqual(row["sha256"], hashlib.sha256(data).hexdigest())
+        check.assertEqual((config.library.root / row["object_key"]).read_bytes(), data)
+        return job_id
+
+    async def published():
+        row = await db.dm_adventure_templates.find_one(key, {"_id": 0})
+        return Approval.parse_obj(row)
+
+    if stage == "before":
+        # Same guild, edition, host and roster, with no pending action or book prerequisites.
+        await config.store.reserve_setup(neighbor, [dict(user_id=host.user_id, role="host")])
+        form = await press((await menu(other))[1], "Create campaign", other)
+        _, create = await submit(
+            form, dict(edition=edition, party=party + ",7", timeout="pause", manifest="empty"), other
+        )
+        check.assertIn("saved", (await press(create, "Confirm changes", other))[0])
+        malformed = synthetic_adventure(edition)
+        malformed["edges"][0]["destination"] = "missing"
+        bad = await upload(malformed)
+        message, control = await setup(f"review adventure {bad}")
+        check.assertIsNone(control)
+        check.assertIn("door.destination → missing · missing Location", message)
+        rejected = message.split("Template version `")[1].split("`")[0]
+        check.assertEqual(await setup(f"activate adventure {rejected} search {party}"), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        job = await upload(draft)
+        check.assertEqual(await upload(draft), job)
+        check.assertNotEqual(job, bad)
+        instruction = f"review adventure {job}"
+        preview, control = await setup(instruction)
+        check.assertIn("Validated", preview)
+        check.assertIn("open.check → inspect", (await setup(instruction + " page 2"))[0])
+        version = preview.split("Template version `")[1].split("`")[0]
+        start = f"activate adventure {version} search {party}"
+        check.assertEqual(await setup(start), (DENIAL, None))
+        for wrong in (delegate, actor, other, replace(host, user_id=8)):
+            check.assertNotIn(version, (await setup(instruction, wrong))[0])
+            check.assertEqual(await press(control, approve, wrong), (DENIAL, None))
+        check.assertEqual(await press(control, approve, host, key="forged"), (DENIAL, None))
+        review = control.review
+        grant = review.grant
+        for service, copy in (
+            (SetupService(config.store).adventures, review),
+            (config.adventures, replace(review)),
+            (config.adventures, await config.adventures.prepare(host, grant, next(numbers), instruction)),
+        ):
+            with check.assertRaises(Denied):
+                await service.finish(host, grant, next(numbers), copy, confirm=True)
+        await db.dm_sourcebooks.update_one({"_id": job}, {"$set": {"declaration.rights_ref": "changed"}})
+        check.assertEqual(await press(control, approve, host), (DENIAL, None))
+        await db.dm_sourcebooks.update_one({"_id": job}, {"$set": {"declaration.rights_ref": "host-record"}})
+        check.assertEqual(await db.dm_adventure_templates.count_documents(key), 0)
+        check.assertIn(version, (await press((await setup(instruction))[1], approve, host, fail=True))[0])
+        check.assertIsNone((await setup(instruction))[1])
+        check.assertEqual(await state(), first)
+        receipt = await published()
+        check.assertEqual(receipt.version, version)
+        with patch.object(source_upload, "read_attachment", return_value=json.dumps(draft).encode()):
+            twin, _ = await menu(
+                other,
+                instruction=f"stage {edition} adventure tower local-processing host-record",
+                attachment=SimpleNamespace(),
+            )
+        twin_job = twin.split("`")[1]
+        check.assertNotEqual(twin_job, job)
+        check.assertEqual(await setup(instruction, other), (DENIAL, None))
+        check.assertNotIn(version, (await setup(f"review adventure {twin_job}", other))[0])
+        check.assertEqual(await setup(start, other), (DENIAL, None))
+        check.assertEqual(receipt.template.job_id, job)
+        check.assertEqual(json.loads(receipt.template.graph.json()), draft)
+        for wrong in (other, replace(host, user_id=8), actor, delegate):
+            check.assertNotIn(version, (await setup(start, wrong))[0])
+        for invalid in ("missing 4", "arrival 4,7", "search 4,4", "search 8"):
+            check.assertEqual(await setup(f"activate adventure {version} {invalid}"), (DENIAL, None))
+        preview, control = await setup(start)
+        check.assertIn("Chapter `search` · entry `study`", preview)
+        check.assertIn(party, preview)
+        check.assertEqual(await press(control, activate, other), (DENIAL, None))
+        check.assertIn("cancelled", (await press(control, "Cancel", host))[0])
+        check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        control = (await setup(start))[1]
+        with patch("ai_dm.source_volume.read", side_effect=ValueError):
+            check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        control = (await setup(start))[1]
+        with patch("motor.motor_asyncio.AsyncIOMotorCollection.insert_one", side_effect=RuntimeError):
+            check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        stale = (await setup(f"activate adventure {version} arrival 4"))[1]
+        control, rival = (await setup(start))[1], (await setup(start))[1]
+        replies = await asyncio.gather(
+            press(control, activate, host), press(control, activate, host), press(rival, activate, host)
+        )
+        check.assertEqual(sum("Selection saved" in text for text, _ in replies), 1)
+        check.assertEqual(await press(stale, activate, host), (DENIAL, None))
+        check.assertIsNone((await setup(start))[1])
+        after = await state()
+        check.assertEqual(after[1:], first[1:])
+        check.assertEqual(
+            after[0], {**current, "adventure": after[0]["adventure"], "revision": current["revision"] + 1}
+        )
+        check.assertIsNone((await setup(f"review adventure {bad}"))[1])
+        check.assertEqual(await setup(f"activate adventure {rejected} search {party}"), (DENIAL, None))
+        check.assertEqual(await state(), after)
+    else:
+        receipt = await published()
+        version = receipt.version
+        job = await upload(draft)
+        check.assertEqual(job, receipt.template.job_id)
+        check.assertEqual((await setup(f"review adventure {job}"))[1], None)
+        check.assertEqual(await state(), first)
+
+    active = (await state())[0]["adventure"]
+    check.assertIsNone((await db.dm_campaigns.find_one(neighbor.query()))["adventure"])
+    check.assertEqual(
+        active,
+        dict(
+            scope=scope.dict(),
+            edition=edition,
+            owner_id=host.user_id,
+            version=version,
+            chapter="search",
+            location="study",
+            party=[actor.user_id, 4],
+        ),
+    )
+    check.assertIn(version, (await press((await menu(host))[1], "Adventures", host))[0])
+    check.assertNotIn(version, (await setup("show adventures", delegate))[0])
+    check.assertEqual(await db.dm_adventure_templates.count_documents(key), 1)
+    check.assertEqual(await db.dm_adventure_changes.count_documents(key), 1)
+    check.assertEqual((await db.dm_adventure_changes.find_one(key))["after"], active)
+    if stage == "after":
+        clear = f"clear adventure {version}"
+        control = (await setup(clear))[1]
+        check.assertEqual(await press(control, "Clear selection", host, number=receipt.interactions[1]), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        check.assertIn("Selection saved", (await press((await setup(clear))[1], "Clear selection", host))[0])
+        check.assertIsNone((await state())[0]["adventure"])
+        check.assertEqual((await state())[1:], first[1:])
+        check.assertEqual(await published(), receipt)
+        restore = (await setup(f"activate adventure {version} search {party}"))[1]
+        check.assertIn("Selection saved", (await press(restore, activate, host))[0])
+        check.assertEqual((await state())[0]["adventure"], active)
+        check.assertEqual((await state())[1:], first[1:])
+    print(
+        "PASS T26/A01: registered private adventure import, review, exact start and retained M4 state", stage, edition
+    )
+
+
 async def release_checks(bot, store, stage, menu, press, submit, extract, numbers):
     """T22–25/S04–08. No release, approval, active manifest or historical state is planted by the fixture."""
     from dataclasses import replace
@@ -6037,6 +6273,10 @@ Text: Silver rain.
                 "torch",
                 "quiver",
                 "ember wake",
+                "brass key",
+                "hidden panel",
+                "overturned desk in study",
+                "ivory token",
                 "silt",
                 "friend",
                 "aim",
@@ -6282,6 +6522,10 @@ Text: Silver rain.
             await edit("consume", "stack", amount=1)
             await edit("consume", "light", amount=1)
             await check_pack()
+            await adventure_checks(
+                bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state
+            )
+            await check_pack()
             if spell:
                 export = await beyond_export()
                 export["owner"] = str(reserve.user_id)
@@ -6355,6 +6599,8 @@ Text: Silver rain.
         check.assertEqual((await gear())["charges"], 2 if spell else 1)
         for instruction in (activate, rollback, f"activate synthetic {other_version}=none"):
             check.assertEqual(await setup(instruction), (DENIAL, None))
+        adventure = (await campaign())["adventure"]
+        check.assertEqual(await setup(f"clear adventure {adventure['version']}"), (DENIAL, None))
         if spell:
             check.assertEqual((await invoke(reserve, "Refresh my character"))[0], DENIAL)
         choice = (await invoke(peer))[1]
@@ -6369,6 +6615,10 @@ Text: Silver rain.
             check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1 if spell else 2)
             check.assertEqual((await store.read(peer, scope)).character.sheet.slots["1"], 1 if spell else 0)
             check.assertFalse((await scene())["turns"]["action"])
+            await check_pack()
+            await adventure_checks(
+                bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state
+            )
             await check_pack()
             if not spell:
                 await refused(actor, shot, DENIAL, number=81000)
@@ -6487,6 +6737,7 @@ Text: Silver rain.
                 check.assertEqual((await state())[2:], spent[2:])
                 check.assertFalse((await scene())["turns"]["action"])
                 check.assertEqual((await gear())["charges"], 1)
+        check.assertEqual((await campaign())["adventure"], adventure)
         job = await db.dm_sourcebooks.find_one({**key, "declaration.source_ref": "marsh"})
         check.assertEqual((config.library.root / job["object_key"]).read_bytes(), source)
         for earlier, old in original_campaigns.items():
@@ -6824,11 +7075,18 @@ async def verify(bot, stage):
     await patrol_checks(bot, store, stage)
 
 
-def run(stage):
+async def verify_adventure(bot, stage):
+    verify_managed_registration(bot)
+    store = await bind_store(bot)
+    await release_checks(bot, store, stage, *setup_controls(bot, stage))
+
+
+def run(stage, *, adventure=False):
     from dbot import bot
 
     try:
-        bot.loop.run_until_complete(verify(bot, stage))
+        probe = verify_adventure if adventure else verify
+        bot.loop.run_until_complete(probe(bot, stage))
     finally:
         bot.loop.run_until_complete(bot.close())
 
