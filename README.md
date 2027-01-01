@@ -9,6 +9,7 @@ Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 contex
 See [LLM orchestration decision](docs/decisions/llm-orchestration.md) for details.
 
 
+- M5.AI.3 adds an [opt-in offline action coordinator](docs/M5_ACTION_COORDINATOR.md) for private tool reads and player-confirmed combat proposals. The default bootstrap has no provider.
 - M5.1 adds [private synthetic adventure import and chapter selection](docs/M5_ADVENTURES.md). Use `/avrae-setup instruction:show adventures` to inspect the current start.
 - M4.7 adds [immutable synthetic releases and rollback](docs/M4_RELEASES.md). Hosts can inspect the current selection with `/avrae-setup instruction:releases synthetic`.
 - M4.6 adds [private host review and approval](docs/M4_REVIEW.md) for extracted synthetic jobs. Approval leaves all content inactive.

@@ -2,8 +2,8 @@
 
 [GameplayTools](../ai_dm/gameplay_tools.py) binds the [offline provider](M5_TOOL_PROVIDER.md)
 to one linked player in one private exchange. The registered commands remain
-`/avrae-dm` and `/avrae-setup`. The gameplay command still uses its existing
-handlers. This change adds no endpoint, command, dependency, migration or
+`/avrae-dm` and `/avrae-setup`. The [offline coordinator](M5_ACTION_COORDINATOR.md) now binds these tools
+when explicitly injected. This change adds no endpoint, command, dependency, migration or
 deployment step.
 
 ## Caller contract
@@ -102,7 +102,7 @@ The registry does not propose movement, end turn, partner attacks, charged
 item use or reactions. The registry never parses the player's words,
 selects for a player, rolls, spends, reserves an interaction or commits.
 
-The coordinator still needs to bind the ordinary action text, handle
+The [coordinator](M5_ACTION_COORDINATOR.md) must bind the ordinary action text, handle
 read-only answers, ambiguity and unsupported requests, and verify the
 player's intended action. Before any execution, deterministic services
 must recheck identity, release, revision, exact target, rule, resources,
@@ -124,7 +124,7 @@ binding, without testing natural-language inference. Two synthetic editions
 and renamed spells also drive dependent tool rounds. Tests cover overlapping owners,
 revocation, stale proposals, duplicate labels, hidden facts, missing
 resources, unchanged rows and no dice. The registered callback checks the
-existing private inventory path. The registry has no Discord routing yet.
+existing private inventory path. See the coordinator tests for injected routing.
 
 ```sh
 python -m unittest tests.unit.managed_gameplay_tools_test tests.unit.managed_tool_provider_test tests.unit.managed_commands_test tests.unit.managed_inventory_test tests.unit.managed_persistence_test tests.unit.managed_rules_test tests.unit.managed_catalog_test tests.unit.managed_exploration_test tests.unit.managed_combat_test
