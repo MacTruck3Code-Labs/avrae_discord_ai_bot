@@ -7,6 +7,7 @@ from pydantic import constr
 
 from ai_dm import gameplay_payloads as wire, mechanics, prompts
 from ai_dm.combat import Encounter
+from ai_dm.database.models import Scope
 from ai_dm.gameplay_tools import Candidate, GameplayTools
 from ai_dm.integrations.provider import Request, ToolProvider
 from ai_dm.integrations.tool_calls import ToolCall, ToolLimits, ToolPayload, ToolResult, validate
@@ -178,6 +179,13 @@ class ActionCoordinator:
     store: "Store"
     provider: ToolProvider
     limits: ToolLimits = ToolLimits()
+    scopes: frozenset[Scope] | None = None
+
+    def enabled_for(self, grant: Grant) -> bool:
+        if self.scopes is None:  # Existing explicitly injected offline providers.
+            return True
+        actor = grant.actor
+        return Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id) in self.scopes
 
     async def matches_import(self, actor: Actor, grant: Grant, number: int, request: Invocation) -> bool:
         # The legacy grammar accepts any short name. Only an enabled recipe is an exact command.
@@ -186,6 +194,8 @@ class ActionCoordinator:
 
     async def interpret(self, actor: Actor, grant: Grant, action: str, number: int) -> Response:
         if type(action) is not str or not action.strip() or len(action) > 512 or not action.isprintable():
+            raise Denied()
+        if not self.enabled_for(grant):
             raise Denied()
         registry = await GameplayTools.bind(self.store, actor, grant, number)
         reads: dict[str, ToolResult] = {}

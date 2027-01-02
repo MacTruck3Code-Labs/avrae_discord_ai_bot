@@ -1,0 +1,44 @@
+name: M5 direct API trial
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m5-direct-main
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1518579159' &&
+      github.repository == 'MacTruck3Code-Labs/avrae_discord_ai_bot' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == '1' && vars.M5_DIRECT_TRIAL_SHA == github.sha
+    environment:
+      name: m5-direct-main
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TRIAL_SHA: ${{ vars.M5_DIRECT_TRIAL_SHA }}
+      TRIAL_RUN_ID: ${{ vars.M5_DIRECT_TRIAL_RUN_ID }}
+      TRIAL_ACCOUNT: ${{ vars.M5_DIRECT_FREE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify authorization and build the reviewed self-host lock without credentials
+        run: |
+          set -euo pipefail
+          [[ "$TRIAL_RUN_ID" == "$GITHUB_RUN_ID" && "$TRIAL_ACCOUNT" == dedicated-free-no-byok-v1 ]]
+          [[ "$TRIAL_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && -z "${RUNNER_DEBUG:-}" ]]
+          docker build --no-cache --pull --file Dockerfile.selfhost --iidfile "$RUNNER_TEMP/trial-image" .
+      - name: Run one reviewed pair and export only validated counts
+        env:
+          TRIAL_KEY: ${{ secrets.M5_DIRECT_OPENROUTER_KEY }}
+        run: bash scripts/direct_trial/launch.sh
