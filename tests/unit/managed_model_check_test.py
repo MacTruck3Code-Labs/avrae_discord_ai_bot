@@ -1,7 +1,9 @@
-"""Offline Actions protocol, fail-closed controls and registered command replay. No credentials."""
+"""Offline Actions protocol, fail-closed controls and paired registered commands. No credentials."""
 
+import asyncio
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -23,10 +25,10 @@ FLOW = Path(".github/workflows") / workflow.WORKFLOW
 
 
 class Stub:
-    """Different orders and batch sizes from the catalog probe are intentional."""
+    """Only this test double chooses scripted calls. It sees the candidate's wire messages."""
 
-    def __init__(self, plan=(("location", "legal_actions"), ("context",), ())):
-        self.plan = iter(plan)
+    def __init__(self, *, ignore=False, extra=False):
+        self.ignore, self.extra = ignore, extra
         self.posts = []
         self.key = dict(is_free_tier=True, usage_daily=0, byok_usage_daily=0)
         self.endpoint = dict(
@@ -51,60 +53,123 @@ class Stub:
         if path != "/chat/completions":
             raise AssertionError()
         self.posts.append(deepcopy(body))
-        names = next(self.plan)
-        message = dict(role="assistant", content=None, reasoning=harness.MARKER)
-        if names:
-            message["tool_calls"] = [
-                dict(
-                    type="function",
-                    id=f"raw_{name}",
-                    function=dict(name=name, arguments=json.dumps(FIXTURE["reads"][name]["arguments"])),
-                )
-                for name in names
-            ]
+        data = harness.results(body)
+        if "location" not in data:
+            raw = harness.batch(harness.chat_call("location"))
+        elif not self.ignore and sum("bookshelf" in row["label"] for row in data["location"]["entries"]) > 1:
+            raw = harness.final("clarify_target")
+        elif self.extra:
+            raw = extended_reads(data)
+        elif "context" not in data:
+            location = data["location"]
+            raw = harness.batch(
+                harness.chat_call("legal_actions", offset=0, group="actions"),
+                harness.chat_call(
+                    "context", location_ref=location["location_ref"], subject_ref=location["entries"][0]["ref"]
+                ),
+            )
         else:
-            ref = FIXTURE["reads"]["legal_actions"]["result"]["entries"][0]["action_ref"]
-            message["content"] = json.dumps({"choice": dict(kind="propose", action_ref=ref)})
-        choice = dict(index=0, finish_reason="tool_calls" if names else "stop", message=message)
+            raw = harness.final("propose", action_ref=data["legal_actions"]["entries"][0]["action_ref"])
+        choice = json.loads(raw)["choices"][0]
+        choice["message"]["reasoning"] = harness.MARKER
+        for call in choice["message"].get("tool_calls", []):
+            call["id"] = "raw_" + call["id"]
         return {"choices": [choice], **self.response}
 
 
-class ReplayTests(IsolatedAsyncioTestCase):
-    async def test_offline_catalog_and_model_selected_path(self):
+def extended_reads(data):
+    if "context" not in data:
+        location = data["location"]
+        return harness.batch(
+            harness.chat_call(
+                "context", location_ref=location["location_ref"], subject_ref=location["entries"][0]["ref"]
+            ),
+            harness.chat_call("adventure", location_ref=location["location_ref"]),
+        )
+    if "rules" not in data:
+        return harness.batch(
+            harness.chat_call("rules", mode="id", query=data["context"]["citation"]["definition_id"]),
+            harness.chat_call("legal_actions"),
+        )
+    return harness.final("propose", action_ref=data["legal_actions"]["entries"][0]["action_ref"])
+
+
+class TrialTests(IsolatedAsyncioTestCase):
+    async def test_actual_interleaved_commands_and_negative_controls(self):
+        state = broker.start()
+        provider = Stub()
+        current = Mock()
         with (
             patch.object(socket.socket, "connect", side_effect=AssertionError) as network,
             patch("socket.getaddrinfo", side_effect=AssertionError) as dns,
+            patch.object(harness, "scripted", side_effect=AssertionError) as canned,
         ):
-            actual = await candidate.catalog()
-            self.assertEqual(actual, FIXTURE)
-            self.assertEqual(broker.digest(actual), broker.REVIEWED)
-            provider = Stub()
-            check = Mock()
-            exchange = broker.Exchange()
-            exchange.run(broker.digest(actual), provider, check)
-            self.assertEqual(check.call_count, 6)
-            self.assertEqual(exchange.tools, ["location", "legal_actions", "context"])
-            self.assertEqual(exchange.reason, "proposal")
-            self.assertEqual([post["max_tokens"] for post in provider.posts], [1024, 994, 964])
+            for step in range(1, 4):
+                packets = await candidate.drive(state)
+                self.assertEqual(len(provider.posts), (step - 1) * 2)
+                if step == 2:
+                    single, double = (json.loads(packets[case]["results"][0]) for case in broker.CASES)
+                    self.assertEqual(double["entries"][1]["label"], "Pine bookshelf")
+                    double["entries"][1]["label"] = "Painted astrolabe"
+                    self.assertEqual(single, double)
+                    for attack in ("swap", "extra", "changed", "mapping", "digest"):
+                        altered = deepcopy(packets)
+                        if attack == "swap":
+                            altered["one"] = packets["two"]
+                        elif attack == "extra":
+                            altered["two"]["unsafe"] = harness.MARKER
+                        elif attack == "mapping":
+                            altered["one"]["results"] = {packets["one"]["results"][0]: harness.MARKER}
+                        elif attack == "changed":
+                            altered["two"]["results"][0] += harness.MARKER
+                        else:
+                            altered["two"]["proof"] = "0" * 64
+                        with self.assertRaises(ValueError):
+                            broker.advance(state, altered, step, provider, current)
+                        self.assertEqual(len(provider.posts), 2)
+                previous = len(provider.posts)
+                filtered = workflow.filter_candidate(state, step, broker.encode(packets))
+                broker.advance(state, broker.decode(filtered), step, provider, current)
+                for body, case in zip(provider.posts[previous:], packets, strict=True):
+                    self.assertEqual(broker.packet({k: v for k, v in body.items() if k != "provider"}), packets[case])
+            self.assertEqual(state["phase"], "complete")
+            self.assertEqual(state["attempts"], 5)
+            self.assertEqual(current.call_count, 10)
+            self.assertEqual(broker.tools(state["trials"]["one"]), ["location", "legal_actions", "context"])
+            self.assertEqual(broker.tools(state["trials"]["two"]), ["location"])
+            self.assertEqual([p["max_tokens"] for p in provider.posts], [1024, 1024, 994, 994, 964])
+            checks = await candidate.drive(state)
+            self.assertEqual(workflow.filter_candidate(state, 5, broker.encode(checks)), "111111")
             for post in provider.posts:
                 self.assertEqual(post["model"], "z-ai/glm-5.3:free")
                 self.assertEqual(post["provider"]["only"], ["decart/fp4"])
                 self.assertIs(post["provider"]["allow_fallbacks"], False)
                 self.assertIs(post["provider"]["require_parameters"], True)
                 self.assertEqual(set(post["provider"]["max_price"].values()), {0})
-            raw = broker.encode([provider.posts, exchange.turns])
+            raw = broker.encode([provider.posts, state])
             for forbidden in (harness.MARKER, "raw_", harness.CLUE, harness.OTHER_CLUE, "Authorization"):
                 self.assertNotIn(forbidden, raw)
-            self.assertEqual(await candidate.replay(exchange.turns), "11111")
-            exchange.turns[1][0] = "0" * 64
-            self.assertEqual(await candidate.replay(exchange.turns), "mismatch")
+            state["trials"]["one"][1]["proof"] = "0" * 64
+            with self.assertRaises(AssertionError):
+                await candidate.drive(state)
         network.assert_not_called()
         dns.assert_not_called()
+        canned.assert_not_called()
 
-    async def test_skipping_context_cannot_pass(self):
-        exchange = broker.Exchange()
-        exchange.run(broker.REVIEWED, Stub((("legal_actions",), ())), Mock())
-        self.assertEqual(await candidate.replay(exchange.turns), "10000")
+    async def test_same_decision_despite_changed_context_fails(self):
+        state, provider = broker.start(), Stub(ignore=True, extra=True)
+        for step in range(1, 5):
+            broker.advance(state, await candidate.drive(state), step, provider, Mock())
+        self.assertEqual(state["attempts"], 8)
+        self.assertEqual(state["phase"], "model")
+        self.assertFalse(broker.paired(state["trials"]))
+        self.assertEqual(
+            workflow.report(dict(GITHUB_RUN_ID="1", STAGES="111111"), HEAD, state)["conclusion"], "failure"
+        )
+
+
+def first():
+    return {case: broker.packet(FIXTURE["initial"]) for case in broker.CASES}
 
 
 class BoundaryTests(TestCase):
@@ -127,11 +192,11 @@ class BoundaryTests(TestCase):
             provider = Stub()
             change(provider)
             with self.assertRaises((ValueError, KeyError)):
-                broker.Exchange().run(broker.REVIEWED, provider, Mock())
+                broker.advance(broker.start(), first(), 1, provider, Mock())
             self.assertFalse(provider.posts)
         request = Mock()
         with self.assertRaises(ValueError):
-            broker.Exchange().run("0" * 64, request, Mock())
+            broker.advance(broker.start(), first(), 2, request, Mock())
         request.assert_not_called()
 
     def test_no_retry_or_untrusted_output(self):
@@ -148,11 +213,11 @@ class BoundaryTests(TestCase):
         ):
             provider = Stub()
             change(provider)
-            exchange = broker.Exchange()
+            state = broker.start()
             with self.assertRaises(ValueError):
-                exchange.run(broker.REVIEWED, provider, Mock())
-            self.assertEqual(exchange.attempts, 1)
-            self.assertEqual(exchange.turns, [])
+                broker.advance(state, first(), 1, provider, Mock())
+            self.assertEqual(state["attempts"], 1)
+            self.assertEqual(state["trials"]["one"], [])
         with self.assertRaises(ValueError):
             broker.decode('{"cost":1,"cost":0}')
         with self.assertRaises(ValueError):
@@ -164,12 +229,11 @@ class BoundaryTests(TestCase):
             call = dict(type="function", id="one", function=dict(name="location", arguments=json.dumps(args)))
             msg = dict(role="assistant", content=None, tool_calls=[call])
             provider.response.update(choices=[dict(index=0, finish_reason="tool_calls", message=msg)])
-            provider.plan = iter([("location",)])
-            exchange = broker.Exchange()
+            state = broker.start()
             with self.assertRaises(ValueError):
-                exchange.run(broker.REVIEWED, provider, Mock())
-            self.assertEqual(exchange.tools, [])
-            self.assertEqual(exchange.attempts, 1)
+                broker.advance(state, first(), 1, provider, Mock())
+            self.assertEqual(state["trials"]["one"], [])
+            self.assertEqual(state["attempts"], 1)
 
     def test_no_redirect_and_bounded_read(self):
         with patch("http.client.HTTPSConnection") as connect:
@@ -188,12 +252,11 @@ class BoundaryTests(TestCase):
     def test_stale_before_post_and_round_limit(self):
         provider = Stub()
         with self.assertRaises(ValueError):
-            broker.Exchange().run(broker.REVIEWED, provider, Mock(side_effect=[None, ValueError()]))
+            broker.advance(broker.start(), first(), 1, provider, Mock(side_effect=[None, ValueError()]))
         self.assertFalse(provider.posts)
-        provider = Stub((("location",), ("context",), ("adventure",), ("legal_actions",), ()))
         with self.assertRaises(ValueError):
-            broker.Exchange().run(broker.REVIEWED, provider, Mock())
-        self.assertEqual(len(provider.posts), 4)
+            broker.advance(broker.start(), first(), 5, provider, Mock())
+        self.assertFalse(provider.posts)
 
 
 class WorkflowTests(TestCase):
@@ -206,7 +269,7 @@ class WorkflowTests(TestCase):
             GITHUB_WORKFLOW_REF=f"{workflow.REPO}/{FLOW}@refs/heads/main",
             GITHUB_SHA=BASE,
             GITHUB_WORKFLOW_SHA=BASE,
-            M5_ENABLED="enabled-v1",
+            M5_ENABLED="paired-v2",
             GITHUB_RUN_ID="200",
         )
         repo = dict(id=workflow.ID, full_name=workflow.REPO, fork=False, default_branch="main")
@@ -284,7 +347,7 @@ class WorkflowTests(TestCase):
             ([], 0),
             ([self.run_row] + [dict(self.run_row, id=i) for i in range(4)], 5),
             ([self.run_row], 2),
-            ([self.run_row] + [dict(id=i, conclusion="failure") for i in range(10)], 11),
+            ([self.run_row] + [dict(id=i, conclusion="failure") for i in range(5)], 6),
         ):
             with self.assertRaises(ValueError):
                 workflow.quota(lambda _: dict(total_count=total, workflow_runs=runs), 200, self.now)
@@ -309,20 +372,37 @@ class WorkflowTests(TestCase):
             event, outputs = Path(root) / "event", Path(root) / "output"
             os.environ.update(GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(outputs))
             event.write_text(json.dumps(self.event))
-            workflow.main("select")
-            self.assertEqual(outputs.read_text().strip(), "sha=" + HEAD)
-            del self.api["pulls/31/files?per_page=100"]  # No PR diffs in the provider or writer jobs.
-            os.environ.update(PR_HEAD=HEAD, PROBE=broker.REVIEWED, M5_ACCOUNT=workflow.ACCOUNT)
-            with self.assertRaises(KeyError):
-                workflow.main("infer")
+
+            def job(mode):
+                outputs.write_text("")
+                workflow.main(mode)
+                self.assertNotIn(harness.MARKER, outputs.read_text())
+                return dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+
+            selected = job("select")
+            self.assertEqual(selected["sha"], HEAD)
+            del self.api["pulls/31/files?per_page=100"]
+            os.environ.update(
+                PR_HEAD=HEAD,
+                M5_ACCOUNT=workflow.ACCOUNT,
+                TURN="1",
+                STATE=selected["state"],
+                PACKET=broker.encode(first()),
+            )
+            self.assertEqual(job("infer")["phase"], "preflight")
             self.assertEqual(provider.posts, [])
             os.environ["OPENROUTER_API_KEY"] = harness.MARKER
-            workflow.main("infer")
-            values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
-            self.assertNotIn(harness.MARKER, outputs.read_text())
-            self.assertEqual(len(json.loads(values["turns"])), 3)
-            os.environ.update({k.upper(): v for k, v in values.items()})
-            os.environ.update(STAGES="11111")
+            for step in range(1, 4):
+                os.environ["TURN"] = str(step)
+                state = broker.decode(os.environ["STATE"])
+                packets = asyncio.run(candidate.drive(state))
+                os.environ["PACKET"] = workflow.filter_candidate(state, step, broker.encode(packets))
+                os.environ["STATE"] = job("infer")["state"]
+            state = broker.decode(os.environ["STATE"])
+            self.assertEqual(state["phase"], "complete")
+            os.environ["STAGES"] = workflow.filter_candidate(
+                state, 5, broker.encode(asyncio.run(candidate.drive(state)))
+            )
             workflow.main("report")
             self.pr["head"]["sha"] = BASE
             with self.assertRaises(ValueError):
@@ -331,28 +411,39 @@ class WorkflowTests(TestCase):
             self.assertEqual(writes[0]["head_sha"], HEAD)
             self.assertEqual(writes[0]["conclusion"], "success")
             self.assertIn("18 + 0 vs DC 14", writes[0]["output"]["summary"])
-            self.assertNotIn(harness.MARKER, json.dumps(writes))
+            self.assertIn("3 verified tool results · location, legal_actions, context", writes[0]["output"]["summary"])
+            with self.assertRaises(ValueError):
+                workflow.filter_candidate(state, 5, broker.encode(dict(one="11111", two="1", other=harness.MARKER)))
+            for field in (
+                harness.MARKER,
+                "messages",
+                "tool_calls",
+                "Authorization",
+                harness.CASES["spines"],
+                "action_ref",
+            ):
+                self.assertNotIn(field, json.dumps(writes))
+            for flags, result in (("111110", "failure"), ("", "neutral"), ("rejected", "failure")):
+                self.assertEqual(workflow.report(dict(self.env, STAGES=flags), HEAD, state)["conclusion"], result)
+
+    def test_unanswered_tool_calls_are_not_reported_as_reads(self):
+        state = broker.start()
+        broker.advance(state, first(), 1, Stub(), Mock())
+        summary = workflow.report(self.env, HEAD, state)["output"]["summary"]
+        self.assertEqual(summary.count("0 verified tool results"), 2)
+        self.assertNotIn("location", summary)
 
     def test_no_false_green(self):
-        for phase, stages, result in (
-            ("route", "11111", "neutral"),
-            ("preflight", "", "neutral"),
-            ("proposal", "", "neutral"),
-            ("model", "", "failure"),
-            ("proposal", "10000", "failure"),
-            ("proposal", "mismatch", "failure"),
+        for phase, result in (
+            ("route", "neutral"),
+            ("preflight", "neutral"),
+            ("continue", "neutral"),
+            ("model", "failure"),
+            ("diverged", "failure"),
         ):
-            receipt = workflow.report(
-                dict(
-                    self.env,
-                    PHASE=phase,
-                    STAGES=stages,
-                    PROBE=broker.REVIEWED,
-                    ATTEMPTS="3",
-                    TOOLS="location,context,legal_actions",
-                ),
-                HEAD,
-            )
+            state = broker.start()
+            state["phase"] = phase
+            receipt = workflow.report(dict(self.env, STAGES="111111"), HEAD, state)
             self.assertEqual(receipt["conclusion"], result)
             self.assertNotIn("rolled", receipt["output"]["summary"])
 
@@ -360,17 +451,27 @@ class WorkflowTests(TestCase):
         data = yaml.load(FLOW.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(data["on"], {"workflow_run": {"workflows": ["Test"], "types": ["completed"]}})
         self.assertEqual(data["permissions"], {})
-        self.assertEqual(set(data["jobs"]), {"probe", "infer", "replay", "report"})
+        self.assertEqual(len(data["jobs"]), 11)
         for name, job in data["jobs"].items():
+            api = name.startswith("api")
             self.assertEqual(job["runs-on"], "ubuntu-24.04")
-            self.assertEqual("environment" in job, name == "infer")
-            self.assertEqual("secrets." in str(job), name == "infer")
+            self.assertEqual("environment" in job, api)
+            self.assertEqual("secrets." in str(job), api)
             self.assertEqual("write" in job["permissions"].values(), name == "report")
+            if api:
+                step = int(name[-1])
+                previous = f"api{step-1}" if step > 1 else "select"
+                self.assertIn(f"needs.{previous}.outputs.state", job["env"]["STATE"])
+                self.assertIn(f"needs.bot{step}.outputs.packet", job["env"]["PACKET"])
+                self.assertEqual(job["env"]["STATE"], data["jobs"][f"bot{step}"]["env"]["STATE"])
+            for dependency, key in re.findall(r"needs\.([a-z0-9]+)\.outputs\.([a-z]+)", str(job)):
+                self.assertIn(dependency, job["needs"])
+                self.assertIn(key, data["jobs"][dependency]["outputs"])
             for step in job["steps"]:
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"^actions/checkout@[a-f0-9]{40}$")
                     self.assertEqual(step["with"]["persist-credentials"], "false")
-                    if name in ("infer", "report"):
+                    if api or name in ("select", "report"):
                         self.assertEqual(step["with"]["ref"], "${{ github.sha }}")
                 if "run" in step:
                     self.assertNotIn("${{", step["run"])

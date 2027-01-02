@@ -1,63 +1,74 @@
-# ADR 0006 — Synthetic model advisory in GitHub Actions
+# ADR 0006 — Paired synthetic API trial in GitHub Actions
 
-**Proposed. Requires human review and separate approval for external processing.**
-Merging leaves the provider disabled. The [runbook](../M5_MODEL_ACCEPTANCE.md#actions-advisory)
-covers activation and rollback. The local operator gate, release approval and mandatory
-CI retain their existing requirements.
+**Proposed. Human review and separate approval for external processing are required.**
+Merging leaves the advisory disabled. The [runbook](../M5_MODEL_ACCEPTANCE.md#actions-advisory)
+covers activation and rollback. The bot operator chooses a compatible tool-capable
+API. Local hosting is on hold. OpenRouter is one optional free trial route,
+isolated from the application.
 
 ## Decision
 
-Use the completion of the existing Test workflow as a notification. The
-[advisory workflow](../../.github/workflows/m5-model-check.yml) comes from protected
-default branch `main`. Treat the triggering workflow, its results, files, branch
-names, candidate and provider as untrusted. Resolve a single current same-repository
-PR using GitHub metadata. Validate the upstream workflow ID and path, repository ID
-and name, branch protection, current default revision, event, base, head and changed
-paths. Use separate disposable GitHub-hosted jobs.
+Use the completion of Test as a notification. The [workflow](../../.github/workflows/m5-model-check.yml)
+comes from protected default branch `main`. Treat the triggering workflow, its
+results, PR code and provider as untrusted. Resolve a single current internal PR
+using GitHub metadata. Check the workflow ID and path, repository ID and name,
+branch protection, default revision, event, base and head. Only keyless selection
+reads the changed paths. Pin every checkout to a commit. Use separate disposable
+GitHub-hosted jobs in one workflow run.
 
-1. **Probe** builds the existing pinned self-host image from main. Run the exact
-   PR head with main's harness and driver in a non-root container with no network,
-   capabilities, credentials, runner command files, Docker socket or writable
-   checkout. Its only return value is a bounded digest of the initial request and
-   five read arguments and results. The scripted probe must also pass the
-   registered command trial. A digest match authorizes no PR-supplied bytes.
-2. **Infer** checks out only trusted main code at the triggering default SHA. Only
-   its isolated Python step can use the environment key. The standard-library
-   [broker](../../scripts/model_check/broker.py) verifies the digest against both
-   a reviewed constant and a [committed synthetic catalog](../../scripts/model_check/bookshelf.spec.json).
-   It constructs every outbound message from that catalog. The model can choose
-   the order and grouping of a finite set of reads. Only exact reviewed arguments,
-   with equivalent default paging and action group, and an exact issued proposal
-   are supported. Normalize call IDs. Discard free text and reasoning. Repeat
-   identity and route checks before completion attempts. There is no PR checkout,
-   application import, package install, cache, artifact, dynamic shell or write
-   token in this job.
-3. **Replay** on another keyless runner passes only request digests, read names
-   and usage counters to the container. A final empty read list represents the
-   validated proposal. Rebuild typed responses and compare every actual candidate
-   request, including prior tool results and remaining token budget, before
-   releasing its response. Require exact consumption. The model requests an
-   inspection by selecting an issued action. Avrae owns legality, whether a roll
-   is required and the outcome after synthetic player confirmation.
-4. **Report** rechecks identity and creates a single check on the exact head using
-   only validated counts, names, stage flags and fixed descriptions. Only this
-   main-only job receives `checks: write`. No comments or issue writes.
+Submit the same held-out action in two independent copies of a saved study.
+The only change to the scenario is the second visible feature, a painted
+astrolabe or a pine bookshelf. The oak bookshelf remains. The player has not
+identified a specific shelf. Require a model-selected inspection in the first
+case and a model-selected target clarification in the second. The model can
+choose the order and grouping of reads. Neither the bot nor the broker supplies
+a prescribed next tool, result, decision or narration.
 
-## Tradeoffs and trust
+1. **Keyless bot job.** Build the self-host image from main. Run the actual PR
+   application with main's harness in a non-root container without network,
+   credentials, capabilities, Docker socket, runner command files or a writable
+   checkout. Start from the same disposable save on each turn. Reapply only
+   previous provider responses after matching every earlier request digest.
+   Stop at the next transport call. Emit the complete request digest and the
+   actual filtered tool result strings from Avrae. Discard stderr. Validate
+   bounded stdout outside the container before emitting a job output.
+2. **Protected API job.** A fresh main-only runner receives prior validated
+   decisions directly from the preceding API job, independently of the bot.
+   The [stdlib broker](../../scripts/model_check/broker.py) validates both
+   active requests before calling either provider turn. The [reviewed file](../../scripts/model_check/bookshelf.spec.json)
+   holds the immutable first request and exact SHA-256 allowlists for synthetic
+   results. It contains no tool result bodies. Check the case, tool, issued
+   references, canonical result bytes, call sequence, budget, prior and current
+   request digests. Assemble the matching wire body with the supplied results
+   and add only the fixed provider policy. Missing, modified or crossed results
+   prevent the call. Only the isolated exchange step can use the environment
+   key. No PR checkout, dependencies, cache, artifact or write token here.
+3. **Continue.** Make at most one completion request per unfinished case per
+   round. Normalize wire IDs and retain only validated typed calls or decisions,
+   usage, digests and timing. Drop free text and reasoning. The next bot job
+   executes those calls using the registered command. An early final decision
+   stops that case. After four rounds, incomplete or identical decisions fail.
+4. **Finish and report.** A fresh keyless job consumes the complete transcripts
+   and checks the actual confirmation, journal, roll, private and public outputs,
+   duplicate denial and no-write clarification. Replaying a transcript alone
+   cannot produce a passing report. Only a main-only writer has `checks: write`.
+   Revalidate identity and publish a single check bound to the original SHA
+   using counts, tool names, timing, assertion flags and fixed descriptions.
 
-A key inside a PR process would be readable by candidate code and dependencies.
-Replaying a finite catalog avoids sharing a runner or exposing an arbitrary
-prompt relay. A changed prompt or tool shape requires separate human review
-of the complete payload, source rights and digest on main. Never automatically
-refresh either from a PR. Replaying after inference can spend free quota before
-a later divergence is detected. Network latency and expiration during a real
-conversation are outside this test.
+## Trust and tradeoffs
 
-GitHub, protected main, pinned checkout, runner isolation and trusted dependencies
-remain prerequisites. Review **all** workflows able to target main and enforce
-the environment's branch policy independently. Workflow conditions alone cannot
-protect a repository secret. A malicious candidate can fabricate its own test
-results, but cannot select an outbound payload, read the key or write a check
-through its container. The check provides advisory evidence of a synthetic replay.
-It cannot attest to candidate integrity. A PR update can race an HTTP request.
-Recheck before sending and publishing and bind evidence to the original SHA.
+A PR process with a key could read it. Prepared results would hide regressions
+in candidate retrieval. Recreating the session at each boundary avoids shared
+runner state while letting the next model call consume actual candidate reads.
+This adds startup time. It does not exercise live conversation latency, real
+Discord, deployment, or an arbitrary operator endpoint. Review any prompt,
+schema or tool disclosure change and its hashes on main before activation.
+Never update the allowlist automatically from PR output.
+
+GitHub, protected main, pinned checkout, runner isolation and reviewed
+dependencies are prerequisites. Audit every workflow able to target main.
+Restrict the environment separately. A malicious candidate can fabricate test
+observations. It cannot use this container to read the key or send arbitrary
+payloads to the provider. The advisory cannot attest to candidate integrity
+or prove what a model reasoned internally. A PR update can race a request.
+Recheck before sending and publishing and bind evidence to the tested head.

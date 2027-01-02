@@ -84,52 +84,82 @@ refer to results returned to the provider, counted once per wire call ID.
 
 ## Actions advisory
 
-**Disabled by default. No hosted inference verified.** [ADR 0006](decisions/0006-actions-model-advisory.md)
-proposes a separate check for one held-out `spines` trial. GitHub-hosted runners
-supply the entire runtime. No Discord account, live campaign, service database,
-operator machine, model server or third-party secret manager is involved.
+**Disabled by default. Real API and Discord NOT VERIFIED.** [ADR 0006](decisions/0006-actions-model-advisory.md)
+proposes a paired `spines` trial on GitHub-hosted runners. Local hosting is
+on hold. The operator brings a compatible tool-capable chat API, model and
+credential. Players never configure them. The optional free OpenRouter check
+uses the same `ChatCompletions` transport seam and has its own trusted
+transport. It does not enable a bot integration, require a local server or
+certify any operator's deployment.
 
-Run the offline tests from the root with the existing Python 3.10 dependencies.
+On a revision with the operator API adapter, the keyless driver exercises
+`bind_runtime`, synthetic scope configuration and request serialization.
+It substitutes a harmless marker for key loading and intercepts the HTTP
+exchange before any socket can open. On the independent M5 baseline it uses
+the original injected `post(body)` interface. Once main contains the adapter
+the runner also requires that file in the candidate.
+
+### What the trial observes
+
+Both copies receive the identical unfamiliar player request through registered
+`/avrae-dm`. Each includes an independent second channel with the same player
+and its own earned clue. Change only the second party-visible study feature.
+The resulting scoped location responses differ in one label.
+
+| Case | Required observed behavior |
+| --- | --- |
+| `spines-one` · oak shelf and painted astrolabe | The model requests location, dependent shelf context and legal actions, then proposes the issued inspection. Only synthetic player confirmation authorizes resolution. Avrae must record one fixed Investigation 18 + 0 against DC 14, an earned private clue and no invented latch. Check the party fact, peer and other-channel privacy and duplicate denial. |
+| `spines-two` · oak and pine shelves | The model reads the changed location and requests target clarification. Require private clarification with no action button, party message, roll or mutation. Repeating the inspection decision fails even if a deterministic guard would have prevented it. |
+
+For each unfinished case a keyless bot job runs to the next request. It
+reapplies only the already observed provider responses on a fresh save,
+checking every request along the way. A separate trusted job must receive
+the actual candidate tool data and validate both active requests before any
+new completion. There is no catalog of prepared results or scripted selection
+in the hosted path. Only location, one focused context, adventure, exact-ID
+rules and legal actions are supported, each at most once. Additional valid
+tool strategies can fall outside this narrow trial.
+
+From a clean Python 3.10 checkout run the offline commands below.
 
 ```sh
 python -m unittest tests.unit.managed_model_check_test
 python -m tests.unit.model_acceptance
 ```
 
-The [tests](../tests/unit/managed_model_check_test.py) exercise the registered
-slash command, synthetic host and player buttons, model-selected read order
-with a stub, exact replay, a missing context read and changed request digest.
-They also check workflow structure, permissions, forged or stale identity,
-quota, pricing, capabilities, redirects, malformed responses and check output.
-The [driver](../scripts/model_check/candidate.py) fixes only synthetic job IDs,
-creation time, tool handles and the existing die. The PR's application runs
-against main's test suite and dependency lock. Dependency changes need their
-own CI. The probe is scripted. Only a subsequent successful provider exchange
-and matching independent replay can produce a model check pass.
+[Offline tests](../tests/unit/managed_model_check_test.py) use a transport
+double and mocked GitHub metadata. They cover changed decisions, a model
+ignoring context, swapped or altered results, injected fields, request drift,
+workflow permissions, stale identity, cost, quota and malformed responses.
+The [driver](../scripts/model_check/candidate.py) fixes synthetic staging IDs,
+time, opaque references and the die. The existing four-phrasing suite remains
+a scripted regression. Neither offline success nor isolated transcript replay
+counts as API evidence. The paired check covers one held-out phrasing. Full
+operator acceptance still needs the other cases, controls and independently
+verified invocation counts. Live Discord requires separate approval.
 
 ### Reading the PR
 
-Look for **M5 synthetic model advisory** on the displayed 40-character head.
-Follow its run link and verify the protected main workflow and SHA. The Test
-workflow and the green completion of an Actions job alone prove nothing about
-a model. A skipped, missing, cancelled, stale or superseded check is untested.
+Look for **M5 synthetic model advisory** on the exact 40-character PR head.
+Verify the run link and protected workflow revision. Missing, cancelled,
+skipped or stale checks are untested. Job completion alone is insufficient.
 
 | Check | Meaning |
 | --- | --- |
-| PASS / success | The model requested location, dependent context and legal actions, proposed the issued bookshelf inspection and the candidate matched every request. All five trial assertions passed, including the confirmed fixed Investigation roll, private clue, public disclosure and duplicate denial. |
-| FAIL / failure | A verified route gave an unsupported decision or exhausted the interaction budget, or candidate replay diverged or failed a trial assertion. A valid choice outside this narrow catalog can fail. |
-| NOT TESTED / neutral | No usable exchange or replay, such as fixture drift, missing configuration, unknown quota, no proven free endpoint, rate limiting, unavailable runner or unverified response identity or cost. |
+| PASS / success | Both actual API decisions and all six command assertions passed on the same SHA. |
+| FAIL / failure | An unsupported model response, identical or inappropriate decisions, divergence, or a failed assertion. |
+| NOT TESTED / neutral | Missing exchange or runner evidence, unavailable configuration, quota or route, rate limiting, unverified identity, usage or price. |
 
-The summary lists validated model reads in order, attempted completion posts
-and observed stages. Only an executed, verified check warrants a roll claim.
-No ability modifier, DC or roll total comes from the model. The probe and the
-deterministic reference also use disposable saves. Their rolls are separate.
-Never publish prompts, completions, exception text, headers or user data.
+Report only the head, case IDs, approved model, recorded POST attempts,
+validated responses, aggregate completion time, sanitized tool names and
+assertions. Attempts include a timeout. An interrupted runner can lose counts.
+Reconcile with the provider independently. Exclude credentials, headers,
+endpoint details, player identifiers, prompts and raw responses from reports.
 
 ### Bootstrap and activation after approval
 
 1. Keep `M5_MODEL_CHECK` unset. Review the full workflow, controller, synthetic
-   catalog and decision on the feature PR into `release/m5`. Follow the existing
+   request, result allowlist and decision on the feature PR into `release/m5`. Follow the existing
    release process and Clarence's approval for the combined release to protected
    default `main`. Verify the merged files and required `test`, `build` and
    `selfhost` checks. Keep this advisory optional. The release branch alone
@@ -150,7 +180,7 @@ Never publish prompts, completions, exception text, headers or user data.
    conditions hold. This records the quota assumption. Dollar usage cannot
    measure free request counts.
 4. In **Settings → Secrets and variables → Actions → Variables**, add repository
-   variable `M5_MODEL_CHECK` with exact value `enabled-v1` last. Exercise one
+   variable `M5_MODEL_CHECK` with exact value `paired-v2` last. Exercise one
    controlled same-repo PR changing a relevant path, verify the head, read
    order, request count and actual free usage independently. Disable on any
    discrepancy. The switch applies to all eligible new events immediately.
@@ -163,10 +193,10 @@ ambiguous associations, incomplete lists (including over 100 files)
 and previously reported heads are skipped. A new eligible head is needed to
 run again. There is no dispatch, approval button or automatic retry.
 
-Reserve four posts for each non-skipped workflow run, including failures and
+Reserve eight posts for both cases together per non-skipped workflow run, including failures and
 cancellations. Require a complete GitHub history page for the last 25 hours,
-the current first attempt under 30 minutes old, at most ten reserved runs
-and at most four concurrent or just-completed runs in the last minute. Keep
+the current first attempt under 50 minutes old, at most five reserved runs
+and at most two concurrent or just-completed runs in the last minute. Keep
 that history intact. This is conservative local accounting. Provider limits
 can change and GitHub records can lag. Disable if exclusivity or history
 cannot be guaranteed.
@@ -179,7 +209,7 @@ Pin that endpoint only, require parameters and zero maximum prices. No
 fallback, redirect, alternate model, router selection or retry. Require
 matching response model and provider, zero cost, no BYOK and consistent
 positive usage counters. Four rounds, 1,024 completion tokens and 16,384
-total tokens maximum. Live metadata, schema compatibility, inference and
+total tokens maximum per case. Live metadata, schema compatibility, inference and
 hosted permissions remain unverified.
 
 ### Rollback
@@ -195,14 +225,16 @@ storage, mandatory check or deployment changes are required.
 
 Obtain separate operator approval for the exact reviewed commit, runtime,
 transport and isolated disposable environment **before connecting anything**.
-Use a dedicated local process without an external route or real key. Keep
-shared authentication enabled. If required, only an approved transport
-may read a dedicated short-lived least-privilege credential from a protected
-runtime file. Never pass it in arguments, model fields or prompts. Disable
+Local hosting is on hold. For an approved trial the bot operator selects
+one compatible API and model. Limit egress to that endpoint, preserve
+authentication and use only approved synthetic data. Only the trusted
+transport may read a dedicated short-lived least-privilege credential
+from protected runtime storage. Never pass it in arguments, model fields or prompts. Disable
 payload logging, request tracing and exception dumps at both ends.
 
-A future operator supplies a separately reviewed async `post(body) -> str`
-in a private driver outside Git. Pin the local destination and model there.
+For the separate broader suite, a trusted operator driver can supply the
+reviewed async `post(body) -> str` adapter. Pin the destination and model.
+Never use that in-process driver with PR code or credentials in PR jobs.
 Use the [existing wire contract and budgets](M5_TOOL_PROVIDER.md#wire-profile-and-limits),
 including simultaneous tools and schema response format, usage counters,
 cancellation, pre-inference token checks and bounded reads. No retry,
@@ -223,7 +255,7 @@ once per suite. Invalid, timeout and missing controls remain local and their
 posts are excluded from the operator's `provider_posts`. Missing configuration
 returns zero posts and no passing totals. The harness never certifies a
 real model. Compare transport attempts and timings to independently observed
-inference counts on the pinned process. Inspect local diagnostics and the
+inference counts on the approved service. Inspect local diagnostics and the
 allowlisted JSON with a harmless marker before sharing. Hold verification
 on discrepancies, skipped checks, disclosure, missing provenance or any
 failure. Report only the revision, case IDs, counts, timings, tool names,
@@ -233,6 +265,6 @@ Integrated evidence and live Discord remain separate gates.
 
 The harness closes bots, restores patches, discards rows and removes the
 temporary original volume on context exit. After any approved operator run,
-close the transport, stop the disposable process, revoke test access and
+close the transport, stop the disposable runtime, revoke test access and
 discard its temporary storage and diagnostics under the approved retention
 policy. Retain only reviewed safe evidence. Never touch campaign storage.

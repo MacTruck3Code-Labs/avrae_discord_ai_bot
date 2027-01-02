@@ -71,7 +71,7 @@ def identity(env, event, get, *, select=False):
     require(env["GITHUB_EVENT_NAME"] == "workflow_run" and env["GITHUB_RUN_ATTEMPT"] == "1")
     require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main")
     require(env["GITHUB_WORKFLOW_REF"] == f"{REPO}/.github/workflows/{WORKFLOW}@refs/heads/main")
-    require(env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"] and env["M5_ENABLED"] == "enabled-v1")
+    require(env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"] and env["M5_ENABLED"] == "paired-v2")
     require(event["action"] == "completed" and repository(event["repository"]))
     require(event["repository"]["default_branch"] == "main")
     main = get("branches/main")
@@ -105,7 +105,7 @@ def identity(env, event, get, *, select=False):
 
 
 def quota(get, run_id, now):
-    # Reserve four attempts even for failed or cancelled runs. Include an hour
+    # Reserve eight attempts even for failed or cancelled runs. Include an hour
     # of margin for scheduling and execution. Never rely on a dollar balance.
     start = (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
     page = get(f"actions/workflows/{WORKFLOW}/runs?event=workflow_run&created=%3E%3D{start}&per_page=100")
@@ -113,14 +113,14 @@ def quota(get, run_id, now):
     require(len(runs) == page["total_count"] <= 100)
     (current,) = [r for r in runs if r["id"] == run_id]
     created = datetime.strptime(current["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    require(timedelta(0) <= now - created < timedelta(minutes=30))
+    require(timedelta(0) <= now - created < timedelta(minutes=50))
     require(current["run_attempt"] == 1 and current["status"] == "in_progress")
     reserved = [r for r in runs if r["conclusion"] != "skipped" or r["run_attempt"] != 1]
-    require(len(reserved) <= 10 and current in reserved)
+    require(len(reserved) <= 5 and current in reserved)
     # Every concurrent run and any that just finished could still occupy
-    # four slots in this rolling minute. Missing timestamps fail closed.
+    # eight slots in this rolling minute. Missing timestamps fail closed.
     cutoff = (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    require(sum(r["status"] != "completed" or r["updated_at"] >= cutoff for r in reserved) <= 4)
+    require(sum(r["status"] != "completed" or r["updated_at"] >= cutoff for r in reserved) <= 2)
 
 
 def output(**values):
@@ -130,48 +130,61 @@ def output(**values):
             print(f"{key}={value}", file=stream)
 
 
-def report(env, sha):
-    phase = env.get("PHASE")
-    stages = env.get("STAGES", "")
-    tools = env.get("TOOLS", "")
-    attempts = env.get("ATTEMPTS", "")
-    require(
-        not tools
-        or all(name in ("location", "context", "rules", "adventure", "legal_actions") for name in tools.split(","))
-    )
-    require(attempts in ("", "0", "1", "2", "3", "4"))
-    result, note = "NOT TESTED", "No verified provider exchange or candidate replay."
-    if env.get("PROBE") != broker.REVIEWED:
-        note = "Offline fixture unavailable or different from reviewed synthetic data."
-    elif phase == "model":
-        result, note = "FAIL", "The model did not return a supported sequence and proposal within budget."
-    elif phase == "preflight":
-        note = "Free route, capabilities, quota, identity or activation unverified."
-    elif phase == "route":
-        note = "Provider unavailable or response identity, usage or cost unverified."
-    elif phase == "proposal" and attempts in ("2", "3", "4") and "legal_actions" in tools.split(","):
-        note = "Model proposed the issued bookshelf inspection. Candidate replay incomplete."
-        if stages == "mismatch":
-            result, note = "FAIL", "Model proposed inspection. Candidate request sequence diverged."
-        elif re.fullmatch("[01]{5}", stages):
-            reads = tools.split(",")
-            complete = "location" in reads and "context" in reads and reads.index("location") < reads.index("context")
-            result = "PASS" if stages == "11111" and complete and int(attempts) >= 3 else "FAIL"
-            note = "Model proposed inspection. "
-            note += " · ".join(
-                f"{name} {'ok' if flag == '1' else 'unverified'}"
-                for name, flag in zip(
-                    ("Invocation", "retrieval", "execution", "disclosure", "duplicate denial"), stages
-                )
+def filter_candidate(state, step, raw):
+    """Untrusted stdout may never become a runner command, unchecked job output or log."""
+    require(0 < len(raw) <= 32768)
+    data = broker.decode(raw)
+    if step == 5:
+        require(state["phase"] == "complete" and broker.paired(state["trials"]))
+        require(data.keys() == set(broker.CASES))
+        require(re.fullmatch("[01]{5}", data["one"]) and re.fullmatch("[01]", data["two"]))
+        return data["one"] + data["two"]
+    broker.validate(state, data, step)
+    return broker.encode(data)
+
+
+def report(env, sha, state):
+    trials = state["trials"]
+    phase, stages = state["phase"], env.get("STAGES", "")
+    attempts, ms = state["attempts"], state["ms"]
+    require(type(attempts) is int and 0 <= attempts <= 8 and type(ms) is int and ms >= 0)
+    result = "NOT TESTED"
+    notes = {
+        "continue": "Missing candidate or protected step.",
+        "preflight": "Free route, identity, capabilities, quota or activation unverified.",
+        "route": "Provider unreachable or response identity, usage or cost unverified.",
+        "model": "Unsupported decision, exhausted budget or no appropriate change between rooms.",
+        "diverged": "Candidate request or disclosure did not match the approved trial.",
+        "complete": "Missing candidate confirmation or audience evidence.",
+    }
+    note = notes[phase]
+    if phase in ("diverged", "model") or stages == "rejected":
+        result = "FAIL"
+    elif phase == "complete" and re.fullmatch("[01]{6}", stages):
+        require(broker.paired(trials) and attempts == sum(map(len, trials.values())))
+        result = "PASS" if stages == "111111" else "FAIL"
+        note = "One shelf · model proposed inspection. "
+        note += " · ".join(
+            f"{name} {'ok' if flag == '1' else 'unverified'}"
+            for name, flag in zip(
+                ("invocation", "retrieval", "execution", "disclosure", "duplicate denial"), stages[:5]
             )
-            if stages[2] == "1":
-                note += ". Synthetic confirmation. Avrae rolled Investigation once, fixed 18 + 0 vs DC 14, success."
+        )
+        if stages[2] == "1":
+            note += ". Confirmed, one fixed Investigation 18 + 0 vs DC 14, success."
+        note += "\n\nTwo shelves · model requested clarification. "
+        note += "Private delivery, no roll or state change." if stages[5] == "1" else "Delivery or state unverified."
     summary = (
-        f"PR head `{sha}` · registered `/avrae-dm` · synthetic Discord and campaign · spines\n\n"
-        f"Configured `{broker.MODEL}` / `{broker.TAG}` · POST attempts {attempts or 'unknown'} · "
-        f"validated model reads in order · {tools or 'none observed'}\n\n{note}\n\n"
-        "Advisory replay only. No live Discord or operator acceptance."
+        f"PR head `{sha}` · registered `/avrae-dm` · synthetic Discord and campaigns · spines\n\n"
+        f"Configured `{broker.MODEL}` · recorded POST attempts {attempts} · completion time {ms} ms\n\n"
     )
+    for case in broker.CASES:
+        # A final tool request without a validated follow-up is not evidence of a read.
+        names = broker.tools(trials[case][:-1])
+        require(set(names) <= {"location", "context", "rules", "adventure", "legal_actions"})
+        summary += f"spines-{case} · {len(trials[case])} validated responses · {len(names)} verified tool results"
+        summary += f" · {', '.join(names)}\n\n" if names else "\n\n"
+    summary += note + "\n\nPaired advisory only. No live Discord or full operator acceptance."
     return {
         "name": CHECK,
         "head_sha": sha,
@@ -184,30 +197,36 @@ def report(env, sha):
 
 def main(mode):
     env = os.environ
+    if mode == "filter":
+        try:
+            packet = filter_candidate(broker.decode(env["STATE"]), int(env["TURN"]), sys.stdin.buffer.read(32769))
+        except Exception:
+            packet = "rejected"
+        output(packet=packet)
+        return
+
     event = broker.decode(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
 
     def current():
-        sha = identity(env, event, github)
-        require(sha == env["PR_HEAD"])
-        return sha
+        require(identity(env, event, github) == env["PR_HEAD"])
 
     if mode == "select":
-        output(sha=identity(env, event, github, select=True))
-    elif mode == "infer":
-        exchange = broker.Exchange()
+        output(sha=identity(env, event, github, select=True), state=broker.encode(broker.start()))
+        return
+    state = broker.decode(env["STATE"])
+    if mode == "infer":
         try:
             require(env["M5_ACCOUNT"] == ACCOUNT and env["OPENROUTER_API_KEY"])
             quota(github, int(env["GITHUB_RUN_ID"]), datetime.now(timezone.utc))
-            exchange.run(env["PROBE"], openrouter, current)
-        finally:
-            output(
-                phase=exchange.reason,
-                tools=",".join(exchange.tools),
-                attempts=exchange.attempts,
-                turns=broker.encode(exchange.turns) if exchange.reason == "proposal" else "",
-            )
+            packets = broker.decode(env["PACKET"])
+            broker.advance(state, packets, int(env["TURN"]), openrouter, current)
+        except Exception:
+            if state["phase"] == "continue":
+                state["phase"] = "diverged" if env.get("PACKET") == "rejected" else "preflight"
+        output(phase=state["phase"], state=broker.encode(state))
     elif mode == "report":
-        github("check-runs", report(env, current()))
+        current()
+        github("check-runs", report(env, env["PR_HEAD"], state))
     else:
         raise ValueError("unknown mode")
 
@@ -216,6 +235,5 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
-        # No exception text, URLs, environment dumps, raw completions or PR-controlled annotations.
         print("Advisory stopped. No verified pass.")
-        sys.exit(1 if sys.argv[1] == "report" else 0)
+        sys.exit(0 if sys.argv[1] == "select" else 1)

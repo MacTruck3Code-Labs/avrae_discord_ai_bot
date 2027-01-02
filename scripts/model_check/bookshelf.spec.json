@@ -27,11 +27,22 @@
       {"function": {"description": "Use group world for room actions, movement for charted routes. Propose only an issued action_ref.", "name": "legal_actions", "parameters": {"additionalProperties": false, "description": "Base for caller-defined JSON objects, including the final response.", "properties": {"group": {"default": "actions", "enum": ["actions", "movement", "world"], "title": "Group", "type": "string"}, "offset": {"default": 0, "maximum": 65535, "minimum": 0, "title": "Offset", "type": "integer"}}, "title": "Actions", "type": "object"}}, "type": "function"}
     ]
   },
-  "reads": {
-    "location": {"arguments": {}, "result": {"audience": "owner", "edition": "2014", "entries": [{"distance_ft": 10, "label": "Oak bookshelf", "ref": "000000000000000000000011"}, {"distance_ft": 15, "label": "Painted astrolabe", "ref": "000000000000000000000012"}], "location_ref": "000000000000000000000021", "next_offset": null, "release_ref": "000000000000000000000001", "revision": 3, "source": "scene", "status": "ok"}},
-    "context": {"arguments": {"location_ref": "000000000000000000000021", "subject_ref": "000000000000000000000011"}, "result": {"audience": "owner", "citation": {"definition_id": "inspection:cell:2:1", "layer": "specific", "page": 1, "source_id": "adventure", "source_revision": "e86019f6ca63f4f5bb9763d07def04ec99e03de92b103d2bc9415ffb8363e94b", "title": "Investigation", "version": "e86019f6ca63f4f5bb9763d07def04ec99e03de92b103d2bc9415ffb8363e94b"}, "edition": "2014", "entries": [], "location_ref": "000000000000000000000021", "next_offset": null, "release_ref": "000000000000000000000001", "revision": 3, "source": "scene", "status": "ok", "subject": {"distance_ft": 10, "label": "Oak bookshelf", "ref": "000000000000000000000011"}}},
-    "adventure": {"arguments": {"location_ref": "000000000000000000000021"}, "result": {"audience": "owner", "door_open": false, "edition": "2014", "elapsed_minutes": 0, "entries": [{"cell": [2, 1], "label": "Oak bookshelf"}, {"cell": [3, 2], "label": "Painted astrolabe"}], "location_ref": "000000000000000000000021", "next_offset": null, "release_ref": "000000000000000000000001", "revision": 3, "source": "adventure", "status": "ok", "version_ref": "000000000000000000000031"}},
-    "rules": {"arguments": {"mode": "id", "query": "inspection:cell:2:1"}, "result": {"audience": "owner", "edition": "2014", "entries": [{"definition_id": "inspection:cell:2:1", "layer": "specific", "page": 1, "source_id": "adventure", "source_revision": "e86019f6ca63f4f5bb9763d07def04ec99e03de92b103d2bc9415ffb8363e94b", "title": "Investigation", "version": "e86019f6ca63f4f5bb9763d07def04ec99e03de92b103d2bc9415ffb8363e94b"}], "next_offset": null, "release_ref": "000000000000000000000001", "revision": 3, "source": "player_catalog", "status": "ok"}},
-    "legal_actions": {"arguments": {}, "result": {"audience": "owner", "edition": "2014", "entries": [{"action_ref": "000000000000000000000041", "item_ref": null, "kind": "explore", "label": "Explore", "target_label": "Oak bookshelf", "target_ref": "000000000000000000000011"}], "next_offset": null, "release_ref": "000000000000000000000001", "revision": 3, "source": "preflight", "status": "ok"}}
+  "result_sha256": {
+    "one": {
+      "location": "2d390fcf5eceee6dda54d3411529d472d67d52e848b90ac39b487138c779232c",
+      "context": "db25ae69ce0b9db52d2a159eed171199fd507813a82661120034e7eb31ef9701",
+      "adventure": "542933c74a4e6ff29d1245ddc18ad5fecc629fc5436f769306068c50529b2564",
+      "legal_actions": "ae2048297e472a79cb6a33058f169ec0678e3fc4c6098e13395cabc1178440d8",
+      "rules": "81168d397f00c7a05103b08f86a38180ac8511cbdde3ac56ec176f3e18956d73",
+      "other": "4a238d732ce08ff55746a12e1140ad2f2c5479b962e5026520cdfd4be91670df"
+    },
+    "two": {
+      "location": "6a08439d68b2bd2c07c76f9695e3a02cb1026435f0aebdf486c84e6b30e4d083",
+      "context": "ead380b7a613222791a4d323370d209701aa2e8a7db8eca10cd68e0bf9dab6cc",
+      "adventure": "c866094bc7a82f6fea5e982078ae0aecb2f66ccc89b8f065baa89fbb85826083",
+      "legal_actions": "ae2048297e472a79cb6a33058f169ec0678e3fc4c6098e13395cabc1178440d8",
+      "rules": "5f19fced9a78ab640e57656715992eba619938eb9f8dfe36fbd3f1cc94da2ab8",
+      "other": "1f25bb3af0265f46270e0edcf678a64ce1644cba776c4fc89944b339f0c86afb"
+    }
   }
 }
