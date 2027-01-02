@@ -9,9 +9,9 @@ from ai_dm.integrations import chat_api, provider
 from ai_dm.integrations.tool_calls import ToolLimits, encode
 
 ROOT = "https://openrouter.ai/api/v1"
-MODEL = "z-ai/glm-5.3:free"
-TAG = "decart/fp4"
-PROVIDER = "Decart"
+MODEL = "prime-intellect/intellect-4:free"
+TAG = "primeintellect/mxfp8"
+PROVIDER = "PrimeIntellect"
 PARAMETERS = {"tools", "tool_choice", "structured_outputs", "response_format", "max_tokens", "reasoning"}
 ROUTING = {
     "only": [TAG],
@@ -54,9 +54,10 @@ def _check_route(route):
         if r["provider_name"] == PROVIDER or r["tag"] == TAG or r["tag"].startswith(TAG + "/")
     ]
     require(row["tag"] == TAG and row["provider_name"] == PROVIDER and row.get("model_id") == MODEL)
-    require(type(row["status"]) is int and row["status"] == 0 and row["quantization"] == "fp4")
+    require(type(row["status"]) is int and row["status"] == 0 and row["quantization"] == "mxfp8")
     params = row["supported_parameters"]
-    require(type(params) is list and PARAMETERS <= set(params))
+    require(type(params) is list and all(type(p) is str for p in params) and PARAMETERS <= set(params))
+    require(row["supports_tool_choice"]["auto"] is True)
     require(type(row["context_length"]) is int and row["context_length"] >= 16384)
     for name, minimum in (("max_completion_tokens", 1024), ("max_prompt_tokens", 15360)):
         if row.get(name) is not None:
@@ -148,6 +149,7 @@ class Trial:
         self.scope = scope
         self.attempts = self.validated = self.metadata = self.ms = 0
         self.phase = "setup"
+        self.failure = None
         self.decision = None
         self._seen = set()
         self._input = self._output = self._tokens = 0
@@ -161,6 +163,20 @@ class Trial:
         )
         self.phase = "ready"
 
+    def _http_status(self, status: int):
+        # Only fixed labels cross the transport boundary. Never inspect an error body or Retry-After.
+        if status == 429:
+            self.failure = "http-429"
+        elif status != 200:
+            self.failure = {3: "http-3xx", 4: "http-4xx", 5: "http-5xx"}.get(status // 100, "http-other")
+        elif self.phase == "transport":
+            self.failure = "body-200"
+
+    async def _metadata(self, path, key):
+        self.metadata += 1
+        raw = await chat_api._exchange(ROOT + path, key, None, timeout=5, on_status=self._http_status)
+        return _decode(raw)["data"]
+
     async def exchange(self, body, key):
         require(self.phase == "ready" and self.attempts < self.limits.max_rounds)
         self.phase = "preflight"
@@ -171,31 +187,34 @@ class Trial:
         wire = encode({**body, "provider": ROUTING, "reasoning": {"exclude": True}}).encode()
         self._input += len(wire)
         require(self._input <= self.limits.max_input_bytes)
-        self.metadata += 1
-        info = _decode(await chat_api._exchange(ROOT + "/key", key, None, timeout=5))
-        _check_key(info["data"])
-        self.metadata += 1
-        endpoints = _decode(await chat_api._exchange(ROOT + "/models/" + MODEL + "/endpoints", key, None, timeout=5))
-        _check_route(endpoints["data"])
+        _check_key(await self._metadata("/key", key))
+        _check_route(await self._metadata("/models/" + MODEL + "/endpoints", key))
 
+        self.failure = "no-status"
         self.phase = "transport"
         self.attempts += 1
         start = monotonic()
         try:
-            raw = await chat_api._exchange(ROOT + "/chat/completions", key, wire, timeout=18)
+            raw = await chat_api._exchange(
+                ROOT + "/chat/completions", key, wire, timeout=18, on_status=self._http_status
+            )
         finally:
             self.ms += round(1000 * (monotonic() - start))
         self._output += len(raw.encode())
         require(self._output <= self.limits.max_output_bytes)
+        self.failure = "schema-200"
         response = _decode(raw)
+        self.failure = "identity-200"
         require(response.pop("provider") == PROVIDER and response.pop("provider_tag", TAG) == TAG)
         require(response["model"] == MODEL and response["object"] == "chat.completion")
         require(re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", response["id"]) and response["id"] not in self._seen)
         self._seen.add(response["id"])
         require(type(response["created"]) is int and response["created"] > 0)
+        self.failure = "accounting-200"
         total, completion = _accounting(response["usage"])
         self._tokens += total
         require(completion <= body["max_tokens"] and self._tokens <= self.limits.max_total_tokens)
+        self.failure = "schema-200"
         require(type(response["choices"]) is list)
         (choice,) = response["choices"]
         required = {"message", "index", "finish_reason", "native_finish_reason"}
@@ -203,6 +222,7 @@ class Trial:
         provider._check_metadata(response, choice)
         _project(response)
         # Only attribute behavior to the model once the complete provider envelope is understood.
+        self.failure = None
         self.phase = "model"
         if choice["finish_reason"] == "stop":
             self.decision = provider.document(choice["message"]["content"], 4096)["choice"]

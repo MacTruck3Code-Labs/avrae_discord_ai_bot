@@ -77,17 +77,21 @@ back, once each. Other strategies can fail this narrow trial.
 | `spines-one` | Oak shelf and painted astrolabe. Location, dependent shelf context, legal actions and the issued inspection proposal. Private confirmation, one fixed Investigation roll, private clue, public search only and replay denied. |
 | `spines-two` | Replace only the astrolabe label with Pine bookshelf. Read the changed location, choose target clarification and deliver it privately. No button, roll or writes. |
 
-The [profile](../ai_dm/integrations/openrouter_trial.py) pins
-`z-ai/glm-5.3:free` and only `decart/fp4`. Availability is unknown.
+The [direct profile](../ai_dm/integrations/openrouter_trial.py) pins
+`prime-intellect/intellect-4:free` to PrimeIntellect's `primeintellect/mxfp8`
+route. This replaces the previous pin for this trial alone. Keep the
+separate advisory disabled. Availability and capacity are unknown.
 Before **each** inference, check [key metadata](https://openrouter.ai/docs/api-reference/limits)
 and the [model endpoints](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)
 for a free account, no recorded spending, a unique active matching route,
-zero prices and the required parameters. Require [exact routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+zero prices and the required parameters. Require explicit
+`supports_tool_choice.auto` support as well as `tool_choice` in the parameter
+list. Require [exact routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 with fallback disabled, parameter support and zero price caps.
 Check the returned provider, model, usage, non-BYOK flag and zero cost.
 
 **Pricing interpretation requires human review before acceptance.**
-For this pinned text route, require the exact endpoint model ID and FP4
+For this pinned text route, require the exact endpoint model ID and MXFP8
 quantization. The [pricing guide](https://openrouter.ai/docs/guides/overview/models#pricing)
 and [routing caps](https://openrouter.ai/docs/guides/routing/provider-selection#max-price)
 distinguish an absent flat `request` fee from token charges. Accept that
@@ -134,6 +138,17 @@ model decision, invalid tool arguments or a failed command assertion.
 unsupported response formats and missing or incomplete evidence. Missing, skipped,
 cancelled or stale runs count as untested even if the UI is green.
 Stop on the first failure. Never rerun or switch providers automatically.
+
+**HTTP 429** in the GitHub summary means a metadata GET (`preflight`)
+or inference POST (`transport`) received that status. It counts as
+**NOT TESTED**. It does not identify the source or cause of the limit.
+Ignore retry instructions. A new trial requires separate approval.
+
+Other HTTP failures use `http-3xx`, `http-4xx`, `http-5xx` or `http-other`.
+For a POST, `no-status` means no status was observed. A rejected HTTP 200
+reports the last check reached, one of `body-200`, `schema-200`,
+`identity-200` or `accounting-200`. These fixed labels convey no response
+text. Earlier summaries without a label cannot establish which check failed.
 
 Cancel on doubt, revoke the key immediately and remove the environment
 secret, run ID, account attestation and any remaining SHA switch. Confirm
