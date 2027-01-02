@@ -13,6 +13,7 @@ MIME = {
     "md": ("text/markdown", "text/plain"),
     "json": ("application/json",),
     "pack": ("application/json",),
+    "adventure": ("application/json",),
 }
 
 
@@ -26,7 +27,7 @@ def declaration(instruction: str) -> Declaration:
 async def read_attachment(attachment, channel_id: int, kind: str, limit: int) -> bytes:
     # disnake.Attachment.read() buffers an entire response without a byte cap.
     size, filename, url = attachment.size, attachment.filename, attachment.url
-    suffix = "json" if kind == "pack" else kind
+    suffix = "json" if kind in ("pack", "adventure") else kind
     if (
         type(size) is not int
         or not 0 < size <= min(limit, MIB)

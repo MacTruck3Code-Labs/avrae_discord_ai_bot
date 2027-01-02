@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import disnake
 
-from ai_dm import content_views, release_views, source_upload
+from ai_dm import adventure_views, content_views, release_views, source_upload
 from ai_dm.database.setup import Review, Status
 from ai_dm.map_delivery import routed
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole
@@ -111,7 +111,8 @@ async def _library_reply(interaction, service, grant, number, status, *, staged=
         message += (
             "\nOnly upload material you may process locally and share with Discord. "
             "Attach a file with instruction `stage EDITION FORMAT SOURCE_REF local-processing RIGHTS_REF`. "
-            "Use pdf, txt, md, json or pack. Use the private host CLI for manual entries or large files."
+            "Use pdf, txt, md, json, pack or adventure (synthetic JSON). "
+            "Use the private host CLI for manual entries or large files."
         )
         message += "\n" + content_views.HELP
     if await library.recent(grant) != rows:
@@ -144,6 +145,10 @@ async def open_setup(interaction, service, grant, number, instruction, attachmen
 
             job = await service.configuration.library.stage(grant, declaration, read, interaction_id=number)
             return await _library_reply(interaction, service, grant, number, status, staged=job)
+        if (instruction or "").strip().casefold().removesuffix(".") in ("adventures", "show adventures"):
+            return await adventure_views.show(interaction, service, grant, number)
+        if (instruction or "").startswith(("review adventure ", "activate adventure ", "clear adventure ")):
+            return await adventure_views.open_adventure(interaction, service, grant, number, instruction)
         if release_views.accepts(instruction):
             return await release_views.open_release(interaction, service, grant, number, instruction)
         if (instruction or "").strip().startswith(("review synthetic ", "correct synthetic ")):
@@ -244,6 +249,8 @@ class SetupView(disnake.ui.View):
             message = f"Campaign settings saved at revision {updated.revision}." if confirm else "Review cancelled."
             return await private_reply(interaction, message)
 
+        if operation == "Adventures" and _library_enabled(self.grant, status):
+            return await adventure_views.show(interaction, self.service, self.grant, number, control=(self, key))
         if operation in ("Library", "Import status") and _library_enabled(self.grant, status):
             return await _library_reply(interaction, self.service, self.grant, number, status, control=(self, key))
         if operation == "edit":

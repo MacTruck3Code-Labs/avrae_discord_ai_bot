@@ -1,14 +1,16 @@
 """Only trusted services prepare mutations. Discord receives the read-only authority."""
 
-from typing import Literal
+import asyncio
+from typing import TYPE_CHECKING, Literal
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.read_concern import ReadConcern
 from pydantic import ValidationError
 
-from ai_dm import combat, exploration, initiative, refresh
-from ai_dm.database import inventory, interrupts
+from ai_dm import campaign_context, combat, exploration, initiative, mechanics, reactions, refresh
+from ai_dm.database import automation, inventory, interrupts, worlds
+from ai_dm.world import Operation, WorldEntry
 from ai_dm.catalog import Lookup, Reference, references
 from ai_dm.rules import Catalog, verify_catalog
 from ai_dm.reactions import Ticket
@@ -27,12 +29,16 @@ from ai_dm.database.models import (
     Scope,
 )
 from ai_dm.database.schema import Conflict, content_fence, migrate, transaction
-from ai_dm.intent import CombatAction, Drill, EndTurn, Explore, Invocation, Move, Stance
+from ai_dm.intent import AimedAction, AimedInvocation, CombatAction, Drill, EndTurn, Explore, Invocation, Move, Stance
 from ai_dm.narration import Fact, PublicOutcome
 from ai_dm.party_map import Snapshot, project
-from ai_dm.planning import Block
+from ai_dm.planning import Block, ExploreInstance
 from ai_dm.inventory import InventoryEntry, Item, Owner, Request
 from ai_dm.permissions import Actor, Denied, Grant, OperatorRole, authorize
+
+
+if TYPE_CHECKING:
+    from ai_dm.database.adventures import Template
 
 
 def _scene(row: dict | None, fighting: bool) -> combat.Encounter | exploration.Scene:
@@ -64,8 +70,17 @@ def _summaries(
     return entry, private, PublicOutcome(fact, replayed) if fact is not None else None
 
 
-def _request_key(request: CombatAction | Drill | EndTurn | Move | Stance) -> dict:
+# Only the existing deterministic commands and internally bound, reviewed requests can reach play.
+_EXACT = (ExploreInstance, AimedAction, AimedInvocation)
+_RESERVABLE = (*_EXACT, CombatAction, Invocation, EndTurn, Drill, Move, Stance)
+
+
+def _request_key(request: Operation | ExploreInstance | CombatAction | Drill | EndTurn | Move | Stance) -> dict:
+    if isinstance(request, Operation):
+        return {"kind": "world", **request.dict()}
     # Other closed actions have one legal subject per kind. A movement kind alone could authorize another route.
+    if isinstance(request, ExploreInstance):
+        return {"kind": "explore", "instance_id": request.instance_id}
     if isinstance(request, Move):
         return {"kind": request.kind, "path": [leg.dict() for leg in request.path]}
     if isinstance(request, CombatAction):
@@ -132,7 +147,8 @@ class MongoAuthority:
 
 
 class Store:
-    def __init__(self, db: AsyncIOMotorDatabase):
+    def __init__(self, db: AsyncIOMotorDatabase, *, sources: campaign_context.Sources | None = None):
+        self._sources = sources
         self._db = db
         self.authority = MongoAuthority(db)
         self.decisions = interrupts.Decisions(self)
@@ -265,7 +281,7 @@ class Store:
         return campaign, pc
 
     async def lookup_rules(
-        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False
+        self, actor: Actor, expected: Grant, request: Lookup, *, review: bool = False, interaction_id: int | None = None
     ) -> tuple[Reference, ...]:
         if type(review) is not bool or await authorize(self.authority, actor, "setup" if review else "dm") != expected:
             raise Denied()
@@ -279,7 +295,13 @@ class Store:
                     raise Denied()
             elif not pc or pc.character_id != expected.character_id or pc.owner_id != actor.user_id or not pc.sheet:
                 raise Denied()
-            if not campaign.catalog_digest:
+            world_read = (
+                not review
+                and campaign.adventure
+                and actor.user_id in campaign.adventure.party
+                and interaction_id is not None
+            )
+            if not campaign.catalog_digest and not world_read:
                 return ()
             query = {f"facts.manifest.{k}": v for k, v in campaign.scope.query().items()}
             for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
@@ -299,14 +321,21 @@ class Store:
                 verify_catalog(campaign, catalog)
                 if not isinstance(catalog, Catalog) or (review and actor.user_id != catalog.host):
                     raise Denied()
-                return references(catalog, request, review=review)
+                if review:
+                    return references(catalog, request, review=True)
+                return campaign_context.player_references(scene, request)
             if review and campaign.settings:
                 # A newly configured campaign can have a manifest without any playable scene.
                 from ai_dm.database.releases import installed
 
                 current = await installed(self._db, campaign, expected, session)
                 return references(current.catalog, request, review=True)
-            raise Denied()
+            if not world_read:
+                raise Denied()
+        snapshot = await self.read_context(actor, expected, interaction_id)
+        if not snapshot.visit:
+            return ()
+        return campaign_context.player_references(snapshot.scene, request)
 
     async def read(self, actor: Actor, scope: Scope) -> PlayerState:
         async with transaction(self._db) as session:
@@ -329,17 +358,137 @@ class Store:
 
     async def read_for_plan(self, actor: Actor, scope: Scope, interaction_id: int) -> PlayerState:
         """Require a new interaction and idle campaign without revealing another PC's pending phase."""
+        async with transaction(self._db) as session:
+            _, state = await self._idle_player(actor, scope, interaction_id, session)
+            return state
+
+    async def _idle_player(self, actor: Actor, scope: Scope, interaction_id: int, session):
         if type(interaction_id) is not int or not 0 < interaction_id < 2**63:
             raise Denied()
+        campaign, pc = await self._player(actor, scope, session)
+        if campaign.pending or await self._db.dm_action_journal.find_one(
+            {**scope.query(), "interaction_id": interaction_id}, {"_id": 1}, session=session
+        ):
+            raise Denied()
+        return campaign, PlayerState(
+            scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+        )
+
+    async def read_gameplay(
+        self, actor: Actor, expected: Grant, interaction_id: int
+    ) -> tuple[PlayerState, combat.Encounter | exploration.Scene | None]:
+        _, state, scene = await self._gameplay(actor, expected, interaction_id)
+        return state, scene
+
+    async def _gameplay(
+        self, actor: Actor, expected: Grant, interaction_id: int, *, template: "Template | None" = None
+    ) -> tuple[CampaignState, PlayerState, campaign_context.Scene | None]:
+        """Server-only planning evidence. Never return this snapshot to a provider or transport."""
+        if await authorize(self.authority, actor, "dm") != expected:
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=expected.campaign_id)
         async with transaction(self._db) as session:
-            campaign, pc = await self._player(actor, scope, session)
-            if campaign.pending or await self._db.dm_action_journal.find_one(
-                {**scope.query(), "interaction_id": interaction_id}, {"_id": 1}, session=session
+            campaign, state = await self._idle_player(actor, scope, interaction_id, session)
+            key = {"scope": scope.dict(), "interaction_id": interaction_id}
+            if await self._db.dm_combat_submissions.find_one({"_id": key}, {"_id": 1}, session=session):
+                raise Denied()
+            pc = state.character
+            if (
+                state.revision != expected.revision
+                or pc.character_id != expected.character_id
+                or not pc.sheet
+                or (pc.sheet.beyond and pc.sheet.beyond.rules != state.rules)
             ):
                 raise Denied()
-            return PlayerState(
-                scope=campaign.scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
-            )
+            if template is not None:
+                from ai_dm.database.adventures import approved_template
+
+                # The selection, approval and job must survive the original-file read unchanged.
+                if await approved_template(self._db, campaign, actor, session) != template:
+                    raise Denied()
+            for fighting, collection in ((True, self._db.dm_combat_state), (False, self._db.dm_scenes)):
+                query = _scene_query(scope, pc.owner_id, pc.character_id, fighting)
+                row = await collection.find_one(query, {"_id": 0}, session=session)
+                if row is None:
+                    continue
+                scene = _scene(row, fighting)
+                if fighting:
+                    interrupts.validate_release(campaign, scene)
+                    scene = scene.for_player(pc.owner_id, pc.character_id)
+                else:
+                    verify_catalog(campaign, scene.facts.manifest)
+                if scene.facts.owner_id != actor.user_id or scene.facts.character_id != pc.character_id:
+                    raise Denied()
+                return campaign, state, scene
+            return campaign, state, None
+
+    async def read_participants(
+        self, actor: Actor, expected: Grant, interaction_id: int, scene: combat.Encounter
+    ) -> mechanics.Participants:
+        """Server-only roster and eligible gear for movement and interrupt preflight."""
+        if await authorize(self.authority, actor, "dm") != expected:
+            raise Denied()
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=expected.campaign_id)
+        async with transaction(self._db) as session:
+            campaign, state = await self._idle_player(actor, scope, interaction_id, session)
+            pc = state.character
+            if state.revision != expected.revision or pc.character_id != expected.character_id or not pc.sheet:
+                raise Denied()
+            query = _scene_query(scope, pc.owner_id, pc.character_id, True)
+            row = await self._db.dm_combat_state.find_one(query, {"_id": 0}, session=session)
+            current = _scene(row, True).for_player(pc.owner_id, pc.character_id)
+            interrupts.validate_release(campaign, current)
+            if current != scene or not current.turns:
+                raise Denied()
+            roster = await self._roster(state, current.turns, session)
+            if current.turns.reactions:
+                reactions.validate_roster(current, roster)
+            gear = ()
+            if current.automation:
+                items = await automation.conduits(self._db, campaign, pc, current.automation, session)
+                gear = tuple(items[k] for k in sorted(items))
+            return mechanics.Participants(roster, gear)
+
+    async def read_context(self, actor: Actor, expected: Grant, interaction_id: int) -> campaign_context.Snapshot:
+        campaign, state, scene = await self._gameplay(actor, expected, interaction_id)
+        start = campaign.adventure
+        if start and actor.user_id not in start.party:
+            start = None
+        if start and not scene:
+            return await worlds.context(self, actor, expected, interaction_id, campaign, state)
+        if not scene or self._sources is None:
+            return campaign_context.Snapshot(state, scene, start)
+
+        pin = campaign_context.Pin.current(state, scene, start)
+        memory = await self._sources.owner_memory(pin)
+        if memory is not None:
+            memory = campaign_context.Memory.parse_obj(memory.dict())
+            if memory.pin != pin:
+                raise Denied()
+        template = None
+        visit = await self._sources.current_visit(pin) if start else None
+        if visit is not None:
+            from ai_dm.database.adventures import approved_template, verified_graph
+
+            visit = campaign_context.Visit.parse_obj(visit.dict())
+            if visit.pin != pin:
+                raise Denied()
+            async with transaction(self._db) as session:
+                current, player = await self._idle_player(actor, state.scope, interaction_id, session)
+                if current != campaign or player != state:
+                    raise Denied()
+                template = await approved_template(self._db, current, actor, session)
+            graph = await asyncio.to_thread(verified_graph, template)
+            room = next((room for room in graph.locations if room.id == visit.location), None)
+            if not room:
+                raise Denied()
+            # Both the approved graph and the current observation must authorize this exact feature.
+            observed = set(visit.observed)
+            visible = tuple(f for f in room.terrain if f.visibility == "party" and f in observed)
+            visit = visit.copy(update={"observed": visible})
+        if (campaign, state, scene) != await self._gameplay(actor, expected, interaction_id, template=template):
+            raise Denied()
+        return campaign_context.Snapshot(state, scene, start, visit, memory)
 
     async def stage_refresh(self, actor: Actor, expected: Grant, candidate: refresh.Candidate) -> None:
         """Private local host only. Never accept Discord options as an approval or file."""
@@ -447,8 +596,14 @@ class Store:
         return entry
 
     async def inventory_count(self, actor: Actor, expected: Grant, item: Literal["arrows", "torches"]) -> int:
+        if item not in ("arrows", "torches"):
+            raise Denied()
+        pack = await self.owned_items(actor, expected)
+        return sum(instance.quantity for instance in pack if instance.kind == item)
+
+    async def owned_items(self, actor: Actor, expected: Grant) -> tuple[Item, ...]:
         grant = await authorize(self.authority, actor, "dm")
-        if grant != expected or item not in ("arrows", "torches"):
+        if grant != expected:
             raise Denied()
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
@@ -457,7 +612,7 @@ class Store:
                 raise Denied()
             owner = Owner(scope=scope, character_id=pc.character_id, owner_id=actor.user_id)
             pack = await inventory.owned(self._db, owner, campaign, session)
-            return sum(instance.quantity for instance in pack.values() if instance.kind == item)
+            return tuple(pack.values())
 
     async def change_inventory(self, actor: Actor, request: Request) -> InventoryEntry:
         """Internal validated decisions only. Never accept a replacement inventory or a proposed balance."""
@@ -481,12 +636,19 @@ class Store:
         return result if isinstance(result, Block) else result[:2]
 
     async def reserve_combat(
-        self, actor: Actor, grant: Grant, request: CombatAction | EndTurn | Drill | Move | Stance, interaction_id: int
+        self,
+        actor: Actor,
+        grant: Grant,
+        request: Operation | ExploreInstance | CombatAction | EndTurn | Drill | Move | Stance,
+        interaction_id: int,
+        *,
+        confirmation_id: int | None = None,
     ) -> None:
         """Reserve a scoped submission independently of the outcome. Only committed delivery can replay."""
         if (
             grant.actor != actor
-            or type(request) not in (CombatAction, Invocation, EndTurn, Drill, Move, Stance)
+            or type(request) not in (*_RESERVABLE, Operation)
+            or (type(request) in (*_EXACT, Operation) and confirmation_id is None)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
@@ -503,7 +665,30 @@ class Store:
             if await self._db.dm_action_journal.find_one(
                 {**scope.query(), **binding, "interaction_id": interaction_id}, {"_id": 1}, session=session
             ):
+                if confirmation_id is not None:
+                    raise Denied()
                 return
+            if confirmation_id is not None:
+                if (
+                    type(confirmation_id) is not int
+                    or not 0 < confirmation_id < 2**63
+                    or confirmation_id == interaction_id
+                    or await self._db.dm_action_journal.find_one(
+                        {**scope.query(), "interaction_id": confirmation_id}, {"_id": 1}, session=session
+                    )
+                ):
+                    raise Denied()
+                # The private component and original slash must each be fresh, including after rollback.
+                await self._db.dm_combat_submissions.insert_one(
+                    {
+                        "_id": {"scope": scope.dict(), "interaction_id": confirmation_id},
+                        **binding,
+                        "kind": "confirmation",
+                        "submission": interaction_id,
+                    },
+                    session=session,
+                )
+                binding["confirmation_id"] = confirmation_id
             # Separate transaction and collection. A denial or failed acknowledgement cannot free this ID.
             await self._db.dm_combat_submissions.insert_one(
                 {
@@ -517,12 +702,33 @@ class Store:
         if campaign.revision != grant.revision or campaign.pending:
             raise Denied()
 
+    async def _check_submission(self, state, number, session, *, request=None, confirmation_id=None):
+        """A reserved ID cannot authorize another action, PC or turn, even after a rollback."""
+        key = {"scope": state.scope.dict(), "interaction_id": number}
+        submission = await self._db.dm_combat_submissions.find_one({"_id": key}, None, session=session)
+        expected = None
+        if request is not None:
+            expected = {
+                "_id": key,
+                "actor_id": state.character.owner_id,
+                "character_id": state.character.character_id,
+                "revision": state.revision,
+                **({"confirmation_id": confirmation_id} if confirmation_id is not None else {}),
+                **_request_key(request),
+            }
+        if submission != expected:
+            raise Denied()
+
     async def play(
         self,
         actor: Actor,
         expected: Grant,
-        request: Explore | CombatAction | Drill | EndTurn | Move | Stance,
+        request: Explore | ExploreInstance | CombatAction | Drill | EndTurn | Move | Stance,
         interaction_id: int,
+        *,
+        confirmed: mechanics.Review | None = None,
+        confirmation_id: int | None = None,
+        deadline: float | None = None,
     ) -> (
         tuple[exploration.ExplorationEntry | combat.CombatEntry | combat.TurnEntry, str, PublicOutcome | None]
         | Block
@@ -531,13 +737,18 @@ class Store:
         grant = await authorize(self.authority, actor, "dm")
         if (
             grant != expected
-            or type(request) not in (CombatAction, Invocation, Explore, Drill, EndTurn, Move, Stance)
+            or type(request) not in (*_RESERVABLE, Explore)
+            or (type(request) in _EXACT and not confirmed)
+            or (confirmed and type(request) not in (*_EXACT, Move))
+            or (confirmed is not None and (deadline is None or type(confirmation_id) is not int))
+            or (confirmed is None and confirmation_id is not None)
             or type(interaction_id) is not int
             or not 0 < interaction_id < 2**63
         ):
             raise Denied()
         request = type(request).parse_obj(request.dict())
-        fighting = not isinstance(request, Explore)
+        mechanics.check_deadline(deadline)
+        fighting = not isinstance(request, (Explore, ExploreInstance))
         collection = self._db.dm_combat_state if fighting else self._db.dm_scenes
         scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=grant.campaign_id)
         async with transaction(self._db) as session:
@@ -584,6 +795,8 @@ class Store:
                 session=session,
             )
             if previous is not None:
+                if confirmed is not None:
+                    raise Denied()
                 entry = combat.receipt(previous) if fighting else exploration.ExplorationEntry.parse_obj(previous)
                 prefix = "combat" if fighting else "explore"
                 if (
@@ -597,20 +810,15 @@ class Store:
                 ):
                     raise Denied()
                 return _summaries(entry, scene, replayed=True)
-            # A fresh grant cannot repurpose a denied ID for another action, PC or turn.
-            if fighting:
-                key = {"scope": scope.dict(), "interaction_id": interaction_id}
-                submission = await self._db.dm_combat_submissions.find_one({"_id": key}, session=session)
-                if submission != {
-                    "_id": key,
-                    "actor_id": actor.user_id,
-                    "character_id": pc.character_id,
-                    "revision": campaign.revision,
-                    **_request_key(request),
-                }:
-                    raise Denied()
             state = PlayerState(
                 scope=scope, rules=campaign.rules, revision=campaign.revision, character=pc, pending=None
+            )
+            await self._check_submission(
+                state,
+                interaction_id,
+                session,
+                request=request if fighting or confirmed else None,
+                confirmation_id=confirmation_id,
             )
             if isinstance(request, Invocation) and not scene.automation:
                 return Block.EFFECT
@@ -629,7 +837,9 @@ class Store:
                     or (isinstance(request, EndTurn) and isinstance(scene.turns.reactions, initiative.Patrol))
                 )
             ):
-                return await interrupts.begin(self, campaign, state, scene, request, interaction_id, session)
+                return await interrupts.begin(
+                    self, campaign, state, scene, request, interaction_id, session, review=confirmed, deadline=deadline
+                )
             if isinstance(request, (EndTurn, Drill, Move)):
                 roster = ()
                 if scene.turns and isinstance(request, EndTurn):
@@ -640,14 +850,24 @@ class Store:
                 if isinstance(result, Block):
                     return result
                 attempt, updated = result
+            elif isinstance(request, ExploreInstance):
+                if await self._db.dm_combat_state.find_one(
+                    _scene_query(scope, pc.owner_id, pc.character_id, True), {"_id": 1}, session=session
+                ):
+                    raise Denied()
+                attempt = exploration.prepare_instance(state, scene, request, interaction_id)
             else:
                 prepare = combat.prepare if fighting else exploration.prepare
                 attempt = prepare(state, scene, request, interaction_id)
             if isinstance(attempt, Block):
                 return attempt
+            if confirmed:
+                roster = await self._roster(state, scene.turns, session) if isinstance(request, Move) else ()
+                confirmed.verify(state, scene, attempt, roster=roster)
             # Claim the campaign revision and unique interaction BEFORE drawing any dice.
             # The provisional journal row and outbox are never visible outside this transaction.
             await self._record(attempt, session)
+            mechanics.check_deadline(deadline)
             if isinstance(attempt, combat.TurnEntry):
                 entry = attempt
                 changes = {}
@@ -661,10 +881,14 @@ class Store:
                 entry = await self._resolve_combat(state, attempt, scene, query, session)
             else:
                 entry = exploration.resolve(state, attempt, scene)
-            if not fighting and entry.discoveries:
-                changed = await self._db.dm_scenes.update_one(
-                    query, {"$addToSet": {"discovered": {"$each": list(entry.discoveries)}}}, session=session
-                )
+            if not fighting and (entry.discoveries or entry.costs):
+                changes = {}
+                if entry.discoveries:
+                    changes["$addToSet"] = {"discovered": {"$each": list(entry.discoveries)}}
+                if entry.costs:
+                    query["facts.action_available"] = True
+                    changes["$set"] = {"facts.action_available": False}
+                changed = await self._db.dm_scenes.update_one(query, changes, session=session)
                 if changed.modified_count != 1:
                     raise Conflict()
                 scene = scene.copy(update={"discovered": scene.discovered + entry.discoveries})
@@ -861,6 +1085,8 @@ class Store:
                 {"_id": 0},
                 session=session,
             )
+            if doc and "world_digest" in doc:
+                return WorldEntry.parse_obj(doc)
             if doc and "review" in doc:
                 return refresh.RefreshEntry.parse_obj(doc)
             if doc and "encounter_id" in doc:
@@ -918,11 +1144,38 @@ class Store:
             delivery = Delivery.parse_obj(row)
             if target == "sending" and delivery.public_result != (public_fact is not None):
                 raise Denied()
-            if target == "sending" and public_fact is not None:
+            if target == "sending" and phase.action_id.startswith("world:"):
+                fact = await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
+                if delivery.public_result and fact is not public_fact:
+                    raise Denied()
+            elif target == "sending" and public_fact is not None:
                 entry = await self._party_entry(campaign, pc, delivery, session)
                 if await self._public_fact(campaign, entry, session) is not public_fact:
                     raise Denied()
             return delivery
+
+    async def exploration_dispatch(self, actor: Actor, delivery: Delivery) -> str:
+        """Rebuild the private result from the journal and current earned owner evidence."""
+        async with transaction(self._db) as session:
+            campaign, pc = await self._player(actor, delivery.scope, session)
+            key = {
+                **campaign.scope.query(),
+                **delivery.phase.query(),
+                "actor_id": actor.user_id,
+                "character_id": pc.character_id,
+            }
+            row = await self._db.dm_action_journal.find_one(key, {"_id": 0}, session=session)
+            entry = exploration.ExplorationEntry.parse_obj(row)
+            if (
+                entry.phase != Phase(action_id=f"explore:{entry.interaction_id}", phase_id="resolve")
+                or entry.committed_revision > campaign.revision
+                or not pc.sheet
+            ):
+                raise Denied()
+            query = _scene_query(campaign.scope, actor.user_id, pc.character_id, False)
+            scene = _scene(await self._db.dm_scenes.find_one(query, {"_id": 0}, session=session), False)
+            verify_catalog(campaign, scene.facts.manifest)
+            return entry.summary(scene)
 
     async def _party_entry(
         self, campaign: CampaignState, pc: Character, delivery: Delivery, session
@@ -1023,6 +1276,10 @@ class Store:
             row = await self._db.dm_outbox.find_one(key, {"_id": 0}, session=session)
             if Delivery.parse_obj(row) != delivery:
                 raise Denied()
+            if delivery.phase.action_id.startswith("world:"):
+                if not delivery.public_result:
+                    raise Denied()
+                return await worlds.validate_delivery(self._db, campaign, pc, delivery, session)
             entry = await self._party_entry(campaign, pc, delivery, session)
         # Read the audience last, outside the earlier snapshot, to see revocation during the checks above.
         return await self._public_fact(campaign, entry, session=None)

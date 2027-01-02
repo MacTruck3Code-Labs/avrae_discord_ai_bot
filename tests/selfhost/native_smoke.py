@@ -42,7 +42,7 @@ def wait_for(fn, seconds=30):
     raise RuntimeError("Timed out waiting for local smoke prerequisite")
 
 
-def native(mongod, redis_server):
+def native(mongod, redis_server, *, adventure=False):
     with tempfile.TemporaryDirectory(prefix="avrae-native-") as temp:
         temp = Path(temp)
         directory = temp / "secrets"
@@ -159,20 +159,24 @@ def native(mongod, redis_server):
             except OperationFailure:
                 pass
             first_report = None
-            for index in range(2):
+
+            def probe_stage(index):
+                nonlocal first_report
                 bot = start([sys.executable, "-c", code], f"bot-{index}", env)
                 wait_for(ready, 40)
                 assert scoped.avrae.static_data.count_documents({"key": "books"}) == 1
                 assert scoped.avrae.selfhost_health.find_one({"_id": "readiness"})["ok"]
                 stage = ("before", "after")[index]
-                test = config + f"from tests.selfhost.persistence import run; run({stage!r})"
+                test = config + f"from tests.selfhost.persistence import run; run({stage!r}, adventure={adventure!r})"
                 probe = start([sys.executable, "-c", test], stage, env)
-                # Each probe runs the full managed suite, including the T36 import and contention cases.
+                # The default probe includes the complete managed and CLI scenarios.
                 if probe.wait(timeout=420) != 0:
                     raise RuntimeError("Managed persistence checks failed")
                 for line in (temp / (stage + ".log")).read_text().splitlines():
                     if line.startswith("PASS "):
                         print(line, flush=True)
+                if adventure:
+                    return bot
                 # Exercise __main__ and real stdin. Only substitute native paths and loopback ports.
                 cli = (
                     "from pathlib import Path\nfrom functools import partial\nimport runpy\n"
@@ -286,6 +290,10 @@ def native(mongod, redis_server):
                 print(
                     "PASS T20: whole tokens in Pack names and descriptions, scoped search and replay", stage, flush=True
                 )
+                return bot
+
+            for index in range(2):
+                bot = probe_stage(index)
                 stop(bot)
                 if bot.returncode != 0:
                     raise RuntimeError("Headless app shutdown failed")
@@ -321,5 +329,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mongod", required=True)
     parser.add_argument("--redis-server", required=True)
+    parser.add_argument("--adventure", action="store_true", help="Run the M4 release and T26–T28 adventure scenarios")
     args = parser.parse_args()
-    native(args.mongod, args.redis_server)
+    native(args.mongod, args.redis_server, adventure=args.adventure)

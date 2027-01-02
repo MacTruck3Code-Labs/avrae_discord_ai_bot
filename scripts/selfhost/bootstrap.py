@@ -1,4 +1,4 @@
-"""Headless M1 bootstrap. No Discord login, private content, or provider access."""
+"""Headless bootstrap. No Discord login. Model access is disabled by default."""
 
 import asyncio
 import os
@@ -99,12 +99,14 @@ async def seed_fixture(bot, compendium):
         raise RuntimeError("Compendium fixture did not load")
 
 
-async def bind_store(bot):
+async def bind_store(bot, *, tool_provider=None, tool_scopes=None, tool_limits=None):
     from ai_dm.association import AssociationService
     from ai_dm.commands import CommandService
+    from ai_dm.coordinator import ActionCoordinator
     from ai_dm.database.setup import SetupService
     from ai_dm.database.store import Store
     from ai_dm.gameplay import GameplayService
+    from ai_dm.integrations.tool_calls import ToolLimits
 
     store = await asyncio.wait_for(Store.open(bot.mdb), timeout=30)
     bot.get_cog("ManagedCommands").service = CommandService(
@@ -114,8 +116,29 @@ async def bind_store(bot):
         gameplay=GameplayService(store),
         configuration=SetupService(store),
         lookup_rules=store.lookup_rules,
+        coordinator=(
+            ActionCoordinator(store, tool_provider, tool_limits or ToolLimits(), scopes=tool_scopes)
+            if tool_provider is not None
+            else None
+        ),
     )
     return store
+
+
+async def bind_runtime(bot, *, trial=None, observe=None):
+    from ai_dm.integrations.chat_api import configured_api
+    from ai_dm.integrations.provider import ChatCompletions
+
+    api = await configured_api(os.environ, SECRET_DIR, trial=trial)
+    if api is None:
+        return await bind_store(bot)
+    post = api.post if observe is None else observe(api.post)
+    return await bind_store(
+        bot,
+        tool_provider=ChatCompletions(api.model, post),
+        tool_scopes=api.scopes,
+        tool_limits=trial.limits if trial is not None else None,
+    )
 
 
 async def serve(bot, compendium, port=8080):
@@ -123,7 +146,7 @@ async def serve(bot, compendium, port=8080):
 
     await asyncio.wait_for(verify_dependencies(bot), timeout=20)
     await asyncio.wait_for(seed_fixture(bot, compendium), timeout=20)
-    await bind_store(bot)
+    await bind_runtime(bot)
     app = web.Application()
 
     async def ready(_):

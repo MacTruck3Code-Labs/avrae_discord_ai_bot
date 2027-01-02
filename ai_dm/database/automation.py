@@ -7,7 +7,7 @@ from ai_dm.inventory import Item, Owner, Spend, update_item
 from ai_dm.permissions import Denied
 
 
-async def _conduits(db, campaign, pc, release, session):
+async def conduits(db, campaign, pc, release, session):
     """Only a recipe enabled both at acquisition and now can spend or restore charges."""
     from ai_dm.database.releases import published_version
 
@@ -41,8 +41,13 @@ async def payment(db, campaign, engine, session) -> Balance | None:
     if not recipe or not isinstance(recipe.effect, Conduit):
         return None
     pc = engine.players[engine.root.character_id].character
-    items = await _conduits(db, campaign, pc, release, session)
-    candidates = [i for i in items.values() if i.definition_id == recipe.candidate.candidate_id and i.equipped]
+    items = await conduits(db, campaign, pc, release, session)
+    return payment_for(recipe, tuple(items.values()))
+
+
+def payment_for(recipe, items: tuple[Item, ...]) -> Balance | None:
+    """Use the same validated eligible pack for preview and transactional payment."""
+    candidates = [i for i in items if i.definition_id == recipe.candidate.candidate_id and i.equipped]
     if len(candidates) != 1:
         return None
     item = candidates[0]
@@ -65,7 +70,7 @@ async def recharge(db, campaign, engine, session) -> tuple[Balance, ...]:
         if effect.recharge.character_id != pc.character_id or effect.recharge.round_num != engine.scene.turns.round_num:
             raise Denied()
         if items is None:
-            items = await _conduits(db, campaign, pc, release, session)
+            items = await conduits(db, campaign, pc, release, session)
         for item in items.values():
             if item.definition_id == recipe.candidate.candidate_id and item.charges < item.max_charges:
                 if len(changes) >= 32:
@@ -89,7 +94,7 @@ async def recheck(db, campaign, engine, session) -> None:
     if not engine.balances:
         return
     pc = engine.players[engine.balances[0].after.character_id].character
-    items = await _conduits(db, campaign, pc, engine.scene.automation, session)
+    items = await conduits(db, campaign, pc, engine.scene.automation, session)
     for change in engine.balances:
         if items.get(change.after.instance_id) != change.after:
             raise Denied()

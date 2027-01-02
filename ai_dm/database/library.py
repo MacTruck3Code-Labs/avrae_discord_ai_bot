@@ -101,7 +101,9 @@ class Library:
             scope = await self._authorize(grant, declaration)
             raw = await read(LIMITS[declaration.format])
             await self._authorize(grant, declaration)
-            source = await asyncio.to_thread(inspect_source, raw, declaration.format, expected)
+            source = await asyncio.to_thread(
+                inspect_source, raw, declaration.format, expected, edition=declaration.edition
+            )
             await self._authorize(grant, declaration)
             key = await asyncio.to_thread(source_volume.publish, self.root, scope, owner, raw, source)
         job = Job(

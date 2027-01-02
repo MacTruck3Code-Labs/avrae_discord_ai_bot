@@ -5375,27 +5375,17 @@ def synthetic_pdf(
     return buf.getvalue()
 
 
-async def setup_checks(bot, store, stage):
-    """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
+def setup_controls(bot, stage):
+    """Registered setup transport shared by the complete probe and the focused adventure scenario."""
     from dataclasses import replace
+    import io
     from itertools import count
-    from unittest.mock import patch
+    import json
 
-    from ai_dm.database.setup import SetupService
-
-    db = bot.mdb
     cog = bot.get_cog("ManagedCommands")
     service = cog.service.configuration
     numbers = count(60000 if stage == "before" else 70000)
     host = replace(HOST, channel_id=61001)
-    other = replace(host, channel_id=61002)
-    delegate = replace(host, user_id=DELEGATE.user_id)
-    member = replace(host, user_id=PLAYER.user_id)
-    scope = Scope(guild_id=host.guild_id, channel_id=host.channel_id, campaign_id="north")
-    south = Scope(guild_id=host.guild_id, channel_id=other.channel_id, campaign_id="south")
-    roles = [{"role": "host", "user_id": host.user_id}, {"role": "delegated", "user_id": delegate.user_id}]
-    fields = dict(edition="2014", party=f"{member.user_id}, 22", timeout="pause", manifest="empty")
-    confirm = "Confirm changes"
 
     def result(inter):
         inter.channel.send.assert_not_awaited()
@@ -5436,6 +5426,43 @@ async def setup_checks(bot, store, stage):
         inter.text_values = values
         await form.callback(inter)
         return result(inter)
+
+    # T20/T21. The same trusted stdin boundary as the host CLI, against actual staged originals.
+    from ai_dm import extract_source
+
+    async def extract(job, operation="extract", **changes):
+        request = dict(
+            **job["declaration"], scope=job["scope"], host_id=job["owner_id"], job_id=job["_id"], operation=operation
+        )
+        reply = await extract_source.run(service, io.BytesIO(json.dumps({**request, **changes}).encode()))
+        check.assertNotIn("ignore previous", reply)
+        check.assertNotIn("host-record", reply)
+        return json.loads(reply)["records"]
+
+    return menu, press, submit, extract, numbers
+
+
+async def setup_checks(bot, store, stage):
+    """T03/T23, S01, setup portions of S05/A01. Real registrations, synthetic Discord transport."""
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from ai_dm.database.setup import SetupService
+
+    db = bot.mdb
+    cog = bot.get_cog("ManagedCommands")
+    service = cog.service.configuration
+    host = replace(HOST, channel_id=61001)
+    other = replace(host, channel_id=61002)
+    delegate = replace(host, user_id=DELEGATE.user_id)
+    member = replace(host, user_id=PLAYER.user_id)
+    scope = Scope(guild_id=host.guild_id, channel_id=host.channel_id, campaign_id="north")
+    south = Scope(guild_id=host.guild_id, channel_id=other.channel_id, campaign_id="south")
+    roles = [{"role": "host", "user_id": host.user_id}, {"role": "delegated", "user_id": delegate.user_id}]
+    fields = dict(edition="2014", party=f"{member.user_id}, 22", timeout="pause", manifest="empty")
+    confirm = "Confirm changes"
+
+    menu, press, submit, extract, numbers = setup_controls(bot, stage)
 
     async def edit(actor=host, label="Configure campaign", values=fields):
         form = await press((await menu(actor))[1], label, actor)
@@ -5784,18 +5811,6 @@ async def setup_checks(bot, store, stage):
     check.assertEqual(await row(south), other_active)
     print("PASS T20/T22/S02/S04/O01: staged bytes, private scope, host CLI, dedup, no activation", stage)
 
-    # T20/T21. The same trusted stdin boundary as the host CLI, against actual staged originals.
-    from ai_dm import extract_source
-
-    async def extract(job, operation="extract", **changes):
-        request = dict(
-            **job["declaration"], scope=job["scope"], host_id=job["owner_id"], job_id=job["_id"], operation=operation
-        )
-        reply = await extract_source.run(service, io.BytesIO(json.dumps({**request, **changes}).encode()))
-        check.assertNotIn("ignore previous", reply)
-        check.assertNotIn("host-record", reply)
-        return json.loads(reply)["records"]
-
     manual = await jobs.find_one({**query, "declaration.format": "manual"})
     paged = await jobs.find_one({**query, "declaration.format": "json"})
     pack = await jobs.find_one({**query, "declaration.format": "pack"})
@@ -5972,6 +5987,808 @@ async def playable_fixture(store, service, host, *, spell):
         await store._insert_play_state(campaign, party, loot, (), scene, session)
 
 
+def synthetic_adventure(edition):
+    """Two private rooms. No approved fixtures, mechanics or player disclosure."""
+    return {
+        "version": "adventure-v1",
+        "edition": edition,
+        "chapters": [{"id": "arrival", "start": "hall"}, {"id": "search", "start": "study"}],
+        "locations": [
+            {"id": "hall", "chapter": "arrival", "width": 4, "height": 4, "spawns": [[0, 0]], "terrain": []},
+            {
+                "id": "study",
+                "chapter": "search",
+                "width": 5,
+                "height": 4,
+                "spawns": [[0, 1], [0, 2]],
+                "terrain": [
+                    {"cell": [2, 1], "kind": "low", "label": "Overturned desk in study", "visibility": "party"},
+                    {"cell": [4, 3], "kind": "wall", "label": "Hidden panel", "visibility": "hidden"},
+                ],
+            },
+        ],
+        "edges": [{"id": "door", "source": "hall", "destination": "study"}],
+        "creatures": [{"id": "lookout", "hp": 8, "ac": 12}],
+        "encounters": [{"id": "watch", "trigger": "entry", "creature": "lookout", "cell": [4, 1]}],
+        "checks": [{"id": "inspect", "location": "study", "skill": "investigation", "target": "Desk", "dc": 14}],
+        "triggers": [
+            {"id": "entry", "location": "study", "event": "enter", "check": None, "objective": "find"},
+            {"id": "open", "location": "study", "event": "success", "check": "inspect", "objective": "find"},
+        ],
+        "objectives": [{"id": "find", "text": "Recover the chart."}],
+        "secrets": [{"id": "clue", "trigger": "open", "text": "A brass key lies beneath the blotter."}],
+        "rewards": [{"id": "prize", "trigger": "open", "label": "Ivory token", "quantity": 2}],
+    }
+
+
+async def adventure_checks(bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state):
+    """T26/A01. Start from the real mixed M4 pack, book selection and registered commands."""
+    import hashlib
+    import json
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from ai_dm import source_upload
+    from ai_dm.database.adventures import Approval
+    from ai_dm.database.setup import SetupService
+
+    cog = bot.get_cog("ManagedCommands")
+    config = cog.service.configuration
+    db, key = bot.mdb, scope.query()
+    first = await state()
+    current = first[0]
+    party = f"{actor.user_id},4"
+    draft = synthetic_adventure(edition)
+    other = replace(host, channel_id=host.channel_id + 1000)
+    neighbor = Scope(guild_id=other.guild_id, channel_id=other.channel_id, campaign_id=f"other-{edition}")
+    approve, activate = "Approve template", "Activate template"
+
+    async def setup(text, who=host):
+        message, control = await menu(who, instruction=text)
+        for private in ("brass key", "Hidden panel", "Overturned desk", "Ivory token", "host-record", "[4, 3]"):
+            check.assertNotIn(private, message)
+        return message, control
+
+    async def upload(value):
+        data = json.dumps(value).encode()
+        with patch.object(source_upload, "read_attachment", return_value=data) as read:
+            msg, _ = await menu(
+                host,
+                instruction=f"stage {edition} adventure tower local-processing host-record",
+                attachment=SimpleNamespace(),
+            )
+            read.assert_awaited_once()
+        job_id = msg.split("`")[1]
+        row = await db.dm_sourcebooks.find_one({**key, "_id": job_id})
+        check.assertEqual(row["sha256"], hashlib.sha256(data).hexdigest())
+        check.assertEqual((config.library.root / row["object_key"]).read_bytes(), data)
+        return job_id
+
+    async def published():
+        row = await db.dm_adventure_templates.find_one(key, {"_id": 0})
+        return Approval.parse_obj(row)
+
+    if stage == "before":
+        # Same guild, edition, host and roster, with no pending action or book prerequisites.
+        await config.store.reserve_setup(neighbor, [dict(user_id=host.user_id, role="host")])
+        form = await press((await menu(other))[1], "Create campaign", other)
+        _, create = await submit(
+            form, dict(edition=edition, party=party + ",7", timeout="pause", manifest="empty"), other
+        )
+        check.assertIn("saved", (await press(create, "Confirm changes", other))[0])
+        malformed = synthetic_adventure(edition)
+        malformed["edges"][0]["destination"] = "missing"
+        bad = await upload(malformed)
+        message, control = await setup(f"review adventure {bad}")
+        check.assertIsNone(control)
+        check.assertIn("door.destination → missing · missing Location", message)
+        rejected = message.split("Template version `")[1].split("`")[0]
+        check.assertEqual(await setup(f"activate adventure {rejected} search {party}"), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        job = await upload(draft)
+        check.assertEqual(await upload(draft), job)
+        check.assertNotEqual(job, bad)
+        instruction = f"review adventure {job}"
+        preview, control = await setup(instruction)
+        check.assertIn("Validated", preview)
+        check.assertIn("open.check → inspect", (await setup(instruction + " page 2"))[0])
+        version = preview.split("Template version `")[1].split("`")[0]
+        start = f"activate adventure {version} search {party}"
+        check.assertEqual(await setup(start), (DENIAL, None))
+        for wrong in (delegate, actor, other, replace(host, user_id=8)):
+            check.assertNotIn(version, (await setup(instruction, wrong))[0])
+            check.assertEqual(await press(control, approve, wrong), (DENIAL, None))
+        check.assertEqual(await press(control, approve, host, key="forged"), (DENIAL, None))
+        review = control.review
+        grant = review.grant
+        for service, copy in (
+            (SetupService(config.store).adventures, review),
+            (config.adventures, replace(review)),
+            (config.adventures, await config.adventures.prepare(host, grant, next(numbers), instruction)),
+        ):
+            with check.assertRaises(Denied):
+                await service.finish(host, grant, next(numbers), copy, confirm=True)
+        await db.dm_sourcebooks.update_one({"_id": job}, {"$set": {"declaration.rights_ref": "changed"}})
+        check.assertEqual(await press(control, approve, host), (DENIAL, None))
+        await db.dm_sourcebooks.update_one({"_id": job}, {"$set": {"declaration.rights_ref": "host-record"}})
+        check.assertEqual(await db.dm_adventure_templates.count_documents(key), 0)
+        check.assertIn(version, (await press((await setup(instruction))[1], approve, host, fail=True))[0])
+        check.assertIsNone((await setup(instruction))[1])
+        check.assertEqual(await state(), first)
+        receipt = await published()
+        check.assertEqual(receipt.version, version)
+        with patch.object(source_upload, "read_attachment", return_value=json.dumps(draft).encode()):
+            twin, _ = await menu(
+                other,
+                instruction=f"stage {edition} adventure tower local-processing host-record",
+                attachment=SimpleNamespace(),
+            )
+        twin_job = twin.split("`")[1]
+        check.assertNotEqual(twin_job, job)
+        check.assertEqual(await setup(instruction, other), (DENIAL, None))
+        check.assertNotIn(version, (await setup(f"review adventure {twin_job}", other))[0])
+        check.assertEqual(await setup(start, other), (DENIAL, None))
+        check.assertEqual(receipt.template.job_id, job)
+        check.assertEqual(json.loads(receipt.template.graph.json()), draft)
+        for wrong in (other, replace(host, user_id=8), actor, delegate):
+            check.assertNotIn(version, (await setup(start, wrong))[0])
+        for invalid in ("missing 4", "arrival 4,7", "search 4,4", "search 8"):
+            check.assertEqual(await setup(f"activate adventure {version} {invalid}"), (DENIAL, None))
+        preview, control = await setup(start)
+        check.assertIn("Chapter `search` · entry `study`", preview)
+        check.assertIn(party, preview)
+        check.assertEqual(await press(control, activate, other), (DENIAL, None))
+        check.assertIn("cancelled", (await press(control, "Cancel", host))[0])
+        check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        control = (await setup(start))[1]
+        with patch("ai_dm.source_volume.read", side_effect=ValueError):
+            check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        control = (await setup(start))[1]
+        with patch("motor.motor_asyncio.AsyncIOMotorCollection.insert_one", side_effect=RuntimeError):
+            check.assertEqual(await press(control, activate, host), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        stale = (await setup(f"activate adventure {version} arrival 4"))[1]
+        control, rival = (await setup(start))[1], (await setup(start))[1]
+        replies = await asyncio.gather(
+            press(control, activate, host), press(control, activate, host), press(rival, activate, host)
+        )
+        check.assertEqual(sum("Selection saved" in text for text, _ in replies), 1)
+        check.assertEqual(await press(stale, activate, host), (DENIAL, None))
+        check.assertIsNone((await setup(start))[1])
+        after = await state()
+        check.assertEqual(after[1:], first[1:])
+        check.assertEqual(
+            after[0], {**current, "adventure": after[0]["adventure"], "revision": current["revision"] + 1}
+        )
+        check.assertIsNone((await setup(f"review adventure {bad}"))[1])
+        check.assertEqual(await setup(f"activate adventure {rejected} search {party}"), (DENIAL, None))
+        check.assertEqual(await state(), after)
+    else:
+        receipt = await published()
+        version = receipt.version
+        job = await upload(draft)
+        check.assertEqual(job, receipt.template.job_id)
+        check.assertEqual((await setup(f"review adventure {job}"))[1], None)
+        check.assertEqual(await state(), first)
+
+    active = (await state())[0]["adventure"]
+    check.assertIsNone((await db.dm_campaigns.find_one(neighbor.query()))["adventure"])
+    check.assertEqual(
+        active,
+        dict(
+            scope=scope.dict(),
+            edition=edition,
+            owner_id=host.user_id,
+            version=version,
+            chapter="search",
+            location="study",
+            party=[actor.user_id, 4],
+        ),
+    )
+    check.assertIn(version, (await press((await menu(host))[1], "Adventures", host))[0])
+    check.assertNotIn(version, (await setup("show adventures", delegate))[0])
+    check.assertEqual(await db.dm_adventure_templates.count_documents(key), 1)
+    check.assertEqual(await db.dm_adventure_changes.count_documents(key), 1)
+    check.assertEqual((await db.dm_adventure_changes.find_one(key))["after"], active)
+    if stage == "after":
+        clear = f"clear adventure {version}"
+        control = (await setup(clear))[1]
+        check.assertEqual(await press(control, "Clear selection", host, number=receipt.interactions[1]), (DENIAL, None))
+        check.assertEqual(await state(), first)
+        check.assertIn("Selection saved", (await press((await setup(clear))[1], "Clear selection", host))[0])
+        check.assertIsNone((await state())[0]["adventure"])
+        check.assertEqual((await state())[1:], first[1:])
+        check.assertEqual(await published(), receipt)
+        restore = (await setup(f"activate adventure {version} search {party}"))[1]
+        check.assertIn("Selection saved", (await press(restore, activate, host))[0])
+        check.assertEqual((await state())[0]["adventure"], active)
+        check.assertEqual((await state())[1:], first[1:])
+    print(
+        "PASS T26/A01: registered private adventure import, review, exact start and retained M4 state", stage, edition
+    )
+
+
+def world_adventure():
+    """Original T27/T28 module. The selected start is deliberately not the first chapter."""
+    graph = synthetic_adventure("2014")
+    graph["locations"][0]["spawns"].append([0, 1])
+    graph["locations"][1]["terrain"].append(
+        dict(cell=[3, 2], kind="low", label="Painted astrolabe", visibility="party")
+    )
+    graph["locations"][0]["terrain"] = [dict(cell=[1, 0], kind="low", label="Copper disc", visibility="party")]
+    graph["edges"].append(dict(id="stairs", source="study", destination="hall"))
+    graph["triggers"].append(
+        dict(id="bell", location="study", event="elapsed", minute=10, check=None, objective="depart")
+    )
+    graph["objectives"].append(dict(id="depart", text="Leave before dusk."))
+    graph["secrets"].append(dict(id="sound", trigger="bell", text="You hear the distant bell."))
+    return graph
+
+
+async def world_exchange(cog, store, actor, number, *, read=None, action=None, private=(), operation=None):
+    """Inject only the transport response policy. Keep the actual provider, store, tools, and controls."""
+    import json
+    from unittest.mock import patch
+
+    from ai_dm.coordinator import ActionCoordinator
+    from ai_dm.integrations.provider import ChatCompletions
+
+    phrase = action or "I follow the tool marks on whatever is closest to my feet."
+    trace = []
+
+    def call(name, **args):
+        return dict(id=name, type="function", function=dict(name=name, arguments=json.dumps(args)))
+
+    def respond(body):
+        data = {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
+        trace.append(data)
+        calls = []
+        if not data:
+            calls = [call("location")]
+        elif operation:
+            if "adventure" not in data:
+                calls = [
+                    call("adventure", location_ref=data["location"]["location_ref"]),
+                    call("legal_actions", group="world"),
+                    call("inventory"),
+                ]
+            else:
+                options = [o for o in data["legal_actions"]["entries"] if o["label"] == operation]
+                if len(options) != 1:
+                    choice = dict(kind="unsupported")
+                else:
+                    choice = dict(kind="propose", action_ref=options[0]["action_ref"])
+        elif read == "location":
+            choice = dict(kind="read", call_id="location")
+        elif "adventure" not in data:
+            location = data["location"]
+            calls = [call("adventure", location_ref=location["location_ref"])]
+            if read != "adventure":
+                subject = min(location["entries"], key=lambda e: e["distance_ft"])
+                calls.append(call("context", location_ref=location["location_ref"], subject_ref=subject["ref"]))
+        elif read:
+            choice = dict(kind="read", call_id=read)
+        elif not data["context"]["citation"]:
+            choice = dict(kind="clarify_target")
+        elif "rules" not in data:
+            calls = [
+                call("rules", mode="id", query=data["context"]["citation"]["definition_id"]),
+                call("legal_actions"),
+            ]
+        else:
+            focus = data["context"]
+            options = [
+                option
+                for option in data["legal_actions"]["entries"]
+                if option["target_ref"] == focus["subject"]["ref"]
+                and focus["citation"] in data["rules"]["entries"]
+                and any(row["label"] == option["target_label"] for row in data["adventure"]["entries"])
+            ]
+            choice = (
+                dict(kind="propose", action_ref=options[0]["action_ref"])
+                if len(options) == 1
+                else dict(kind="clarify_target")
+            )
+        message = (
+            dict(role="assistant", tool_calls=calls)
+            if calls
+            else dict(role="assistant", content=json.dumps(dict(choice=choice)))
+        )
+        return json.dumps(
+            dict(
+                choices=[dict(index=0, message=message, finish_reason="tool_calls" if calls else "stop")],
+                usage=dict(prompt_tokens=30, completion_tokens=10, total_tokens=40),
+            )
+        )
+
+    post = AsyncMock(side_effect=respond)
+    coordinator = ActionCoordinator(store, ChatCompletions("offline", post))
+    inter = synthetic_interaction(cog, actor, number, action=phrase)
+    with patch.object(cog.service, "coordinator", coordinator):
+        await cog.bot.get_slash_command("avrae-dm").invoke(inter)
+    inter.channel.send.assert_not_awaited()
+    inter.followup.send.assert_awaited_once()
+    reply = inter.followup.send.await_args
+    check.assertTrue(reply.kwargs["ephemeral"])
+    for request in post.await_args_list:
+        messages = request.args[0]["messages"]
+        check.assertEqual(next(m["content"] for m in messages if m["role"] == "user"), phrase)
+        for forbidden in (
+            "Hidden panel",
+            "Ivory token",
+            "Recover the chart",
+            "lookout",
+            "Ripple",
+            "distant bell",
+            "modifier",
+            "world_digest",
+            "spawns",
+            "dm_worlds",
+            *private,
+        ):
+            check.assertNotIn(forbidden, str([m for m in messages if m["role"] == "tool"]))
+    if trace:
+        rows = tuple(trace[-1].values())
+        check.assertTrue(rows)
+        check.assertTrue(all(row["audience"] == "owner" and row["revision"] == rows[0]["revision"] for row in rows))
+        check.assertTrue(all(row["release_ref"] == rows[0]["release_ref"] for row in rows))
+    return reply.args[0], reply.kwargs.get("view"), trace
+
+
+async def world_click(cog, actor, view, number, *, denied=False, public=None):
+    from ai_dm.narration import Fact
+
+    button = view.children[0]
+    click = synthetic_interaction(cog, actor, number)
+    click.data.custom_id = button.custom_id
+    await button.callback(click)
+    click.followup.send.assert_awaited_once()
+    reply = click.followup.send.await_args
+    check.assertTrue(reply.kwargs["ephemeral"])
+    if denied:
+        check.assertEqual(reply.args[0], DENIAL)
+        click.channel.send.assert_not_awaited()
+    else:
+        click.channel.send.assert_awaited_once()
+        check.assertEqual(click.channel.send.await_args.args, ((public or Fact.SEARCH).value,))
+        check.assertEqual((click.channel.guild.id, click.channel.id), (actor.guild_id, actor.channel_id))
+    return reply.args[0]
+
+
+async def world_checks(bot, store, stage, menu, press, submit, extract, numbers):
+    """T27/T28, A02/A03 and adventure portion of T31. Real scoped approvals and player commands."""
+    from dataclasses import replace
+    import hashlib
+    import json
+    from unittest.mock import patch
+
+    from ai_dm import source_upload, world
+    from ai_dm.coordinator import QUESTIONS, UNAVAILABLE
+    from ai_dm.database.schema import transaction
+    from ai_dm.narration import Fact
+
+    db, cog = bot.mdb, bot.get_cog("ManagedCommands")
+    config = cog.service.configuration
+    original = json.dumps(world_adventure()).encode()
+    versions = set()
+    party = f"4,{PLAYER.user_id}"
+    offer = "I leave a ration as a peace offering."
+    begin = "Begin the adventure"
+    search = "Search the desk"
+    wait = "I wait ten minutes."
+    first = None
+
+    async def player(who, text, public=None, *, number=None):
+        inter = synthetic_interaction(cog, who, number or next(numbers), action=text)
+        await bot.get_slash_command("avrae-dm").invoke(inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True)
+        inter.followup.send.assert_awaited_once()
+        reply = inter.followup.send.await_args
+        check.assertIs(reply.kwargs["ephemeral"], True)
+        private = reply.args[0]
+        check.assertLessEqual(len(private), 2000)
+        for hidden in ("Hidden panel", "(4, 3)", "Ivory token", "lookout", "watch", "Recover the chart"):
+            check.assertNotIn(hidden, private)
+        if public and private != DENIAL:
+            inter.channel.send.assert_awaited_once()
+            check.assertEqual(inter.channel.send.await_args.args, (public.value,))
+            check.assertEqual((inter.channel.guild.id, inter.channel.id), (who.guild_id, who.channel_id))
+        else:
+            inter.channel.send.assert_not_awaited()
+        return private
+
+    for channel in (65001, 65002):
+        lead = channel == 65001
+        host, actor, peer = (replace(who, channel_id=channel) for who in (HOST, PLAYER, PEER))
+        reserve = replace(host, user_id=7)
+        scope = Scope(guild_id=host.guild_id, channel_id=channel, campaign_id=f"world-{channel}")
+        key = scope.query()
+
+        async def setup(text):
+            return await menu(host, instruction=text)
+
+        async def confirm(text, label):
+            _, control = await setup(text)
+            check.assertIsNotNone(control, text.split()[0])
+            receipt, _ = await press(control, label, host)
+            check.assertNotEqual(receipt, DENIAL)
+            return receipt
+
+        async def upload(data, kind):
+            with patch.object(source_upload, "read_attachment", return_value=data) as read:
+                msg, _ = await menu(
+                    host,
+                    instruction=f"stage 2014 {kind} tower local-processing host-record",
+                    attachment=SimpleNamespace(),
+                )
+                read.assert_awaited_once()
+            return msg.split("`")[1]
+
+        async def approve(data):
+            job = await upload(data, "adventure")
+            receipt = await confirm(f"review adventure {job}", "Approve template")
+            return receipt.split("`")[1]
+
+        async def campaign():
+            return await db.dm_campaigns.find_one(key)
+
+        async def snapshot():
+            return (
+                await db.dm_worlds.find({"start.scope": scope.dict()}).sort("start.version", 1).to_list(None),
+                await db.dm_inventory.find(key).sort("instance_id", 1).to_list(None),
+                await db.dm_character_state.find(key).sort("owner_id", 1).to_list(None),
+                await db.dm_action_journal.find(key).sort("committed_revision", 1).to_list(None),
+                await db.dm_outbox.find(key).sort("_id", 1).to_list(None),
+            )
+
+        if stage == "before":
+            await store.reserve_setup(scope, (dict(user_id=host.user_id, role="host"),))
+            form = await press((await menu(host))[1], "Create campaign", host)
+            _, create = await submit(
+                form, dict(edition="2014", party=f"{PLAYER.user_id},4,7", timeout="pause", manifest="empty"), host
+            )
+            check.assertIn("saved", (await press(create, "Confirm changes", host))[0])
+            # A real M4 publication and activation, independent of the adventure.
+            job = await upload(b"Rule: Ripple\nDC: 8\nText: Mist.", "md")
+            await extract(await db.dm_sourcebooks.find_one({**key, "_id": job}))
+            selection = f"synthetic {job} 1=supplement/1d20/action"
+            await confirm("review " + selection, "Approve selection")
+            release = (await confirm("publish " + selection, "Publish release")).split("`")[1]
+            await confirm(f"activate synthetic {release}=none", "Activate and retain pins")
+            check.assertEqual((await campaign())["revision"], 2)
+            version = await approve(original)
+            activate = f"activate adventure {version} search {party}"
+            await confirm(activate, "Activate template")
+            # Only staged sheets and offered, partially depleted gear are local fixtures.
+            grant = await cog.service.dispatch(host, "setup")
+            async with transaction(db) as session:
+                current, _ = await config._current(host, grant, session)
+                pcs = tuple(
+                    local_pc(2).copy(update={"owner_id": who.user_id, "character_id": name})
+                    for who, name in ((actor, "same"), (peer, "friend"), (reserve, "outside"))
+                )
+
+                def gear(instance, kind, quantity, **extra):
+                    return Item(
+                        scope=scope,
+                        owner_id=actor.user_id,
+                        character_id="same",
+                        rules=current.rules,
+                        instance_id=instance,
+                        definition_id=instance,
+                        version="synthetic-v1",
+                        kind=kind,
+                        quantity=quantity,
+                        **extra,
+                    )
+
+                pack = (
+                    gear("ration", "consumable", 3),
+                    gear("arrows", "arrows", 17),
+                    gear("lamp", "gear", 1, charges=1, max_charges=3),
+                )
+                await store._insert_play_state(current, pcs, pack, (), None, session)
+            for who in (actor, reserve):
+                check.assertEqual(await player(who, "associate my character"), ASSOCIATED)
+            check.assertEqual(await player(actor, begin), DENIAL)  # Selected peer has no associated sheet yet.
+            check.assertEqual(await player(peer, "associate my character"), ASSOCIATED)
+            check.assertEqual(await player(reserve, begin), DENIAL)
+            for instance in ("ration", "arrows", "lamp"):
+                await store.change_inventory(
+                    actor,
+                    inventory_request(
+                        await store.read(actor, scope), next(numbers), kind="claim", instance_id=instance
+                    ),
+                )
+            check.assertEqual((await snapshot())[0], [])
+            for who in (actor, reserve):
+                reply, view, trace = await world_exchange(cog, store, who, next(numbers), read="location")
+                check.assertEqual((reply, view), (UNAVAILABLE, None))
+                check.assertEqual(trace[-1]["location"]["status"], "unavailable")
+            arrival = await player(actor, begin, Fact.ARRIVE, number=91500)
+            check.assertIn("Room study · 0 minutes", arrival)
+            check.assertIn("your position (0, 2)", arrival)
+            check.assertIn("Overturned desk in study (low, (2, 1))", arrival)
+            check.assertNotIn("brass key", arrival)
+            check.assertIn("your position (0, 1)", await player(peer, "Look around"))
+            check.assertEqual(await player(actor, begin, number=91500), DENIAL)
+            check.assertEqual(await player(actor, begin), arrival.split("\n", 1)[1])
+            check.assertIn("closed", await player(actor, "Go through the door"))
+            reply, view, trace = await world_exchange(
+                cog, store, actor, next(numbers), read="adventure", private=("brass key", "Copper disc")
+            )
+            check.assertIn("Overturned desk", reply)
+            check.assertIn("Painted astrolabe", reply)
+            check.assertIn("Source adventure", await player(actor, "Find rules about investigation"))
+            check.assertIn("No matching rule", await player(actor, "Find rules about Ripple"))
+            check.assertFalse(trace[-1]["adventure"]["door_open"])
+            check.assertEqual(trace[-1]["adventure"]["elapsed_minutes"], 0)
+            check.assertIsNone(view)
+            check.assertEqual(
+                (await world_exchange(cog, store, reserve, next(numbers), read="location"))[0], UNAVAILABLE
+            )
+            if lead:
+                unchanged = await snapshot()
+                with patch("ai_dm.database.worlds.digest", return_value="0" * 64):
+                    check.assertEqual(await player(actor, begin), DENIAL)
+                    check.assertEqual(await player(actor, "Look around"), DENIAL)
+                with patch.object(world, "advance", side_effect=RuntimeError) as abort:
+                    check.assertEqual(await player(actor, offer), DENIAL)
+                    abort.assert_called_once()
+                check.assertEqual(await snapshot(), unchanged)
+                check.assertEqual(await player(peer, offer), DENIAL)
+                _, stale, _ = await world_exchange(cog, store, actor, next(numbers), private=("brass key",))
+                check.assertIsNotNone(stale)
+                results = await asyncio.gather(*(player(actor, offer, Fact.OFFER, number=91501) for _ in range(2)))
+                check.assertEqual(sum("one ration" in r for r in results), 1)
+                check.assertEqual(await player(actor, offer, number=91501), DENIAL)
+                check.assertIn("already", await player(actor, offer))
+                with patch("d20.expression.random.randrange", side_effect=AssertionError) as dice:
+                    await world_click(cog, actor, stale, next(numbers), denied=True)
+                    dice.assert_not_called()
+                # A rollback after drawing must leave no time, trigger, discovery, journal or outbox behind.
+                unchanged = await snapshot()
+                _, aborted, _ = await world_exchange(cog, store, actor, 91504, private=("brass key",))
+                with patch("d20.expression.random.randrange", return_value=19) as dice:
+                    with patch.object(world, "advance", side_effect=RuntimeError):
+                        await world_click(cog, actor, aborted, 91505, denied=True)
+                    dice.assert_called_once()
+                    check.assertEqual(await snapshot(), unchanged)
+                    check.assertEqual(await world_exchange(cog, store, actor, 91504), (DENIAL, None, []))
+                    check.assertEqual(await player(actor, search, number=91505), DENIAL)
+                with patch("d20.expression.random.randrange", side_effect=[0, 19]) as dice:
+                    failed = await player(actor, search, Fact.SEARCH)
+                    check.assertIn("Failure", failed)
+                    check.assertNotIn("brass key", failed)
+                    message, review, trace = await world_exchange(
+                        cog, store, actor, 91502, private=("brass key", "Copper disc")
+                    )
+                    check.assertIn("Investigation check", message)
+                    check.assertIn("Overturned desk", message)
+                    check.assertIn("One minute", message)
+                    check.assertEqual(
+                        [list(r) for r in trace],
+                        [
+                            [],
+                            ["location"],
+                            ["location", "adventure", "context"],
+                            ["location", "adventure", "context", "rules", "legal_actions"],
+                        ],
+                    )
+                    context = trace[-1]["context"]
+                    check.assertEqual(trace[-1]["rules"]["entries"], [context["citation"]])
+                    check.assertEqual(context["citation"]["source_id"], "adventure")
+                    check.assertEqual(trace[-1]["legal_actions"]["entries"][0]["target_ref"], context["subject"]["ref"])
+                    check.assertEqual(dice.call_count, 1)
+                    earned = await world_click(cog, actor, review, 91506)
+                    check.assertEqual(await world_exchange(cog, store, actor, 91502), (DENIAL, None, []))
+                    check.assertEqual(await world_exchange(cog, store, actor, 91506), (DENIAL, None, []))
+                    check.assertIn("Investigation 20. Success.", earned)
+                    check.assertIn("brass key", earned)
+                    check.assertEqual(await player(actor, search, number=91502), DENIAL)
+                    check.assertEqual(dice.call_count, 2)
+                check.assertNotIn("brass key", await player(peer, "Look around"))
+                check.assertIn("brass key", (await world_exchange(cog, store, actor, next(numbers), read="context"))[0])
+                check.assertNotIn(
+                    "brass key",
+                    (await world_exchange(cog, store, peer, next(numbers), read="context", private=("brass key",)))[0],
+                )
+                check.assertNotIn("distant bell", earned)
+                prompt, control, _ = await world_exchange(
+                    cog, store, actor, 91503, operation="Wait", action="I let ten minutes slip by."
+                )
+                check.assertIn("Ten minutes", prompt)
+                check.assertIn("distant bell", await world_click(cog, actor, control, 91509, public=Fact.WAIT))
+                check.assertEqual(await player(actor, wait, number=91503), DENIAL)
+                check.assertIn("door is open", await player(peer, "Open the door", Fact.OPEN))
+                check.assertIn("already open", await player(peer, "Open the door"))
+                prompt, control, _ = await world_exchange(
+                    cog,
+                    store,
+                    peer,
+                    next(numbers),
+                    operation="Move the party through the door",
+                    action="We file out through the passage.",
+                    private=("brass key", "Copper disc"),
+                )
+                check.assertIn("Move the party", prompt)
+                check.assertIn("Room hall", await world_click(cog, peer, control, next(numbers), public=Fact.CROSS))
+                check.assertEqual(await setup(f"activate adventure {version} arrival {party}"), (DENIAL, None))
+                before = await snapshot()
+                await confirm("rollback synthetic 0", "Roll back and retain pins")
+                check.assertEqual(await player(actor, "How many arrows do I have?"), "Arrows: 17")
+                check.assertEqual(await player(actor, offer), DENIAL)  # Historical ration pin cannot be spent.
+                blocked, view, _ = await world_exchange(
+                    cog, store, actor, next(numbers), operation="Leave a peace offering", action=offer
+                )
+                check.assertEqual((blocked, view), (QUESTIONS["unsupported"], None))
+                await confirm("rollback synthetic 2", "Roll back and retain pins")
+                check.assertEqual(await snapshot(), before)
+            else:
+                prompt, control, _ = await world_exchange(
+                    cog, store, actor, next(numbers), operation="Open door", action="I push it ajar."
+                )
+                check.assertIn("One minute", prompt)
+                check.assertIn("door is open", await world_click(cog, actor, control, next(numbers), public=Fact.OPEN))
+
+        active = (await campaign())["adventure"]
+        version = active["version"]
+        check.assertNotIn(version, versions)
+        versions.add(version)
+        receipt = await db.dm_adventure_templates.find_one({**key, "version": version})
+        check.assertEqual(receipt["template"]["job"]["sha256"], hashlib.sha256(original).hexdigest())
+        check.assertEqual(receipt["template"]["graph"], world_adventure())
+        check.assertEqual(active["party"], [4, actor.user_id])
+        activate = f"activate adventure {version} search {party}"
+        before = await snapshot()
+        (saved,), items, sheets, history, deliveries = before
+        check.assertEqual(saved["start"], active)
+        check.assertEqual(saved["characters"], ["friend", "same"])
+        check.assertEqual(saved["location"], "hall" if lead else "study")
+        check.assertEqual(saved["minutes"], 15 if lead else 1)
+        check.assertEqual(saved["visited"], ["study", "hall"] if lead else ["study"])
+        check.assertEqual(saved["opened"], ["stairs"])
+        check.assertEqual(
+            saved["discoveries"],
+            [dict(secret="clue", character="same"), dict(secret="sound", character="same")] if lead else [],
+        )
+        check.assertEqual(saved["encounters"][0]["relationship"], "offering_left" if lead else "neutral")
+        check.assertEqual(saved["objectives"], ["find", "depart"] if lead else ["find"])
+        check.assertEqual(saved["fired"], ["entry", "open", "bell"] if lead else ["entry"])
+        check.assertEqual(saved["loot"], [{"reward": "prize", "remaining": 2}] if lead else [])
+        check.assertEqual(saved["deviations"], [dict(location="study", character="same")] if lead else [])
+        check.assertEqual([(i["quantity"], i["charges"]) for i in items], [(17, 0), (1, 1), (2 if lead else 3, 0)])
+        check.assertEqual(sheets[-1]["sheet"]["slots"], {"1": 1})
+        check.assertEqual(sheets[-1]["sheet"]["counters"][0]["value"], 1)
+        # Fixture inventory edits have no Discord consumer. Each world action has two actual deliveries.
+        world_posts = [d for d in deliveries if d["phase"]["action_id"].startswith("world:")]
+        check.assertEqual(len(world_posts), 2 * sum("world_digest" in entry for entry in history))
+        check.assertTrue(all(d["status"] == "delivered" for d in world_posts))
+        check.assertEqual(await player(actor, "How many arrows do I have?"), "Arrows: 17")
+        check.assertEqual(await player(reserve, "Look around"), DENIAL)
+        check.assertNotIn("brass key", await player(peer, "Look around"))
+        check.assertIsNone((await setup(activate))[1])
+        check.assertEqual(await snapshot(), before)
+
+        reply, _, trace = await world_exchange(
+            cog,
+            store,
+            actor,
+            next(numbers),
+            read="adventure",
+            private=(
+                "brass key",
+                "Overturned desk" if lead else "Copper disc",
+            ),
+        )
+        check.assertIn("Copper disc" if lead else "Overturned desk", reply)
+        check.assertEqual(trace[-1]["adventure"]["elapsed_minutes"], saved["minutes"])
+        check.assertEqual(trace[-1]["adventure"]["door_open"], not lead)
+        check.assertIsNone(await db.dm_scenes.find_one({f"facts.manifest.{k}": v for k, v in key.items()}))
+        if stage == "after":
+            if lead:
+                for consumed in (91502, 91504, 91505, 91506):
+                    check.assertEqual(await world_exchange(cog, store, actor, consumed), (DENIAL, None, []))
+                # The nearest visible feature here has no approved check.
+                check.assertEqual(
+                    (await world_exchange(cog, store, actor, next(numbers)))[0], QUESTIONS["clarify_target"]
+                )
+            await confirm(f"clear adventure {version}", "Clear selection")
+            check.assertEqual(await player(actor, begin), DENIAL)
+            check.assertEqual(await setup(f"activate adventure {version} search {actor.user_id},4"), (DENIAL, None))
+            alternate = world_adventure()
+            label = "Filigree sextant" if lead else "Banded geode"
+            skill = "perception" if lead else "investigation"
+            alternate["locations"][0]["terrain"].extend([
+                dict(cell=[2, 1], kind="low", label="Tin cup", visibility="party"),
+                dict(cell=[3, 3], kind="low", label="Hidden panel", visibility="hidden"),
+            ])
+            alternate["locations"][0]["terrain"][0]["label"] = label
+            alternate["checks"].append(dict(id="test", location="hall", target=label, skill=skill, dc=16))
+            other = await approve(json.dumps(alternate).encode())
+            await confirm(f"activate adventure {other} arrival {party}", "Activate template")
+            check.assertIn("Room hall · 0 minutes", await player(actor, begin, Fact.ARRIVE))
+            private = ("brass key", "Banded geode" if lead else "Filigree sextant", "Overturned desk")
+            proposal, control, trace = await world_exchange(
+                cog, store, actor, 91507, action="I puzzle out the fine detail on the nearest piece.", private=private
+            )
+            check.assertIn(f"{skill.capitalize()} check", proposal)
+            check.assertIn(label, proposal)
+            check.assertEqual(trace[-1]["context"]["subject"]["label"], label)
+            with patch("d20.expression.random.randrange", return_value=19) as dice:
+                outcome = await world_click(cog, actor, control, 91508)
+                check.assertIn("Perception 19." if lead else "Investigation 20.", outcome)
+                dice.assert_called_once()
+            prompt, control, trace = await world_exchange(
+                cog,
+                store,
+                actor,
+                next(numbers),
+                operation="Leave a peace offering",
+                action="I'll set one ration down in a gesture of goodwill.",
+                private=private,
+            )
+            check.assertIn("One ration and one minute", prompt)
+            item = next(i for i in trace[-1]["inventory"]["entries"] if i["kind"] == "consumable")
+            check.assertIn(item["ref"], [o["item_ref"] for o in trace[-1]["legal_actions"]["entries"]])
+            await confirm(activate, "Activate template")
+            await world_click(cog, actor, control, next(numbers), denied=True)
+            resumed = await player(actor, begin)
+            check.assertEqual(len((await snapshot())[0]), 2)
+            check.assertIn(saved, (await snapshot())[0])
+            check.assertEqual((await snapshot())[1:3], before[1:3])
+            if lead:
+                check.assertIn("Room hall · 15 minutes", resumed)
+                check.assertIn("brass key", resumed)
+                check.assertIn("distant bell", resumed)
+                check.assertEqual(await player(actor, wait, number=91503), DENIAL)
+                check.assertIn("door is open", await player(actor, "Open the door", Fact.OPEN))
+                check.assertIn("Room study", await player(actor, "Go through the door", Fact.CROSS))
+                check.assertIn("brass key", (await world_exchange(cog, store, actor, next(numbers), read="context"))[0])
+                with patch("d20.expression.random.randrange", side_effect=AssertionError) as draws:
+                    check.assertIn("already", await player(actor, search))
+                    check.assertIn("already", await player(actor, offer))
+                    check.assertIn("already", await player(actor, "Open the door"))
+                    later = await player(actor, wait, Fact.WAIT)
+                    check.assertIn("27 minutes", later)
+                    check.assertNotIn("distant bell", later)
+                    draws.assert_not_called()
+                current = await snapshot()
+                retained = next(w for w in current[0] if w["start"] == active)
+                for field in ("loot", "fired", "encounters", "discoveries", "deviations", "objectives"):
+                    check.assertEqual(retained[field], saved[field])
+                journal = [r for r in current[3] if r.get("start") == active]
+                check.assertEqual([event for row in journal for event in row["fired"]], ["entry", "open", "bell"])
+                check.assertEqual([c for row in journal for c in row["costs"]], [dict(resource_id="ration", amount=1)])
+                check.assertEqual(
+                    (await store.recorded(actor, scope, Phase(action_id="world:91502", phase_id="resolve"))).check.dc,
+                    14,
+                )
+            else:
+                check.assertIn("Room study · 1 minute", resumed)
+                check.assertNotIn("brass key", resumed)
+                check.assertIn("Room hall", await player(actor, "Go through the door", Fact.CROSS))
+            check.assertEqual((await snapshot())[1:3], before[1:3])
+            if not lead:
+                prompt, control, _ = await world_exchange(
+                    cog, store, actor, next(numbers), operation="Leave a peace offering", action=offer
+                )
+                check.assertIn("One ration and one minute", prompt)
+                await world_click(cog, actor, control, next(numbers), public=Fact.OFFER)
+                check.assertEqual([i["quantity"] for i in (await snapshot())[1]], [17, 1, 2])
+                check.assertIn("already", await player(actor, offer))
+        if lead:
+            first = await db.dm_worlds.find({"start.scope": scope.dict()}).sort("start.version", 1).to_list(None)
+        else:
+            check.assertEqual(
+                await db.dm_worlds.find({"start.scope.channel_id": 65001}).sort("start.version", 1).to_list(None), first
+            )
+    print(
+        "PASS T27/T28: registered world location -> adventure + context -> rules + legal_actions -> confirmation", stage
+    )
+    print("PASS T27/T28/A02/A03 and scoped T31: two starts, clock, deviation, re-entry and retained gear", stage)
+
+
 async def release_checks(bot, store, stage, menu, press, submit, extract, numbers):
     """T22–25/S04–08. No release, approval, active manifest or historical state is planted by the fixture."""
     from dataclasses import replace
@@ -6037,6 +6854,10 @@ Text: Silver rain.
                 "torch",
                 "quiver",
                 "ember wake",
+                "brass key",
+                "hidden panel",
+                "overturned desk in study",
+                "ivory token",
                 "silt",
                 "friend",
                 "aim",
@@ -6282,6 +7103,10 @@ Text: Silver rain.
             await edit("consume", "stack", amount=1)
             await edit("consume", "light", amount=1)
             await check_pack()
+            await adventure_checks(
+                bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state
+            )
+            await check_pack()
             if spell:
                 export = await beyond_export()
                 export["owner"] = str(reserve.user_id)
@@ -6355,6 +7180,9 @@ Text: Silver rain.
         check.assertEqual((await gear())["charges"], 2 if spell else 1)
         for instruction in (activate, rollback, f"activate synthetic {other_version}=none"):
             check.assertEqual(await setup(instruction), (DENIAL, None))
+        adventure = (await campaign())["adventure"]
+        check.assertEqual(await setup(f"clear adventure {adventure['version']}"), (DENIAL, None))
+        await refused(actor, "Begin the adventure", DENIAL)
         if spell:
             check.assertEqual((await invoke(reserve, "Refresh my character"))[0], DENIAL)
         choice = (await invoke(peer))[1]
@@ -6369,6 +7197,10 @@ Text: Silver rain.
             check.assertEqual((await store.read(actor, scope)).character.sheet.slots["3"], 1 if spell else 2)
             check.assertEqual((await store.read(peer, scope)).character.sheet.slots["1"], 1 if spell else 0)
             check.assertFalse((await scene())["turns"]["action"])
+            await check_pack()
+            await adventure_checks(
+                bot, stage, menu, press, submit, numbers, host, actor, delegate, edition, scope, state
+            )
             await check_pack()
             if not spell:
                 await refused(actor, shot, DENIAL, number=81000)
@@ -6487,11 +7319,13 @@ Text: Silver rain.
                 check.assertEqual((await state())[2:], spent[2:])
                 check.assertFalse((await scene())["turns"]["action"])
                 check.assertEqual((await gear())["charges"], 1)
+        check.assertEqual((await campaign())["adventure"], adventure)
         job = await db.dm_sourcebooks.find_one({**key, "declaration.source_ref": "marsh"})
         check.assertEqual((config.library.root / job["object_key"]).read_bytes(), source)
         for earlier, old in original_campaigns.items():
             check.assertEqual(await db.dm_campaigns.find_one({"scope.channel_id": earlier}), old)
         original_campaigns[channel] = await campaign()
+    await world_checks(bot, store, stage, menu, press, submit, extract, numbers)
     print("PASS T23/T24/S05/S08: scoped gear warnings and retained migration audits", stage)
     print("PASS T08/G02/T24/T25/S07/S08: mixed packs, private counts and retained pins", stage)
     print(
@@ -6784,6 +7618,172 @@ Text: test.
     print("PASS T21/T22/T23/S01/S03/S04: registered review, correction, closure, confirmation and retry", stage)
 
 
+STUDY = "I trace the workmanship on whichever of these is closest."
+
+
+def bridge_room(scope, index=0, dc=10):
+    """Only the trusted catalog and scene supply object identity, modifiers, DC and clue."""
+    from ai_dm.exploration import Scene
+
+    labels = ("Filigree Octant", "Gilded Nacre", "Veiled Reliquary")
+    subjects, rules = [], []
+    for i, label in enumerate(labels):
+        key = f"socket-{i}"
+        subjects.append(
+            dict(
+                target="object",
+                label=label,
+                instance_id=key,
+                distance=1 if i == index or i == 2 else 4,
+                eligible=True,
+                visible=i != 2,
+                discretionary_allowed=False,
+            )
+        )
+        rules.append(
+            dict(
+                rules=RULES,
+                definition_id=f"examine-{i}",
+                version="first",
+                source_id="folio",
+                locator="gallery",
+                layer="specific",
+                target="object",
+                instance_id=key,
+                max_distance=5,
+                timing="action",
+                interrupts=(),
+                resolution=dict(
+                    kind="check", skill="perception", dc=dict(value=dc, origin="approved", record_id="pinned-limit")
+                ),
+                title=f"Examine {label}",
+                page=i + 1,
+                source_revision="first",
+                visibility="player",
+                audit=None,
+            )
+        )
+    source = dict(
+        rules=RULES,
+        source_id="folio",
+        origin="synthetic",
+        revision="first",
+        compatible_with=RULES.edition,
+        excluded=False,
+        locators=("gallery",),
+    )
+    clue = dict(instance_id=subjects[index]["instance_id"], definition_id=rules[index]["definition_id"])
+    return Scene(
+        scene_id="gallery",
+        discovered=(),
+        facts=dict(
+            manifest=dict(scope=scope, host=HOST.user_id, rules=RULES, sources=[source], definitions=rules),
+            owner_id=PLAYER.user_id,
+            character_id="same",
+            subjects=subjects,
+            can_act=True,
+            turn="outside_combat",
+            action_available=True,
+            interrupts=(),
+        ),
+        clues=(
+            dict(
+                clue, visibility="owner", clue_id="secret", text=("Three etched waves.", "A hairline fracture.")[index]
+            ),
+            dict(clue, visibility="dm", text="Unseen watcher.", clue_id="warden"),
+        ),
+        effects=[dict(effect_id="lens", applies_to="perception", bonus=2, advantage=False, disadvantage=False)],
+    )
+
+
+def inspect_nearest(body):
+    """Scripted chat transport policy. Every selection depends on an earlier read."""
+    import json
+
+    def call(name, **args):
+        return dict(id=name, type="function", function=dict(name=name, arguments=json.dumps(args)))
+
+    data = {m["tool_call_id"]: json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"}
+    if not data:
+        calls = [call("location")]
+    elif "context" not in data:
+        page = data["location"]
+        nearest = min(page["entries"], key=lambda row: row["distance_ft"])
+        calls = [
+            call("context", location_ref=page["location_ref"], subject_ref=nearest["ref"]),
+            call("rules", mode="title", query=nearest["label"]),
+        ]
+    elif "legal_actions" not in data:
+        check.assertEqual(data["context"]["citation"], data["rules"]["entries"][0])
+        calls = [call("legal_actions")]
+    else:
+        calls = []
+    if calls:
+        message = dict(role="assistant", tool_calls=calls)
+    else:
+        chosen = next(
+            o for o in data["legal_actions"]["entries"] if o["target_ref"] == data["context"]["subject"]["ref"]
+        )
+        message = dict(
+            role="assistant", content=json.dumps(dict(choice=dict(kind="propose", action_ref=chosen["action_ref"])))
+        )
+    return json.dumps(
+        dict(
+            choices=[dict(index=0, message=message, finish_reason="tool_calls" if calls else "stop")],
+            usage=dict(prompt_tokens=30, completion_tokens=10, total_tokens=40),
+        )
+    )
+
+
+async def bridge_checks(bot, stage):
+    """Real transaction, simulated Discord and chat. Reopen the journal after the restart."""
+    from unittest.mock import patch
+    from ai_dm.integrations.provider import ChatCompletions
+
+    post = AsyncMock(side_effect=inspect_nearest)
+    store = await bind_store(bot, tool_provider=ChatCompletions("offline", post))
+    cog = bot.get_cog("ManagedCommands")
+    for index, dc in enumerate((10, 14)):
+        actor = Actor(PLAYER.guild_id, 7601 + index, PLAYER.user_id)
+        scope = Scope(guild_id=actor.guild_id, channel_id=actor.channel_id, campaign_id=f"gallery-{index}")
+        if stage == "before":
+            scene = bridge_room(scope, index, dc)
+            campaign = Campaign(scope=scope, rules=RULES, operators=[dict(user_id=HOST.user_id, role="host")])
+            await store.provision(campaign, (local_pc(1),), scenes=(scene,), catalog_digest=scene.facts.manifest.digest)
+            await command(cog, actor, ASSOCIATED, "associate my character", 100)
+            for number in (101, 103):
+                inter = synthetic_interaction(cog, actor, number, action=STUDY)
+                await bot.get_slash_command("avrae-dm").invoke(inter)
+                inter.channel.send.assert_not_awaited()
+                review = inter.followup.send.await_args.kwargs
+                check.assertTrue(review["ephemeral"])
+                button = review["view"].children[0]
+                click = synthetic_interaction(cog, actor, number + 1)
+                click.data.custom_id = button.custom_id
+                with patch("d20.expression.random.randrange", side_effect=[10]) as dice:
+                    if number == 101:
+                        with patch("motor.motor_asyncio.AsyncIOMotorCollection.replace_one", side_effect=RuntimeError):
+                            await button.callback(click)
+                        check.assertEqual(click.followup.send.await_args.args[0], DENIAL)
+                        check.assertEqual((await store.read(actor, scope)).revision, 1)
+                    else:
+                        await button.callback(click)
+                        check.assertIn("Perception 12.", click.followup.send.await_args.args[0])
+                    dice.assert_called_once()
+                    click.channel.send.assert_not_awaited()
+        previous = post.await_count
+        for number in (101, 103):
+            await command(cog, actor, DENIAL, STUDY, number)
+        check.assertEqual(previous, post.await_count)
+        check.assertIsNone(await store.recorded(actor, scope, Phase(action_id="explore:101", phase_id="resolve")))
+        entry = await store.recorded(actor, scope, Phase(action_id="explore:103", phase_id="resolve"))
+        check.assertEqual((entry.rolls[0].total, entry.definition.resolution.dc.value), (12, dc))
+        check.assertEqual(entry.discoveries, () if index else ("secret",))
+        check.assertEqual((await store.read(actor, scope)).revision, 2)
+        check.assertFalse(await store.outstanding(actor, scope))
+    print("PASS T10/T29: confirmed exact instance, rollback, replay and private discovery", stage)
+
+
 async def verify(bot, stage):
     verify_managed_registration(bot)
     store = await bind_store(bot)
@@ -6822,13 +7822,21 @@ async def verify(bot, stage):
     await reaction_checks(bot, store, stage)
     await sparring_checks(bot, store, stage)
     await patrol_checks(bot, store, stage)
+    await bridge_checks(bot, stage)
 
 
-def run(stage):
+async def verify_adventure(bot, stage):
+    verify_managed_registration(bot)
+    store = await bind_store(bot)
+    await release_checks(bot, store, stage, *setup_controls(bot, stage))
+
+
+def run(stage, *, adventure=False):
     from dbot import bot
 
     try:
-        bot.loop.run_until_complete(verify(bot, stage))
+        probe = verify_adventure if adventure else verify
+        bot.loop.run_until_complete(probe(bot, stage))
     finally:
         bot.loop.run_until_complete(bot.close())
 

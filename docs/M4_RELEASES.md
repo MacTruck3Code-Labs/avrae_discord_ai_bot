@@ -87,9 +87,9 @@ publish synthetic JOB 1=burst/8d6/pre_cast 2=conduit/1d8/hit 3=general/1d20/acti
 Creation and activation alone leave a new campaign without PCs, equipment
 or an encounter. **There is no general operator enrollment, encounter or
 item grant command.** To exercise the playable example use the disposable
-native probe below. Its [registered scenario](../tests/selfhost/persistence.py#L5975)
+native probe below. Its [registered scenario](../tests/selfhost/persistence.py#L6209)
 performs the steps above in channels 63001 and 63002, then a
-[trusted fixture](../tests/selfhost/persistence.py#L5896) reads the active
+[trusted fixture](../tests/selfhost/persistence.py#L5911) reads the active
 publication back. It uses the same insert-only checks as campaign bootstrap
 to supply local PC ownership, preparation, training, a patrol, grid, schedule
 and loot offers. It stages a reserve Beyond owner in 63001. No release, approval
@@ -126,7 +126,7 @@ history or an invalid container graph blocks the read. Keep the audit with
 the inventory and investigate those records together. Never rewrite a pin
 or reissue an item to recover a count.
 
-The [mixed-pack probe](../tests/selfhost/persistence.py#L6075) uses the
+The [mixed-pack probe](../tests/selfhost/persistence.py#L6313) uses the
 existing internal inventory service to claim, pack, transfer and consume
 ordinary items alongside the equipped rod. After those operations the first
 owner has 12 arrows and 3 torches in channel 63001, and 17 arrows and 5
@@ -205,8 +205,8 @@ compatibility only. Equipment, attunement and payment checks still apply.
 | Criteria | Reproducible checks |
 | --- | --- |
 | T08, G02, T24, T25, S07, S08 | [Mixed packs](#checking-a-mixed-pack) cover private counts, multiple owners, compatible payment and recharge, restart, duplicate actions and two rollbacks. [Unit regressions](../tests/unit/managed_releases_test.py) reject invalid scope, missing audit, orphaned contents and recharge under excluded or incompatible recipes. |
-| T23, T24, S05, S08 | [Registered previews and audits](../tests/selfhost/persistence.py#L6111) compare the warning with each saved flag for a [local tool alone](../tests/selfhost/persistence.py#L6231), mixed packs, exclusions, incompatible packages, empty rollback and reinstatement. [Identity checks](../tests/unit/managed_releases_test.py#L171) cover partial matches and originally excluded recipes. |
-| T22, S04 | [Registered setup](../tests/selfhost/persistence.py#L5975) covers duplicate staging, missing approval and publication, stale originals, superseded corrections, lost replies, duplicate controls and failure of the final audit insert. [Earlier review tests](M4_REVIEW.md#evidence) cover rights drift and extraction consistency. |
+| T23, T24, S05, S08 | [Registered previews and audits](../tests/selfhost/persistence.py#L6349) compare the warning with each saved flag for a [local tool alone](../tests/selfhost/persistence.py#L6469), mixed packs, exclusions, incompatible packages, empty rollback and reinstatement. [Identity checks](../tests/unit/managed_releases_test.py#L171) cover partial matches and originally excluded recipes. |
+| T22, S04 | [Registered setup](../tests/selfhost/persistence.py#L6209) covers duplicate staging, missing approval and publication, stale originals, superseded corrections, lost replies, duplicate controls and failure of the final audit insert. [Earlier review tests](M4_REVIEW.md#evidence) cover rights drift and extraction consistency. |
 | T23, S05 | [Release policy](../tests/unit/managed_releases_test.py) and the same probe check host ownership, forged and cross-channel controls, undelivered and copied reviews, exclusion closure, two enabled books, concurrent confirmations and pending locks. |
 | T24, S06, S08 | Both editions use identical names, player and instance IDs. The probe verifies independent versions, blocked superseded rollback, protected references, explicit retention, empty rollback, original bytes and unchanged journals, budgets and balances. |
 | T14, T16, T25, S07, T36, T37 | The same registered path covers private choices, blast and miss, exact costs, scheduled recharge, map delivery, refresh denial and recovery. [Existing reactions](M3_REACTIONS.md#evidence), [maps](M3_MAPS.md#t37-evidence) and [import scenarios](M4_AUTOMATION.md#evidence) include visibility changes and revocation. |

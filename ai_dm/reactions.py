@@ -516,6 +516,9 @@ def party(entry: Journal, scene: Encounter) -> str | None:
         return tactics.public(entry, scene)
     if not entry.root.public_result or not scene.shared_target(entry.root.subject):
         return None
+    if entry.root.request.target == "npc" and not entry.waiting:
+        # Legacy party templates name a specific creature. Keep other outcomes private.
+        return None
     if entry.root.request.target == "partner":
         if not any(s.character_id == entry.root.subject.instance_id and s.visible is True for s in scene.turns.order):
             return None

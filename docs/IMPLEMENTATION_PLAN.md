@@ -1,4 +1,13 @@
 # Implementation plan — V1
+
+## M5 AI orchestration target (proposed; not implemented evidence)
+
+Ordinary `/avrae-dm action:<natural-language text>` requests must reach a bounded LLM coordinator, not require a local phrase match. The model iteratively requests typed, authorized campaign and Avrae tools, clarifies ambiguity, proposes actions, and narrates committed results. Server-derived identity, campaign scope, edition, revision and audience remain authoritative. Deterministic services validate legality, roll dice, spend resources and commit state/journal/outbox atomically. No arbitrary database queries, executable model output, raw Avrae flags or model-selected credentials. Filter data before model exposure and again before delivery; separate NPC/DM knowledge from player narration. Pending player reactions suspend execution until authorized choice or deterministic timeout; never let the model choose for a player. Private delivery failure must not become public disclosure.
+
+Implementation sequence: #72 provider, #73 registry, #74 coordinator, #75 context, #76 execution, #77 narration, #78 reactions, #79 NPC decisions, #80 delivery, #81 acceptance. #66 remains the operator-approved real-model gate; #33/#34 require integrated evidence. Preserve existing offline fixtures and deterministic services; no live calls or deployment without separate authorization. Human approval and merge required.
+
+See [LLM orchestration decision](decisions/llm-orchestration.md) for details.
+
 This plan records the M0 proposal. [M2.7 evidence](M2_REFRESH.md#evidence) covers T36 and extends T02/T05/T08/T09/T12 and scoped T31. [M2.6 evidence](M2_NARRATION.md#evidence) covers T11, G01/G02 and scoped T31/T33/O02. [M2.5 evidence](M2_COMBAT.md#evidence) covers T09, T12 and the pre-M3 interruption gate of T14 with partial G03/G10. [M2.4 evidence](M2_EXPLORATION.md#evidence) covers T10 and the bookshelf and discovery portions of G04/T28/T29. [M2.3 evidence](M2_INVENTORY.md#evidence) covers T08/G02 and the inventory portions of T25/T31/S07/A04. [M2.2 evidence](M2_RULES.md#evidence) covers T07 and preflight portions of T09/T10 with partial G01/G03/G04/S06 checks. [M2.1 evidence](M2_INTENT.md#evidence) covers T07 and interpretation-stage T11 with partial G01, S01 and O02 checks. [M1.4 evidence](M1_AVRAE.md#reproduction-and-evidence) covers T02/T05 with partial G01/G10/O01 checks. See [M1.3 persistence evidence](M1_PERSISTENCE.md) and [replica-set checks](../tests/selfhost/persistence.py) for T04/T06 and partial G09/O01/O02/O03 coverage. Baseline and evidence in REPOSITORY_ASSESSMENT.md; ADRs 0001–0004 are proposed until human approval. Milestones follow dependency order. No deployment or paid services. The owner changed command names after M1. [M2.3a (#43)](M1_COMMANDS.md) supersedes earlier names throughout the plan and handoff. Historical evidence through M2.3 predates this change.
 
 ## Milestone integration
@@ -62,6 +71,17 @@ Extend T21–T25 with T36 across version conflicts, activation and rollback. Rec
 Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage campaigns, books, spells, items, monsters and rules privately. Components: setup menu, permissions, secure upload/CLI, jobs, parsers, normalized definitions, validation/compiler, review and release service, retrieval. Tasks: rights/edition metadata and baseline license verification; text PDF/JSON/Markdown/plain text/manual and verified homebrew fixtures, reject OCR-only/unsafe file/archives; source/page refs, size/hash/dedup, bounded extraction, typed unknowns, provenance and conflicts; normalize all content categories including classes/species/feats, tables/lore; allowlist effects/dice/reference validation and isolated simulations; per-record unsupported, private review and correction; hash-bound approval, explicit campaign activation/exclusions/compatibility, atomic manifest and rollback; retain old versions/instances, no activation mid-pending; scoped text retrieval and deletion/retention. Support adventure template ingestion/review contracts for M5. Acceptance: failed/unapproved no active changes; approved imported spell/charged item uses same M3 pipeline; version conflicts not silently merged. Tests T20 formats/rights/parser safety/provenance, T21 invalid/unsupported/conflict detection and simulation, T22 staged failure/idempotent import/approval, T23 authorization/forged callback and explicit activation/exclusion, T24 same-name edition/version pin/rollback, T25 imported spell/item use and recharge in-world. Risks: extraction accuracy, content licenses, nested spell lookup, no external data assumed. Done: secure validated supported formats with coverage list and operator review, human gate.
 
 ## M5 — Adventure management
+
+[Offline bookshelf acceptance](M5_MODEL_ACCEPTANCE.md) covers portions of G01, G04, G09, A02, A04 and O02 through T07, T10, T11, T27–T29 and T33. The operator-only real-model gate remains unverified.
+
+[M5.AI.5 execution evidence](M5_MECHANICAL_EXECUTION.md#evidence) adds registered offline confirmation, scoped checks, aimed attacks and spells, charged inventory, charted movement, pending reactions and rollback cases. It covers portions of T07–T10, T13–T17, T25, T29 and T33 across G01–G07, G09, S07, A04 and O02. Real-model acceptance remains separate.
+
+[M5.AI.4 evidence](M5_CAMPAIGN_CONTEXT.md#evidence) covers scoped current-scene retrieval and portions of T24, T28 and T29. M5.2 supplies current visits. Broader memory has contract tests only.
+
+[M5.1 evidence](M5_ADVENTURES.md#evidence) maps T26 and A01 to private synthetic JSON import, dependency review, exact template approval and chapter and party selection. Selection and player-initiated creation are separate.
+
+[M5.2 evidence](M5_WORLD.md#evidence) covers T27, T28, A02, A03 and the adventure portion of T31 through two scoped approvals, independent play, switching and restart.
+
 Depends on M4, M3. Objective: run independent adventure instances from approved template. Components: adventure graph, scene/geometry, encounter spawning, NPC knowledge, objectives, loot, world clock, disclosure. Tasks: validate chapter/location/edge/encounter/trigger/DC/reward refs and secrets; select start; bind campaign instance; store progression, doors, clues, NPC relationship, elapsed time, encounters, consumed loot and deviations; authored checks/trigger evaluation, lawful grants, no respawn by default; filter queries and model inputs/output by visibility and tenant; use NPC knowledge not DM omniscience. Acceptance: two instances differ without leaks; choices/discoveries/rewards persist; future chapters/other PCs cannot be revealed. Tests T26 import/review/start chapter, T27 independent instance progression/loot/NPC, T28 deviation/trigger/discovery/no duplicate reward restart, T29 adversarial spoiler/tenant/private access, T30 NPC context and disclosure filter. Risks: graph extraction ambiguity, prompt injection, unsupported narrative mechanics. Done: playable synthetic multi-scene module, privacy negative tests and operator docs, human gate.
 
 ## M6 — Integrated V1 validation and deployment readiness
@@ -72,7 +92,7 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 
 | ID | Required outcome | Milestone | Automated test(s) |
 | --- | --- | --- | --- |
-| G01 | /avrae-dm only, infer action, no Avrae syntax/bypass | M2 | [T03 registration and invocation](../tests/unit/managed_commands_test.py),T07,T31 + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
+| G01 | /avrae-dm only, infer action, no Avrae syntax/bypass | M2 | [T03 registration and invocation](../tests/unit/managed_commands_test.py),T07,T31 + [M5.AI.3 callback tests](M5_ACTION_COORDINATOR.md#handoff-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | G02 | Private correct arrows, no mutation/roll | M2 | T08,T31 + [M2.3 inventory](M2_INVENTORY.md#evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) + [M4.7 mixed packs](M4_RELEASES.md#checking-a-mixed-pack) |
 | G03 | Pinned fireball, legal area/constraints/saves, exact costs/HP; reject illegal | M3 | T09,T13,T14,T31 + [M3.2 areas and cover](M3_SPATIAL.md#evidence) + [M2.2 validation](M2_RULES.md#evidence) + [M2.5 combat](M2_COMBAT.md#evidence) + [M3.3 staged reactions](M3_REACTIONS.md#evidence) |
 | G04 | Bookshelf location/status/bonuses, roll only if needed, earned secrets | M5 | T10,T28,T29,T31 + [M2.2 validation](M2_RULES.md#evidence) + [M2.4 bookshelf](M2_EXPLORATION.md#evidence) |
@@ -90,12 +110,12 @@ All IDs from handoff section 13. Primary milestone indicates first complete acce
 | S06 | Same-name editions separate, update not silent | M4 | T24 + [M2.2 validation](M2_RULES.md#evidence) + [M4.3 candidates](M4_EXTRACTION.md#evidence) + [M4.5 edition and house rules](M4_RULES.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
 | S07 | Approved item/spell /avrae-dm resource/legal reactions/results | M4 | T25,T14,T16,T31 + [M4.4 imported automation](M4_AUTOMATION.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M4.7 releases](M4_RELEASES.md#evidence) |
 | S08 | Rollback manifest without history/item corruption | M4 | T24 + [M4.7 releases](M4_RELEASES.md#evidence) |
-| A01 | Adventure import, review refs and start chapter | M5 | T26 + [M4.1 setup portion](M4_SETUP.md#evidence) |
-| A02 | Two independent instances progression/loot/NPC/decisions | M5 | T27 |
-| A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | T28 + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
-| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
+| A01 | Adventure import, review refs and start chapter | M5 | [T26, M5.1](M5_ADVENTURES.md#evidence) + [M4.1 setup portion](M4_SETUP.md#evidence) |
+| A02 | Two independent instances progression/loot/NPC/decisions | M5 | [T27, independent worlds](M5_WORLD.md#evidence) |
+| A03 | Deviations/discoveries/triggers/rewards persist, no respawn | M5 | [T28, progression and restart](M5_WORLD.md#evidence) + [M2.4 discovery portion](M2_EXPLORATION.md#evidence) |
+| A04 | No spoilers, private stats/data, cross-campaign | M5 | T29,T30,T37 + [M5.AI.4 private context](M5_CAMPAIGN_CONTEXT.md#evidence) + [M5.AI.2 scoped registry](M5_GAMEPLAY_TOOLS.md#evidence) + [M2.3 inventory portion](M2_INVENTORY.md#evidence) + [M2.4 disclosure portion](M2_EXPLORATION.md#evidence) |
 | O01 | Restart character/campaign/pending; backup bytes/refs | M6 | T02,T17,T32 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M1.4 adapter checks](M1_AVRAE.md#reproduction-and-evidence) + [M4.2 staging](M4_INGESTION.md#evidence) |
-| O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
+| O02 | Discord/LLM/import failures no duplicate/invent/leak | M6 | T11,T22,T33 + [M5.AI.1 offline provider](M5_TOOL_PROVIDER.md#evidence) + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) + [M2.6 delivery](M2_NARRATION.md#evidence) |
 | O03 | Accurate docs, tested Docker, example config/migrations/limits | M6 | T01,T06,T34 + [M1.3 storage checks](M1_PERSISTENCE.md#reproduction-and-evidence) |
 
 ## Cross-cutting risks and gates
