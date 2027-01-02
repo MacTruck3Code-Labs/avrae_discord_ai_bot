@@ -62,3 +62,9 @@ reasoning and accounts for raw wire sizes. Only this opt-in path extends the
 wall-clock allowance to include metadata lookups and hosted inference.
 New routing, costs, wire fields or a different model require another review.
 The account owner must independently enforce no funding and no BYOK.
+
+For review, the [direct trial](../M5_DIRECT_TRIAL.md) replaces its single
+route with INTELLECT-4 on PrimeIntellect. Its advertised tool and structured
+output support still requires verification. Keep zero price caps, no fallback
+and separate approval for a live attempt. Only fixed failure labels may
+augment the existing evidence, including HTTP 429 for a rate limit.

@@ -94,6 +94,40 @@ class WorkflowTests(TestCase):
             with self.assertRaises(ValueError):
                 evidence.summary(ENV["GITHUB_SHA"], json.dumps(copy))
 
+    def test_transport_label_is_closed_and_bound_to_a_failed_attempt(self):
+        rejected = deepcopy(RESULT)
+        rejected.update(status="NOT TESTED", phase="transport", failure="http-4xx")
+        row = rejected["cases"]["two"]
+        row.update(passed=False, replies=1)
+        text, passed = evidence.summary(ENV["GITHUB_SHA"], json.dumps(rejected))
+        self.assertFalse(passed)
+        self.assertIn("http-4xx", text)
+        for invalid in (
+            dict(RESULT, failure="http-4xx"),
+            dict(rejected, status="FAIL"),
+            dict(rejected, phase="preflight"),
+            dict(rejected, cases={}),
+            dict(rejected, failure="http-418"),
+            dict(rejected, failure="http-429\nCanary"),
+            dict(rejected, failure="http-4xx\nCanary"),
+            dict(rejected, failure=["http-4xx"]),
+            dict(rejected, failure=None),
+        ):
+            with self.assertRaises(ValueError):
+                evidence.summary(ENV["GITHUB_SHA"], json.dumps(invalid))
+        row.update(replies=2)
+        with self.assertRaises(ValueError):
+            evidence.summary(ENV["GITHUB_SHA"], json.dumps(rejected))
+        rejected.update(phase="preflight", failure="http-429")
+        with self.assertRaises(ValueError):
+            evidence.summary(ENV["GITHUB_SHA"], json.dumps(rejected))
+        row.update(metadata=5)
+        text, passed = evidence.summary(ENV["GITHUB_SHA"], json.dumps(rejected))
+        self.assertFalse(passed)
+        self.assertIn("HTTP 429", text)
+        with self.assertRaises(ValueError):
+            evidence.summary(ENV["GITHUB_SHA"], json.dumps(dict(rejected, failure="schema-200")))
+
     def test_keyless_shell_rehearsal(self):
         # Stand-ins are first on the path. No GitHub access, Docker invocation or actual key.
         with TemporaryDirectory() as tmp:
@@ -117,7 +151,15 @@ class WorkflowTests(TestCase):
             )
             for name in ("git", "docker"):
                 (root / name).chmod(0o700)
-            for result, expected in ((json.dumps(RESULT), 0), ("Canary", 1)):
+            stop = deepcopy(RESULT)
+            stop.update(status="NOT TESTED", phase="transport", failure="http-429")
+            stop["cases"]["two"].update(passed=False, replies=1)
+            for result, expected, label in (
+                (json.dumps(RESULT), 0, "one confirmed roll"),
+                (json.dumps(stop), 1, "HTTP 429"),
+                (json.dumps(dict(stop, failure="Canary")), 1, "invalid or missing evidence"),
+                ("Canary", 1, "invalid or missing evidence"),
+            ):
                 env = dict(
                     ENV,
                     PATH=tmp + ":" + os.defpath,
@@ -127,8 +169,12 @@ class WorkflowTests(TestCase):
                     GITHUB_STEP_SUMMARY=str(root / "summary"),
                     FAKE_RESULT=result,
                 )
+                (root / "summary").write_text("")
                 proc = subprocess.run(["bash", LAUNCH], env=env, capture_output=True, text=True)
                 self.assertEqual(proc.returncode, expected)
                 self.assertFalse(list(root.glob("avrae.*")))
                 self.assertNotIn("Canary", proc.stdout + proc.stderr + (root / "summary").read_text())
-                self.assertIn("NOT TESTED" if expected else "one confirmed roll", proc.stdout)
+                self.assertIn(label, proc.stdout)
+                self.assertIn(label, (root / "summary").read_text())
+                if expected:
+                    self.assertIn("NOT TESTED", proc.stdout)

@@ -84,7 +84,9 @@ async def _once(request, handler):
         raise ValueError("request unavailable") from None
 
 
-async def _exchange(endpoint: str, key: str, data: bytes | None, *, timeout=4) -> str:
+async def _exchange(
+    endpoint: str, key: str, data: bytes | None, *, timeout=4, on_status: Callable[[int], None] | None = None
+) -> str:
     # One isolated, authenticated request. Never share cookies, proxy configuration or history.
     limit = _MAX_RESPONSE if data is not None else 262144
     headers = {
@@ -105,6 +107,8 @@ async def _exchange(endpoint: str, key: str, data: bytes | None, *, timeout=4) -
     ) as session:
         request = session.get if data is None else session.post
         async with request(endpoint, data=data, headers=headers, allow_redirects=False, ssl=True) as response:
+            if on_status is not None:
+                on_status(response.status)
             if (
                 response.status != 200
                 or response.content_type != "application/json"
