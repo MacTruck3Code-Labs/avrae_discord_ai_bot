@@ -72,6 +72,8 @@ Depends on M1 contracts and M2/M3 mechanics. Objective: operator can manage camp
 
 ## M5 — Adventure management
 
+The [optional external bookshelf check](M5_OPENROUTER.md) reuses the synthetic T07, T10, T11 and T33 cases. Its offline adapter tests add no real-model or local acceptance evidence.
+
 [Offline bookshelf acceptance](M5_MODEL_ACCEPTANCE.md) covers portions of G01, G04, G09, A02, A04 and O02 through T07, T10, T11, T27–T29 and T33. The operator-only real-model gate remains unverified.
 
 [M5.AI.5 execution evidence](M5_MECHANICAL_EXECUTION.md#evidence) adds registered offline confirmation, scoped checks, aimed attacks and spells, charged inventory, charted movement, pending reactions and rollback cases. It covers portions of T07–T10, T13–T17, T25, T29 and T33 across G01–G07, G09, S07, A04 and O02. Real-model acceptance remains separate.
