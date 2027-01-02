@@ -1,0 +1,47 @@
+# ADR 0007 — Operator-selected chat API
+
+**Proposed for human review.** Refs #66 and Refs #81. This decision would
+allow a separately approved synthetic trial. It grants no access, budget,
+network change, deployment or permission to run a trial.
+
+## Context
+
+The [orchestration decision](llm-orchestration.md) calls for iterative
+access to authorized tools. An operator should be able to bring one
+compatible endpoint without installing a model. Local hosting is on hold.
+OpenRouter is an optional future trial candidate. No vendor has been
+selected or verified.
+
+## Proposed decision
+
+Bind the [existing provider](../M5_TOOL_PROVIDER.md) to one authenticated
+HTTPS transport during headless startup. Require explicit synthetic mode
+and exact operator-approved guild, channel and campaign combinations.
+No Discord configuration, player keys, model discovery or automatic
+fallback. The managed bot keeps the same two slash commands. Unconfigured
+campaigns retain their local behavior. A failed exchange stops privately.
+
+Keep credentials in the trusted runtime. Only the transport reads the
+fixed protected file. Scope authorization precedes sending the player
+action. The existing registry returns filtered owner-visible facts. The
+model can propose an issued reference or select a read. Confirmation,
+deterministic resolution, the journal and audience delivery stay with the
+bot. No model prose is posted. No new service, dependency, data migration,
+workflow or network access is needed for offline tests.
+
+## Consequences
+
+An approved endpoint would see synthetic action text and potentially
+private synthetic character facts, clues and citations. Review processing
+rights, retention, authentication, token limits, cost and upstream routing
+before approval. Scope checks cannot certify that data is synthetic.
+Use isolated, reviewed fixtures and mocked Discord only. Never connect
+a production database. No licensed books or personal data.
+
+The strict wire profile excludes providers without simultaneous function
+tools and structured output, compatible usage counters or a direct public
+IPv4 HTTPS endpoint. A vendor SDK or automatic routing would introduce
+additional code and egress decisions. A local-only requirement would
+exclude the operator's preferred hosted API trial. Keep the injectable
+transport for independent offline tests and [disable by removing the
+settings](../M5_CHAT_API.md#disablement-and-cleanup).

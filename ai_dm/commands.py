@@ -95,6 +95,11 @@ class CommandService:
             return local_combat(action) or local_turn(action) or local_move(action) or local_stance(action)
         return None
 
+    def coordinator_for(self, grant: Grant) -> ActionCoordinator | None:
+        if self.coordinator is not None and self.coordinator.enabled_for(grant):
+            return self.coordinator
+        return None
+
     async def dm(self, actor, expected, action, interaction_id=None, *, admitted=False):
         grant = await authorize(self.authority, actor, "dm")
         if grant != expected or not isinstance(action, str) or not action.strip():
@@ -104,10 +109,11 @@ class CommandService:
                 raise Denied()
             delivery = await self.associations.associate(actor, grant, interaction_id)
             return delivery if delivery is not None else ALREADY_ASSOCIATED
+        coordinator = self.coordinator_for(grant)
         try:
             request = lookup_request(action.strip())
         except Denied:
-            if self.coordinator is None:
+            if coordinator is None:
                 raise
             request = None
         if request:
@@ -128,18 +134,18 @@ class CommandService:
                 raise Denied()
             return result
         adventure = world.parse(action)
-        if adventure and (self.coordinator is None or adventure == "begin") and self.gameplay and not self.planner:
+        if adventure and (coordinator is None or adventure == "begin") and self.gameplay and not self.planner:
             return await self.gameplay.adventure(actor, grant, adventure, interaction_id)
         # Only complete deterministic commands bypass the exchange. A prefix match
         # (including an unsupported movement or cast) cannot consume ordinary language.
-        if self.coordinator is not None and not admitted:
+        if coordinator is not None and not admitted:
             exact_search = isinstance(local_exploration(action), Explore) and not action.strip().endswith("?")
             if exact_search:
-                snapshot = await self.coordinator.store.read_context(actor, grant, interaction_id)
+                snapshot = await coordinator.store.read_context(actor, grant, interaction_id)
                 exact_search = snapshot.visit is None
             if not exact_search and not local_inventory(action):
-                return await self.coordinator.interpret(actor, grant, action, interaction_id)
-        if self.coordinator is None and self.provider is None and self.gameplay is not None and self.planner is None:
+                return await coordinator.interpret(actor, grant, action, interaction_id)
+        if coordinator is None and self.provider is None and self.gameplay is not None and self.planner is None:
             target = world.local_target(action)
             if target and not local_exploration(action):
                 return await self.gameplay.adventure(actor, grant, "search", interaction_id, target=target)
@@ -597,7 +603,7 @@ class ManagedCommands(commands.Cog):
                 key = actor.guild_id, actor.channel_id
                 async with self._admissions.setdefault(key, asyncio.Lock()):
                     grant = await self.service.dispatch(actor, "dm")
-                    coordinator = self.service.coordinator
+                    coordinator = self.service.coordinator_for(grant)
                     if (
                         not coordinator
                         or not isinstance(request, Invocation)
