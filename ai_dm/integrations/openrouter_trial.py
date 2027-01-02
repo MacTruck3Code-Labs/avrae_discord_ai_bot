@@ -2,6 +2,7 @@
 
 import json
 import re
+from copy import deepcopy
 from decimal import Decimal
 from time import monotonic
 
@@ -21,10 +22,81 @@ ROUTING = {
     "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0, "audio": 0},
 }
 
+BAD_REQUEST_TYPES = {
+    "invalid_request",
+    "invalid_prompt",
+    "context_length_exceeded",
+    "max_tokens_exceeded",
+    "token_limit_exceeded",
+    "string_too_long",
+}
+PROVIDER_CODES = BAD_REQUEST_TYPES | {
+    "400",
+    "invalid_request_error",
+    "invalid_function_parameters",
+    "invalid_json_schema",
+    "invalid_type",
+    "invalid_value",
+    "unsupported_parameter",
+    "unsupported_value",
+}
+REQUEST_FIELDS = {
+    "model",
+    "messages",
+    "max_tokens",
+    "n",
+    "stream",
+    "tools",
+    "tool_choice",
+    "response_format",
+    "reasoning",
+    "provider",
+}
+
 
 def require(ok):
     if not ok:
         raise ValueError("trial unavailable")
+
+
+def _wire_tools(tools):
+    # JSON Schema uses ECMA-262. Translate only the two known Python end anchors on a detached copy.
+    tools = deepcopy(tools)
+    for tool in tools:
+        function = tool["function"]
+        if function["name"] == "rules":
+            variants = function["parameters"]["properties"]["query"]["anyOf"]
+            require(
+                [variant["pattern"] for variant in variants]
+                == [r"^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}\Z", r"^[A-Za-z][A-Za-z0-9 ]{0,63}\Z"]
+            )
+            for variant in variants:
+                variant["pattern"] = variant["pattern"][:-2] + "$"
+    return tools
+
+
+def _rejection(raw):
+    # Select constants only. Never search message text, metadata.raw, headers or arbitrary paths.
+    data = provider.document(raw, 4096)
+    require(data.keys() <= {"error", "id", "user_id", "openrouter_metadata"})
+    error = data["error"]
+    require(type(error) is dict and type(error["code"]) is int and error["code"] == 400)
+    require(type(error["message"]) is str)
+    metadata = error.get("metadata")
+    if metadata is None:
+        metadata = {}
+    require(type(metadata) is dict)
+    result = {}
+    for key, allowed in (("error_type", BAD_REQUEST_TYPES), ("provider_code", PROVIDER_CODES)):
+        value = metadata.get(key)
+        require(value is None or type(value) is str)
+        if value in allowed:
+            result[key] = value
+    params = [v for v in (error.get("param"), metadata.get("param"), metadata.get("field")) if v is not None]
+    require(all(type(v) is str for v in params))
+    if params and len(set(params)) == 1 and params[0] in REQUEST_FIELDS:
+        result["field"] = params[0]
+    return result
 
 
 def _decode(raw):
@@ -150,6 +222,7 @@ class Trial:
         self.attempts = self.validated = self.metadata = self.ms = 0
         self.phase = "setup"
         self.failure = None
+        self.rejection = {}
         self.decision = None
         self._seen = set()
         self._input = self._output = self._tokens = 0
@@ -164,13 +237,17 @@ class Trial:
         self.phase = "ready"
 
     def _http_status(self, status: int):
-        # Only fixed labels cross the transport boundary. Never inspect an error body or Retry-After.
-        if status == 429:
+        if status == 400:
+            self.failure = "http-400"
+        elif status == 429:
             self.failure = "http-429"
         elif status != 200:
             self.failure = {3: "http-3xx", 4: "http-4xx", 5: "http-5xx"}.get(status // 100, "http-other")
         elif self.phase == "transport":
             self.failure = "body-200"
+
+    def _bad_request(self, raw: str):
+        self.rejection = _rejection(raw)
 
     async def _metadata(self, path, key):
         self.metadata += 1
@@ -184,7 +261,9 @@ class Trial:
             body.keys() == {"model", "n", "stream", "max_tokens", "messages", "tools", "tool_choice", "response_format"}
         )
         require(body["tool_choice"] == "auto" and body["response_format"]["type"] == "json_schema")
-        wire = encode({**body, "provider": ROUTING, "reasoning": {"exclude": True}}).encode()
+        wire = encode(
+            {**body, "tools": _wire_tools(body["tools"]), "provider": ROUTING, "reasoning": {"exclude": True}}
+        ).encode()
         self._input += len(wire)
         require(self._input <= self.limits.max_input_bytes)
         _check_key(await self._metadata("/key", key))
@@ -196,7 +275,12 @@ class Trial:
         start = monotonic()
         try:
             raw = await chat_api._exchange(
-                ROOT + "/chat/completions", key, wire, timeout=18, on_status=self._http_status
+                ROOT + "/chat/completions",
+                key,
+                wire,
+                timeout=18,
+                on_status=self._http_status,
+                on_bad_request=self._bad_request,
             )
         finally:
             self.ms += round(1000 * (monotonic() - start))
