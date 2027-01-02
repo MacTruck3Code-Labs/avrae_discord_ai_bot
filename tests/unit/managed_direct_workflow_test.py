@@ -128,6 +128,24 @@ class WorkflowTests(TestCase):
         with self.assertRaises(ValueError):
             evidence.summary(ENV["GITHUB_SHA"], json.dumps(dict(rejected, failure="schema-200")))
 
+    def test_rejection_labels_must_match_a_failed_400_post(self):
+        details = dict(error_type="invalid_request", provider_code="invalid_json_schema", field="response_format")
+        rejected = dict(deepcopy(RESULT), status="NOT TESTED", phase="transport", failure="http-400", rejection=details)
+        rejected["cases"]["two"].update(passed=False, replies=1)
+        for invalid in (
+            dict(RESULT, rejection=details),
+            dict(rejected, failure="http-429"),
+            dict(rejected, phase="preflight"),
+            dict(rejected, rejection={}),
+            dict(rejected, rejection=dict(details, field="tools.0.Canary")),
+            dict(rejected, rejection=dict(details, error_type="invalid_request\nCanary")),
+            dict(rejected, rejection=dict(details, provider_code=400)),
+            dict(rejected, rejection=dict(details, provider_code="Canary")),
+            dict(rejected, rejection=dict(details, raw="Canary")),
+        ):
+            with self.assertRaises(ValueError):
+                evidence.summary(ENV["GITHUB_SHA"], json.dumps(invalid))
+
     def test_keyless_shell_rehearsal(self):
         # Stand-ins are first on the path. No GitHub access, Docker invocation or actual key.
         with TemporaryDirectory() as tmp:
@@ -154,9 +172,18 @@ class WorkflowTests(TestCase):
             stop = deepcopy(RESULT)
             stop.update(status="NOT TESTED", phase="transport", failure="http-429")
             stop["cases"]["two"].update(passed=False, replies=1)
+            details = dict(error_type="invalid_request", provider_code="invalid_json_schema", field="response_format")
+            bad = dict(stop, failure="http-400", rejection=details)
             for result, expected, label in (
                 (json.dumps(RESULT), 0, "one confirmed roll"),
                 (json.dumps(stop), 1, "HTTP 429"),
+                (
+                    json.dumps(bad),
+                    1,
+                    "HTTP 400 · error_type=invalid_request · provider_code=invalid_json_schema"
+                    " · field=response_format",
+                ),
+                (json.dumps(dict(bad, rejection={"field": "Canary"})), 1, "invalid or missing evidence"),
                 (json.dumps(dict(stop, failure="Canary")), 1, "invalid or missing evidence"),
                 ("Canary", 1, "invalid or missing evidence"),
             ):

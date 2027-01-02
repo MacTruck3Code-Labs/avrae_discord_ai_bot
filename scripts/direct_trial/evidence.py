@@ -6,7 +6,42 @@ import re
 import sys
 
 # Independent of the application and provider. Accept only fixed labels for the last failed request.
-HTTP_FAILURES = {"http-3xx", "http-4xx", "http-429", "http-5xx", "http-other"}
+HTTP_FAILURES = {"http-3xx", "http-4xx", "http-400", "http-429", "http-5xx", "http-other"}
+HTTP_LABELS = {"http-400": "HTTP 400", "http-429": "HTTP 429"}
+BAD_REQUEST_TYPES = {
+    "invalid_request",
+    "invalid_prompt",
+    "context_length_exceeded",
+    "max_tokens_exceeded",
+    "token_limit_exceeded",
+    "string_too_long",
+}
+REJECTION_LABELS = {
+    "error_type": BAD_REQUEST_TYPES,
+    "provider_code": BAD_REQUEST_TYPES
+    | {
+        "400",
+        "invalid_request_error",
+        "invalid_function_parameters",
+        "invalid_json_schema",
+        "invalid_type",
+        "invalid_value",
+        "unsupported_parameter",
+        "unsupported_value",
+    },
+    "field": {
+        "model",
+        "messages",
+        "max_tokens",
+        "n",
+        "stream",
+        "tools",
+        "tool_choice",
+        "response_format",
+        "reasoning",
+        "provider",
+    },
+}
 TRANSPORT_FAILURES = {
     *HTTP_FAILURES,
     "no-status",
@@ -33,6 +68,8 @@ def summary(sha, raw):
     fields = {"status", "phase", "cases"}
     if result.get("phase") == "transport" or (result.get("phase") == "preflight" and "failure" in result):
         fields.add("failure")
+    if result.get("phase") == "transport" and result.get("failure") == "http-400" and "rejection" in result:
+        fields.add("rejection")
     check(result.keys() == fields)
     status, phase, cases = result["status"], result["phase"], result["cases"]
     check(status in {"PASS", "FAIL", "NOT TESTED"})
@@ -43,7 +80,14 @@ def summary(sha, raw):
         failure = result["failure"]
         allowed = HTTP_FAILURES if phase == "preflight" else TRANSPORT_FAILURES
         check(status == "NOT TESTED" and cases and type(failure) is str and failure in allowed)
-        lines[0] += " · HTTP 429" if failure == "http-429" else f" · {failure}"
+        lines[0] += " · " + HTTP_LABELS.get(failure, failure)
+    if "rejection" in result:
+        details = result["rejection"]
+        check(type(details) is dict and details and details.keys() <= REJECTION_LABELS.keys())
+        for key, allowed in REJECTION_LABELS.items():
+            if key in details:
+                check(type(details[key]) is str and details[key] in allowed)
+                lines[0] += f" · {key}={details[key]}"
     for case, row in cases.items():
         check(row.keys() == {"passed", "posts", "replies", "metadata", "ms", "tools"})
         posts, replies, metadata, ms = (row[k] for k in ("posts", "replies", "metadata", "ms"))
