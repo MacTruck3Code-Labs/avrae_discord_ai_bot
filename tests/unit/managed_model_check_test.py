@@ -31,12 +31,22 @@ class Stub:
         self.ignore, self.extra = ignore, extra
         self.posts = []
         self.key = dict(is_free_tier=True, usage_daily=0, byok_usage_daily=0)
+        # Synthetic endpoint metadata without a flat request fee.
         self.endpoint = dict(
-            tag=broker.TAG,
-            provider_name=broker.PROVIDER,
+            model_id="z-ai/glm-5.3:free",
+            tag="decart/fp4",
+            provider_name="Decart",
+            quantization="fp4",
             status=0,
-            supported_parameters=sorted(broker.PARAMETERS),
-            pricing=dict(prompt="0", completion="0.0", request="0"),
+            context_length=1048576,
+            max_completion_tokens=943718,
+            max_prompt_tokens=None,
+            supported_parameters=(
+                "reasoning include_reasoning temperature top_p top_k min_p frequency_penalty presence_penalty "
+                "repetition_penalty stop seed max_tokens response_format structured_outputs tools "
+                "tool_choice reasoning_effort"
+            ).split(),
+            pricing=dict(prompt="0", completion="0", discount=0),
         )
         self.route = dict(id=broker.MODEL, endpoints=[self.endpoint])
         self.response = dict(
@@ -145,7 +155,9 @@ class TrialTests(IsolatedAsyncioTestCase):
                 self.assertEqual(post["provider"]["only"], ["decart/fp4"])
                 self.assertIs(post["provider"]["allow_fallbacks"], False)
                 self.assertIs(post["provider"]["require_parameters"], True)
-                self.assertEqual(set(post["provider"]["max_price"].values()), {0})
+                self.assertEqual(
+                    post["provider"]["max_price"], dict(prompt=0, completion=0, request=0, image=0, audio=0)
+                )
             raw = broker.encode([provider.posts, state])
             for forbidden in (harness.MARKER, "raw_", harness.CLUE, harness.OTHER_CLUE, "Authorization"):
                 self.assertNotIn(forbidden, raw)
@@ -155,6 +167,28 @@ class TrialTests(IsolatedAsyncioTestCase):
         network.assert_not_called()
         dns.assert_not_called()
         canned.assert_not_called()
+
+    async def test_catalog_price_checks_precede_each_post(self):
+        packets = await candidate.drive(broker.start())
+        for field in ("prompt", "completion", "request"):
+            state, peer = broker.start(), Stub()
+            peer.endpoint["pricing"][field] = "0.1"
+            with self.assertRaises(ValueError):
+                broker.advance(state, packets, 1, peer, Mock())
+            self.assertEqual((state["phase"], state["attempts"], peer.posts), ("preflight", 0, []))
+
+        state, peer = broker.start(), Stub()
+        peer.endpoint["pricing"]["request"] = "0"
+
+        def drift(path, body=None):
+            result = peer(path, body)
+            if body is not None:
+                peer.endpoint["pricing"]["request"] = 1
+            return result
+
+        with self.assertRaises(ValueError):
+            broker.advance(state, packets, 1, drift, Mock())
+        self.assertEqual((state["phase"], state["attempts"], len(peer.posts)), ("preflight", 1, 1))
 
     async def test_same_decision_despite_changed_context_fails(self):
         state, provider = broker.start(), Stub(ignore=True, extra=True)
@@ -174,6 +208,29 @@ def first():
 
 class BoundaryTests(TestCase):
     def test_no_post_on_unverified_route_or_drift(self):
+        prices = Stub().endpoint["pricing"]
+        for invalid in (
+            {"completion": "0"},
+            {"prompt": "0"},
+            dict(prices, prompt=False),
+            dict(prices, completion=None),
+            dict(prices, request=False),
+            dict(prices, request=None),
+            dict(prices, request=""),
+            dict(prices, request="1e-9999"),
+            dict(prices, prompt="-1"),
+            dict(prices, discount=1),
+            dict(prices, internal_reasoning="0.01"),
+            dict(prices, unknown=0),
+            dict(prices, overrides=[]),
+            dict(prices, overrides=[{"min_prompt_tokens": 100, "prompt": "1"}]),
+        ):
+            peer = Stub()
+            peer.endpoint["pricing"] = invalid
+            with self.assertRaises(ValueError):
+                broker.advance(broker.start(), first(), 1, peer, Mock())
+            self.assertEqual(peer.posts, [])
+
         for change in (
             lambda s: s.key.clear(),
             lambda s: s.key.update(is_free_tier=False),
@@ -183,10 +240,10 @@ class BoundaryTests(TestCase):
             lambda s: s.endpoint.update(status=-1),
             lambda s: s.endpoint.update(provider_name="Other"),
             lambda s: s.endpoint.update(tag="decart"),
-            lambda s: s.endpoint.update(pricing={"prompt": 0}),
-            lambda s: s.endpoint["pricing"].update(request=False),
+            lambda s: s.endpoint.update(model_id="other:free"),
+            lambda s: s.endpoint.update(quantization="fp8"),
+            lambda s: s.endpoint.update(pricing=None),
             lambda s: s.endpoint["pricing"].update(completion="1e-9999"),
-            lambda s: s.endpoint["pricing"].update(internal_reasoning="0.01"),
             *(lambda s, param=p: s.endpoint["supported_parameters"].remove(param) for p in broker.PARAMETERS),
         ):
             provider = Stub()

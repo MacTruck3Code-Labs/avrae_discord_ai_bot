@@ -58,8 +58,12 @@ def preflight(request):
     require(type(endpoint["supported_parameters"]) is list and PARAMETERS <= set(endpoint["supported_parameters"]))
     # Provider name alone in a completion is meaningful only for a unique endpoint.
     require(sum(row["provider_name"] == PROVIDER for row in route["endpoints"]) == 1)
+    require(endpoint.get("model_id") == MODEL and endpoint.get("quantization") == "fp4")
     prices = endpoint["pricing"]
-    require({"prompt", "completion", "request"} <= prices.keys() and all(map(zero, prices.values())))
+    # On this pinned route only, an omitted flat fee adds no charge. Never default a token rate.
+    allowed = {"prompt", "completion", "request", "discount", "internal_reasoning"}
+    require(type(prices) is dict and {"prompt", "completion"} <= prices.keys() <= allowed)
+    require(all(map(zero, prices.values())))
 
 
 def usage(response):

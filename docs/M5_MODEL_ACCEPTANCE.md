@@ -203,14 +203,25 @@ cannot be guaranteed.
 
 Before each post require free-tier key metadata, zero daily and BYOK spend,
 exact `z-ai/glm-5.3:free` endpoint data, unique operational `decart/fp4` from
-Decart, tools, tool choice, structured outputs, response format, explicit zero
-prompt, completion and request prices and zero in every listed price field.
+Decart, tools, tool choice, structured outputs and response format.
 Pin that endpoint only, require parameters and zero maximum prices. No
 fallback, redirect, alternate model, router selection or retry. Require
 matching response model and provider, zero cost, no BYOK and consistent
 positive usage counters. Four rounds, 1,024 completion tokens and 16,384
 total tokens maximum per case. Live metadata, schema compatibility, inference and
 hosted permissions remain unverified.
+
+**Pricing interpretation requires human review before acceptance.**
+For this pinned text route, require the exact endpoint model ID and FP4
+quantization. The [pricing guide](https://openrouter.ai/docs/guides/overview/models#pricing)
+and [routing caps](https://openrouter.ai/docs/guides/routing/provider-selection#max-price)
+distinguish an absent flat `request` fee from token charges. Accept that
+omission only with explicit zero `prompt` and `completion` rates. If listed,
+`request`, `discount` and `internal_reasoning` must also be zero. Reject
+unknown fields, tiers, overrides and malformed rates. Never infer that
+another missing price is free. Keep independent zero caps on every POST,
+repeat preflight and verify actual zero cost after each reply. Authenticated
+metadata and inference remain unverified.
 
 ### Rollback
 
