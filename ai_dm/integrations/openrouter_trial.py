@@ -53,7 +53,7 @@ def _check_route(route):
         for r in route["endpoints"]
         if r["provider_name"] == PROVIDER or r["tag"] == TAG or r["tag"].startswith(TAG + "/")
     ]
-    require(row["tag"] == TAG and row["provider_name"] == PROVIDER and row.get("model_id", MODEL) == MODEL)
+    require(row["tag"] == TAG and row["provider_name"] == PROVIDER and row.get("model_id") == MODEL)
     require(type(row["status"]) is int and row["status"] == 0 and row["quantization"] == "fp4")
     params = row["supported_parameters"]
     require(type(params) is list and PARAMETERS <= set(params))
@@ -62,7 +62,9 @@ def _check_route(route):
         if row.get(name) is not None:
             require(type(row[name]) is int and row[name] >= minimum)
     prices = row["pricing"]
-    require({"prompt", "completion", "request"} <= prices.keys())
+    # On this pinned route only, an omitted flat fee adds no charge. Never default a token rate.
+    allowed = {"prompt", "completion", "request", "discount", "internal_reasoning"}
+    require(type(prices) is dict and {"prompt", "completion"} <= prices.keys() <= allowed)
     require(all(_zero(v) or (type(v) is str and re.fullmatch(r"0(?:\.0+)?", v)) for v in prices.values()))
 
 
