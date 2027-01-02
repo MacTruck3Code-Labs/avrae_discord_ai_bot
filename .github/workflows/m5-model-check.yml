@@ -1,0 +1,142 @@
+name: M5 model advisory
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+
+permissions: {}
+# Serialize the same revision, even on a close and reopen.
+concurrency:
+  group: m5-model-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+env:
+  M5_ENABLED: ${{ vars.M5_MODEL_CHECK }}
+
+jobs:
+  probe:
+    if: >-
+      vars.M5_MODEL_CHECK == 'enabled-v1' &&
+      github.repository_id == '1518579159' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == 1518579159
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.select.outputs.sha }}
+      probe: ${{ steps.run.outputs.probe }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: main
+          persist-credentials: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -S main/scripts/model_check/workflow.py select
+      - if: steps.select.outputs.sha
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.select.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - id: run
+        if: steps.select.outputs.sha
+        env:
+          PR_HEAD: ${{ steps.select.outputs.sha }}
+        run: bash main/scripts/model_check/run-candidate.sh
+
+  infer:
+    needs: probe
+    if: >-
+      github.run_attempt == '1' && github.ref_protected && github.ref == 'refs/heads/main' &&
+      vars.M5_MODEL_CHECK == 'enabled-v1' && needs.probe.outputs.probe != ''
+    runs-on: ubuntu-24.04
+    environment: m5-model-main
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      phase: ${{ steps.exchange.outputs.phase }}
+      attempts: ${{ steps.exchange.outputs.attempts }}
+      tools: ${{ steps.exchange.outputs.tools }}
+      turns: ${{ steps.exchange.outputs.turns }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/model_check
+          persist-credentials: false
+      - id: exchange
+        env:
+          PR_HEAD: ${{ needs.probe.outputs.sha }}
+          PROBE: ${{ needs.probe.outputs.probe }}
+          GH_TOKEN: ${{ github.token }}
+          M5_ACCOUNT: ${{ vars.M5_FREE_ACCOUNT }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: python3 -I -S scripts/model_check/workflow.py infer
+
+  replay:
+    needs: [probe, infer]
+    if: github.run_attempt == '1' && needs.infer.outputs.phase == 'proposal' && needs.infer.outputs.turns != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      stages: ${{ steps.run.outputs.stages }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: main
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.probe.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - id: run
+        env:
+          PR_HEAD: ${{ needs.probe.outputs.sha }}
+          TURNS: ${{ needs.infer.outputs.turns }}
+        run: bash main/scripts/model_check/run-candidate.sh
+
+  report:
+    needs: [probe, infer, replay]
+    if: >-
+      always() && !cancelled() && github.run_attempt == '1' &&
+      github.ref_protected && github.ref == 'refs/heads/main' &&
+      vars.M5_MODEL_CHECK == 'enabled-v1' && needs.probe.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/model_check
+          persist-credentials: false
+      - env:
+          PR_HEAD: ${{ needs.probe.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          PROBE: ${{ needs.probe.outputs.probe }}
+          PHASE: ${{ needs.infer.outputs.phase }}
+          TOOLS: ${{ needs.infer.outputs.tools }}
+          ATTEMPTS: ${{ needs.infer.outputs.attempts }}
+          STAGES: ${{ needs.replay.result == 'success' && needs.replay.outputs.stages || '' }}
+        run: python3 -I -S scripts/model_check/workflow.py report

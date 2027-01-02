@@ -19,7 +19,7 @@ black --check .
 ```
 
 The [runner](../tests/unit/model_acceptance.py) has no option to connect
-to a model. PR tests use in-process scripted chat only. Never run public
+to a model. Mandatory PR tests use in-process scripted chat only. Never run public
 PR jobs on a trusted lab runner. The [regression tests](../tests/unit/managed_model_acceptance_test.py)
 also exercise the injection boundary with local fakes, reject one-shot
 proposals and check missing configuration. They block DNS and socket
@@ -81,6 +81,115 @@ refer to results returned to the provider, counted once per wire call ID.
    Expect one and three minutes respectively, with independent discoveries.
 5. **Replay** resubmits the same slash and confirmation IDs. Both must be
    denied with no additional post, roll, change or party message.
+
+## Actions advisory
+
+**Disabled by default. No hosted inference verified.** [ADR 0006](decisions/0006-actions-model-advisory.md)
+proposes a separate check for one held-out `spines` trial. GitHub-hosted runners
+supply the entire runtime. No Discord account, live campaign, service database,
+operator machine, model server or third-party secret manager is involved.
+
+Run the offline tests from the root with the existing Python 3.10 dependencies.
+
+```sh
+python -m unittest tests.unit.managed_model_check_test
+python -m tests.unit.model_acceptance
+```
+
+The [tests](../tests/unit/managed_model_check_test.py) exercise the registered
+slash command, synthetic host and player buttons, model-selected read order
+with a stub, exact replay, a missing context read and changed request digest.
+They also check workflow structure, permissions, forged or stale identity,
+quota, pricing, capabilities, redirects, malformed responses and check output.
+The [driver](../scripts/model_check/candidate.py) fixes only synthetic job IDs,
+creation time, tool handles and the existing die. The PR's application runs
+against main's test suite and dependency lock. Dependency changes need their
+own CI. The probe is scripted. Only a subsequent successful provider exchange
+and matching independent replay can produce a model check pass.
+
+### Reading the PR
+
+Look for **M5 synthetic model advisory** on the displayed 40-character head.
+Follow its run link and verify the protected main workflow and SHA. The Test
+workflow and the green completion of an Actions job alone prove nothing about
+a model. A skipped, missing, cancelled, stale or superseded check is untested.
+
+| Check | Meaning |
+| --- | --- |
+| PASS / success | The model requested location, dependent context and legal actions, proposed the issued bookshelf inspection and the candidate matched every request. All five trial assertions passed, including the confirmed fixed Investigation roll, private clue, public disclosure and duplicate denial. |
+| FAIL / failure | A verified route gave an unsupported decision or exhausted the interaction budget, or candidate replay diverged or failed a trial assertion. A valid choice outside this narrow catalog can fail. |
+| NOT TESTED / neutral | No usable exchange or replay, such as fixture drift, missing configuration, unknown quota, no proven free endpoint, rate limiting, unavailable runner or unverified response identity or cost. |
+
+The summary lists validated model reads in order, attempted completion posts
+and observed stages. Only an executed, verified check warrants a roll claim.
+No ability modifier, DC or roll total comes from the model. The probe and the
+deterministic reference also use disposable saves. Their rolls are separate.
+Never publish prompts, completions, exception text, headers or user data.
+
+### Bootstrap and activation after approval
+
+1. Keep `M5_MODEL_CHECK` unset. Review the full workflow, controller, synthetic
+   catalog and decision on the feature PR into `release/m5`. Follow the existing
+   release process and Clarence's approval for the combined release to protected
+   default `main`. Verify the merged files and required `test`, `build` and
+   `selfhost` checks. Keep this advisory optional. The release branch alone
+   cannot bootstrap a trusted controller.
+2. After separate approval for the exact data, provider, retention and free
+   terms, verify current protection and all workflows that can run on main.
+   In repository **Settings → Environments**, create `m5-model-main`. Select
+   **Selected branches and tags**, allow the branch `main` only, and allow no
+   tags, PR refs or release branches. Leave manual reviewer gates off for this
+   unattended environment only. Do not weaken branch or release review.
+3. Require a dedicated, otherwise unused, free-only account and key with
+   no funding, auto-recharge, paid routing or BYOK. Verify an available
+   allowance of at least 40 free requests per rolling day and 16 per minute.
+   If unavailable or uncertain, stay disabled. Put `OPENROUTER_API_KEY` only
+   in that environment's secrets. Never use repository or organization secrets,
+   Codex, files, chat or PR inputs. Set the environment variable
+   `M5_FREE_ACCOUNT` to `exclusive-free-40-day-16-minute-v1` only while these
+   conditions hold. This records the quota assumption. Dollar usage cannot
+   measure free request counts.
+4. In **Settings → Secrets and variables → Actions → Variables**, add repository
+   variable `M5_MODEL_CHECK` with exact value `enabled-v1` last. Exercise one
+   controlled same-repo PR changing a relevant path, verify the head, read
+   order, request count and actual free usage independently. Disable on any
+   discrepancy. The switch applies to all eligible new events immediately.
+
+The [controller](../scripts/model_check/workflow.py) accepts first-attempt
+Test completions for one open internal PR to `main` or a numbered `release/mN`.
+It considers application, mechanics, test, self-host and advisory paths in
+`RELEVANT`, including renames. Forks, pushes, reruns, docs-only changes,
+ambiguous associations, incomplete lists (including over 100 files)
+and previously reported heads are skipped. A new eligible head is needed to
+run again. There is no dispatch, approval button or automatic retry.
+
+Reserve four posts for each non-skipped workflow run, including failures and
+cancellations. Require a complete GitHub history page for the last 25 hours,
+the current first attempt under 30 minutes old, at most ten reserved runs
+and at most four concurrent or just-completed runs in the last minute. Keep
+that history intact. This is conservative local accounting. Provider limits
+can change and GitHub records can lag. Disable if exclusivity or history
+cannot be guaranteed.
+
+Before each post require free-tier key metadata, zero daily and BYOK spend,
+exact `z-ai/glm-5.3:free` endpoint data, unique operational `decart/fp4` from
+Decart, tools, tool choice, structured outputs, response format, explicit zero
+prompt, completion and request prices and zero in every listed price field.
+Pin that endpoint only, require parameters and zero maximum prices. No
+fallback, redirect, alternate model, router selection or retry. Require
+matching response model and provider, zero cost, no BYOK and consistent
+positive usage counters. Four rounds, 1,024 completion tokens and 16,384
+total tokens maximum. Live metadata, schema compatibility, inference and
+hosted permissions remain unverified.
+
+### Rollback
+
+Remove the repository switch first. Cancel queued and running advisory jobs,
+revoke the dedicated key, delete its environment secret and account variable,
+and verify no further posts or charges. A queued run can retain old variables.
+Keep the environment restricted. Preserve safe evidence and quota history.
+Use normal reviewed release changes to revert code if needed. No gameplay,
+storage, mandatory check or deployment changes are required.
 
 ## Separate operator gate
 
