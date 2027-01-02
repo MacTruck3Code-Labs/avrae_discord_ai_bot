@@ -8,10 +8,11 @@ import os
 import socket
 import ssl
 from contextlib import redirect_stderr, redirect_stdout
+from contextvars import Context, ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import aiohttp
 
@@ -97,6 +98,20 @@ class Wire(asyncio.Transport):
                 asyncio.get_running_loop().call_soon(self.protocol.data_received, reply)
 
 
+def block_connections(attempt):
+    # Block every real socket. Attribute attempts to this test and its child tasks,
+    # including asyncio.to_thread, without counting unrelated background telemetry.
+    active = ContextVar("http_peer_active", default=False)
+    active.set(True)
+
+    def blocked(*args, **kwargs):
+        if active.get():
+            attempt()
+        raise OSError("offline test")
+
+    return blocked
+
+
 class HTTPPeer(IsolatedAsyncioTestCase):
     hostname = HOSTNAME
 
@@ -126,7 +141,8 @@ class HTTPPeer(IsolatedAsyncioTestCase):
             self.addCleanup(replacement.stop)
             return replacement.start()
 
-        self.network = patched(socket.socket, "connect", side_effect=AssertionError)
+        self.network = Mock()
+        patched(socket.socket, "connect", new=block_connections(self.network))
         self.dns = patched(
             asyncio.get_running_loop(), "getaddrinfo", return_value=[(socket.AF_INET, 1, 6, "", ("93.184.216.34", 443))]
         )
@@ -149,6 +165,18 @@ class HTTPPeer(IsolatedAsyncioTestCase):
 
 
 class ChatAPITests(HTTPPeer):
+    async def test_guard_blocks_background_connections_and_counts_client_attempts(self):
+        attempted = Mock()
+        blocked = block_connections(attempted)
+        with self.assertRaises(OSError):
+            Context().run(blocked)
+        attempted.assert_not_called()
+        with self.assertRaises(OSError):
+            await asyncio.to_thread(blocked)
+        with self.assertRaises(OSError):
+            blocked()
+        self.assertEqual(attempted.call_count, 2)
+
     async def test_registered_exchange_retrieves_per_owner_and_confirms_once(self):
         async with saves() as restart, restart() as game:
             await self.bind(game)
