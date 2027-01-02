@@ -1,8 +1,11 @@
 """Offline direct-client trial. Real aiohttp, registration, tool parsing and engine. No provider traffic."""
 
 import asyncio
+import io
 import json
 import os
+import re
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -130,8 +133,10 @@ class DirectTests(HTTPPeer):
         summary, passed = evidence.summary(ENV["GITHUB_SHA"], json.dumps(result))
         self.assertEqual(passed, result["status"] == "PASS")
         if "failure" in result:
-            label = "HTTP 429" if result["failure"] == "http-429" else result["failure"]
+            label = {"http-400": "HTTP 400", "http-429": "HTTP 429"}.get(result["failure"], result["failure"])
             self.assertIn(" · " + label, summary)
+        for name, value in result.get("rejection", {}).items():
+            self.assertIn(f" · {name}={value}", summary)
         for field in (
             MARKER,
             self.hostname,
@@ -141,7 +146,7 @@ class DirectTests(HTTPPeer):
             run.PROMPT,
             "authorization",
             "choices",
-            "messages",
+            '"messages":',
             "remote_",
         ):
             self.assertFalse(field in json.dumps(result) + summary)
@@ -177,6 +182,44 @@ class DirectTests(HTTPPeer):
                 self.assertNotIn("reasoning", json.dumps(body["messages"]))
                 self.assertEqual(body["messages"][1]["content"], run.PROMPT)
         self.assertEqual([r["max_tokens"] for r in self.posts], [1024, 979, 934, 1024, 979])
+
+    async def test_only_two_schema_anchors_change_on_the_wire(self):
+        from ai_dm.gameplay_payloads import Search
+
+        original = route.Trial.exchange
+        snapshots = []
+
+        async def observe(trial, body, key):
+            snapshots.append(deepcopy(body))
+            return await original(trial, body, key)
+
+        with patch.object(route.Trial, "exchange", observe):
+            self.assertEqual((await self.check())["status"], "PASS")
+        self.assertEqual(len(self.posts), len(snapshots))
+        self.assertEqual([m["role"] for m in self.posts[0]["messages"]], ["system", "user"])
+        patterns = [r"^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$", r"^[A-Za-z][A-Za-z0-9 ]{0,63}$"]
+        for expected, actual in zip(snapshots, self.posts):
+            self.assertEqual(set(actual), route.REQUEST_FIELDS)
+            self.assertEqual(actual["response_format"]["type"], "json_schema")
+            self.assertEqual(actual["response_format"]["json_schema"]["name"], "final")
+            self.assertIs(actual["stream"], False)
+            self.assertEqual(actual["n"], 1)
+            (rules,) = [t["function"] for t in expected["tools"] if t["function"]["name"] == "rules"]
+            variants = rules["parameters"]["properties"]["query"]["anyOf"]
+            self.assertEqual([v["pattern"] for v in variants], [p[:-1] + r"\Z" for p in patterns])
+            for variant, pattern in zip(variants, patterns):
+                variant["pattern"] = pattern
+            expected.update(provider=route.ROUTING, reasoning={"exclude": True})
+            self.assertTrue(route.encode(actual) == route.encode(expected))
+
+        for pattern, valid, invalid in zip(patterns, ("a:b-1", "Shelf Search"), (":bad", "2 Shelf")):
+            self.assertIsNotNone(re.fullmatch(pattern, valid))
+            self.assertIsNone(re.fullmatch(pattern, invalid))
+        for mode, query in (("id", "a:b-1"), ("title", "Shelf Search")):
+            self.assertEqual(Search(mode=mode, query=query).query, query)
+            with self.assertRaises(ValueError):
+                Search(mode=mode, query=query + "\n")
+        self.assertTrue(all(v["pattern"].endswith(r"\Z") for v in Search.schema()["properties"]["query"]["anyOf"]))
 
     async def test_ignoring_changed_location_fails_even_with_valid_proposals(self):
         self.ignore = True
@@ -228,18 +271,96 @@ class DirectTests(HTTPPeer):
             self.assertEqual(row["tools"], {})
             self.assertEqual(len(self.requests), position)
 
+    async def rejected_post(self, packet):
+        self.requests.clear()
+        respond = self.respond
+        output = io.StringIO()
+        with patch.object(
+            self, "respond", lambda line, hdr, body: respond(line, hdr, body) if body is None else packet
+        ):
+            with redirect_stderr(output), redirect_stdout(output):
+                result = await self.check()
+        self.assertFalse(MARKER in output.getvalue())
+        self.assertEqual(
+            (result["status"], result["phase"], result["failure"]), ("NOT TESTED", "transport", "http-400")
+        )
+        self.assertEqual(len(self.requests), 3)
+        row = result["cases"]["one"]
+        self.assertEqual((row["posts"], row["replies"], row["metadata"], row["tools"]), (1, 0, 2, {}))
+        return result.get("rejection")
+
+    async def test_http_400_reports_only_matching_structured_labels(self):
+        for category in (
+            "invalid_request",
+            "invalid_prompt",
+            "context_length_exceeded",
+            "max_tokens_exceeded",
+            "token_limit_exceeded",
+            "string_too_long",
+        ):
+            metadata = dict(error_type=category, provider_code="invalid_json_schema", provider_name=MARKER, raw=MARKER)
+            error = dict(code=400, message=MARKER, metadata=metadata, param="response_format")
+            packet = http(json.dumps(dict(error=error, user_id=MARKER)), 400, headers=f"X-Private: {MARKER}\r\n")
+            self.assertEqual(
+                await self.rejected_post(packet),
+                dict(error_type=category, provider_code="invalid_json_schema", field="response_format"),
+            )
+
+        error = dict(
+            code=400, message=MARKER, metadata=dict(error_type="invalid_prompt", provider_code=MARKER, param="messages")
+        )
+        self.assertEqual(
+            await self.rejected_post(http(json.dumps(dict(error=error)), 400)),
+            dict(error_type="invalid_prompt", field="messages"),
+        )
+
+    async def test_http_400_unknown_malformed_or_oversized_is_status_only(self):
+        error = dict(code=400, message=MARKER, metadata=dict(error_type="invalid_request", param="tools"))
+        valid = json.dumps(dict(error=error))
+        unknown = dict(error_type=MARKER, provider_code=MARKER, raw=valid, param="tools." + MARKER)
+        for packet in (
+            http(MARKER, 400),
+            http(json.dumps(dict(error=dict(error, metadata=unknown, message="invalid_request tools"))), 400),
+            http(json.dumps(dict(error=dict(error, code=429))), 400),
+            http(json.dumps(dict(error=dict(error, code=400.0))), 400),
+            http(json.dumps(dict(error=dict(error, metadata=[]))), 400),
+            http(json.dumps(dict(error=dict(error, param=["tools"]))), 400),
+            http(json.dumps(dict(error=dict(error, metadata=dict(param="tools", field="messages")))), 400),
+            http(valid.replace('"code": 400', '"code": 400, "code": 400'), 400),
+            http(valid, 400, headers="Content-Encoding: gzip\r\n"),
+            http(valid, 400).replace(b"application/json", b"text/plain"),
+            http(valid.ljust(4097), 400),
+            b"HTTP/1.1 400 Test\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + b"1001\r\n"
+            + valid.encode().ljust(4097)
+            + b"\r\n0\r\n\r\n",
+        ):
+            self.assertIsNone(await self.rejected_post(packet))
+
+    async def test_metadata_400_never_uses_inference_error_details(self):
+        error = dict(code=400, message=MARKER, metadata=dict(error_type="invalid_request", param="tools"))
+        self.respond = lambda *_: http(json.dumps(dict(error=error)), 400)
+        result = await self.check()
+        self.assertEqual(
+            (result["status"], result["phase"], result["failure"]), ("NOT TESTED", "preflight", "http-400")
+        )
+        self.assertNotIn("rejection", result)
+        self.assertEqual(len(self.requests), 1)
+
     async def test_rejected_200_stages_never_export_untrusted_data(self):
         respond = self.respond
         for packet, failure in (
             (http(MARKER, headers=f"Content-Encoding: {MARKER}\r\n"), "body-200"),
             (http(MARKER), "schema-200"),
             (http(json.dumps({"error": MARKER})), "schema-200"),
+            (http(json.dumps(dict(error=dict(code=400, message=MARKER, param="tools")))), "schema-200"),
             (http(json.dumps({"provider": MARKER})), "identity-200"),
         ):
             self.respond = lambda line, headers, body: respond(line, headers, body) if body is None else packet
             result = await self.check()
             self.assertEqual((result["status"], result["failure"]), ("NOT TESTED", failure))
-        self.assertEqual(len(self.requests), 12)
+            self.assertNotIn("rejection", result)
+        self.assertEqual(len(self.requests), 15)
 
     async def test_metadata_disconnect_never_retries(self):
         self.respond = lambda *_: None

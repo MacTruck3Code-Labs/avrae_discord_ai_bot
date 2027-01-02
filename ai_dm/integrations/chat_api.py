@@ -85,7 +85,13 @@ async def _once(request, handler):
 
 
 async def _exchange(
-    endpoint: str, key: str, data: bytes | None, *, timeout=4, on_status: Callable[[int], None] | None = None
+    endpoint: str,
+    key: str,
+    data: bytes | None,
+    *,
+    timeout=4,
+    on_status: Callable[[int], None] | None = None,
+    on_bad_request: Callable[[str], None] | None = None,
 ) -> str:
     # One isolated, authenticated request. Never share cookies, proxy configuration or history.
     limit = _MAX_RESPONSE if data is not None else 262144
@@ -109,9 +115,15 @@ async def _exchange(
         async with request(endpoint, data=data, headers=headers, allow_redirects=False, ssl=True) as response:
             if on_status is not None:
                 on_status(response.status)
+            # Only the opt-in trial inspects a bounded JSON rejection. It can never become a reply.
+            if response.status != 200:
+                if response.status != 400 or data is None or on_bad_request is None:
+                    raise ValueError()
+                limit = 4096
+                if len(response.headers.getall("Content-Type", [])) != 1:
+                    raise ValueError()
             if (
-                response.status != 200
-                or response.content_type != "application/json"
+                response.content_type != "application/json"
                 or "Content-Encoding" in response.headers
                 or (response.content_length or 0) > limit
             ):
@@ -121,6 +133,9 @@ async def _exchange(
                 if len(raw) + len(chunk) > limit:
                     raise ValueError()
                 raw.extend(chunk)
+            if response.status != 200:
+                on_bad_request(raw.decode("utf-8"))
+                raise ValueError()
             return raw.decode("utf-8")
 
 

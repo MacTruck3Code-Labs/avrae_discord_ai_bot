@@ -23,6 +23,23 @@ check the trigger, permissions, shell, cleanup and output filter with local
 stand-ins. No real routing, TLS handshake, quota, runner approval or
 language understanding follows from an offline pass.
 
+## Request format
+
+The trial uses [Chat Completions](https://openrouter.ai/docs/api/reference/overview)
+with `messages`, function tools, automatic tool choice, a JSON Schema final
+answer and reasoning excluded. The initial POST contains a system message
+and the synthetic player action. Later requests include the correlated
+assistant tool calls and filtered tool results. The quickstart's Responses
+example uses a different request format.
+
+On the outgoing copy only, the two `rules.query` patterns use `$` in place
+of Python's `\Z`. [JSON Schema patterns](https://json-schema.org/understanding-json-schema/reference/regular_expressions)
+use ECMAScript syntax. In Unicode mode the original escape is invalid,
+and in legacy mode it matches a literal Z. The bot retains the original
+Pydantic checks. This portability issue does not establish the cause of
+the earlier HTTP 400. Compatibility of the combined options still needs a
+separately approved trial.
+
 ## After review and separate approval only
 
 1. Follow normal M5 integration and Clarence's release approval. Record
@@ -139,10 +156,22 @@ unsupported response formats and missing or incomplete evidence. Missing, skippe
 cancelled or stale runs count as untested even if the UI is green.
 Stop on the first failure. Never rerun or switch providers automatically.
 
-**HTTP 429** in the GitHub summary means a metadata GET (`preflight`)
-or inference POST (`transport`) received that status. It counts as
-**NOT TESTED**. It does not identify the source or cause of the limit.
+**HTTP 400** and **HTTP 429** identify the actual status on a metadata GET
+(`preflight`) or inference POST (`transport`). Both count as **NOT TESTED**.
 Ignore retry instructions. A new trial requires separate approval.
+
+Only a POST returning HTTP 400 can add diagnostic labels. The client checks
+at most 4,096 bytes of uncompressed JSON with integer `error.code` equal
+to 400. It reports recognized [Chat Completions error types](https://openrouter.ai/docs/api_reference/errors-and-debugging#typed-error-codes)
+from `error.metadata.error_type` and known `error.metadata.provider_code`
+values. A `field` label requires an exact top-level request name supplied
+by `error.param`, `error.metadata.param` or `error.metadata.field`. These
+optional hints can be absent. Conflicting or nested paths cannot supply
+the field. Never infer a field from a message or a raw upstream error.
+The host independently checks every label. Unknown labels are omitted by
+the client and invalidate the report if they reach the host. A malformed
+or oversized body leaves only the observed status. Neither the status
+alone nor a missing label identifies the cause of rejection.
 
 Other HTTP failures use `http-3xx`, `http-4xx`, `http-5xx` or `http-other`.
 For a POST, `no-status` means no status was observed. A rejected HTTP 200

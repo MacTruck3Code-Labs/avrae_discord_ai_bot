@@ -120,6 +120,8 @@ async def run():
             report["phase"] = trial.phase
             if trial.failure is not None:
                 report["failure"] = trial.failure
+            if trial.rejection:
+                report["rejection"] = trial.rejection
             if trial.phase in {"model", "ready", "final"} and trial.attempts:
                 report["status"] = "FAIL"
     return report
