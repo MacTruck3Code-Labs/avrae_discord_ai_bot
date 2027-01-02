@@ -9,8 +9,8 @@ network change, deployment or permission to run a trial.
 The [orchestration decision](llm-orchestration.md) calls for iterative
 access to authorized tools. An operator should be able to bring one
 compatible endpoint without installing a model. Local hosting is on hold.
-OpenRouter is an optional future trial candidate. No vendor has been
-selected or verified.
+The [manual demonstration](../M5_DIRECT_TRIAL.md) pins an optional OpenRouter
+route. No real API has been verified.
 
 ## Proposed decision
 
@@ -45,3 +45,20 @@ additional code and egress decisions. A local-only requirement would
 exclude the operator's preferred hosted API trial. Keep the injectable
 transport for independent offline tests and [disable by removing the
 settings](../M5_CHAT_API.md#disablement-and-cleanup).
+
+## Optional direct trial
+
+Use one environment-gated manual job on a reviewed protected main revision.
+The approved checkout and its self-host dependencies are trusted together.
+The only process given the key file runs that revision in a disposable
+container. It exercises the client itself with the real typed provider and
+mocked Discord. Unlike a PR advisory, it never executes a candidate, hands
+off a transcript or replays model responses. The registered engine owns
+both the action confirmation and audience delivery.
+
+The trial-specific transport validates key and route metadata, confines
+provider extensions to a checked response projection, requests no returned
+reasoning and accounts for raw wire sizes. Only this opt-in path extends the
+wall-clock allowance to include metadata lookups and hosted inference.
+New routing, costs, wire fields or a different model require another review.
+The account owner must independently enforce no funding and no BYOK.

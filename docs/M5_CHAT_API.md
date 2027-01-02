@@ -3,6 +3,8 @@
 Refs #66 and Refs #81. **Offline by default. Real API and live Discord
 NOT VERIFIED.** [ADR 0007](decisions/0007-operator-chat-api.md) is proposed.
 There is no authorization here for credentials, live calls or deployment.
+For the optional OpenRouter demonstration see the [manual direct trial](M5_DIRECT_TRIAL.md).
+Its profile is selected explicitly by the protected runner only.
 
 ## Reproduce offline
 
@@ -60,7 +62,7 @@ No runtime or CI network configuration changes accompany this feature.
    protected main environment on a GitHub-hosted runner, with no PR code
    or artifacts. The loader rejects Actions events other than a manual
    dispatch on main. That guard cannot establish environment protection.
-   This change supplies no such workflow.
+   Use the [manual trial runbook](M5_DIRECT_TRIAL.md) for the one reviewed free route.
 2. Confirm the provider accepts the [wire profile](M5_TOOL_PROVIDER.md#wire-profile-and-limits)
    including automatic tool choice, JSON schema in the same request, and
    usage totals. Require a fixed model, no upstream fallback, no paid
@@ -96,7 +98,7 @@ No runtime or CI network configuration changes accompany this feature.
 
 ### Limits and failures
 
-The authenticated POST uses verified TLS, public IPv4 DNS answers, no
+Outside the optional direct trial, the authenticated POST uses verified TLS, public IPv4 DNS answers, no
 redirect, ambient proxy, cookies or decompression, a two-second connect
 limit and four seconds per call. Only HTTP 200 unencoded JSON is accepted.
 Read at most 16,384 response bytes into the application buffer per round.
