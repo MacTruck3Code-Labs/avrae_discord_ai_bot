@@ -208,6 +208,75 @@ class DirectTests(HTTPPeer):
         self.assertEqual(result["cases"]["one"]["posts"], 1)
         self.assertEqual(self.connect.await_count, 3)
 
+    async def test_completed_native_stop_is_a_valid_terminal_envelope(self):
+        def change(data):
+            choice = data["choices"][0]
+            if choice["finish_reason"] == "stop":
+                choice["native_finish_reason"] = "completed"
+
+        self.change = change
+        result = await self.check()
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(len(self.posts), 5)
+
+    async def test_null_native_and_optional_usage_are_valid_for_tools_and_final(self):
+        def change(data):
+            choice = data["choices"][0]
+            choice["native_finish_reason"] = None
+            usage = data["usage"]
+            if choice["finish_reason"] == "tool_calls":
+                usage.update(prompt_tokens_details=None, cost_details=None)
+                usage["completion_tokens_details"].update(
+                    reasoning_tokens=None,
+                    audio_tokens=None,
+                    accepted_prediction_tokens=None,
+                    rejected_prediction_tokens=None,
+                )
+            else:
+                usage["completion_tokens_details"] = None
+                usage["cost_details"]["upstream_inference_request_cost"] = 0
+
+        self.change = change
+        result = await self.check()
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual([r["max_tokens"] for r in self.posts], [1024, 979, 934, 1024, 979])
+
+    async def test_unsupported_envelopes_are_not_model_decisions(self):
+        for change in (
+            lambda r: r["choices"][0]["message"].update(reasoning=MARKER),
+            lambda r: r["choices"][0]["message"].update(refusal=MARKER),
+            lambda r: r["choices"][0].update(native_finish_reason="length"),
+            lambda r: r["choices"][0]["message"]["tool_calls"][0].update(index=1),
+            lambda r: r["choices"][0].update(native_finish_reason="completed"),
+            lambda r: r["choices"][0].update(native_finish_reason="stop"),
+            lambda r: r["choices"][0].pop("native_finish_reason"),
+            lambda r: r["choices"][0].update(finish_reason="content_filter", native_finish_reason=None),
+            lambda r: r["choices"][0].update(finish_reason=None, native_finish_reason=None),
+            lambda r: r["choices"][0].update(finish_reason="length", native_finish_reason="completed"),
+            lambda r: r["choices"][0]["message"].update(content=MARKER),
+            lambda r: r["choices"][0]["message"].update(unknown=None),
+            lambda r: r["choices"][0]["message"].update(tool_calls=[]),
+        ):
+            self.change = change
+            result = await self.check()
+            self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "transport"))
+            self.assertEqual(result["cases"]["one"]["posts"], 1)
+            self.assertEqual(result["cases"]["one"]["replies"], 0)
+
+    async def test_contradictory_or_truncated_final_is_not_tested(self):
+        for native in ("tool_calls", "length", "content_filter", "error", "unknown"):
+
+            def change(data):
+                choice = data["choices"][0]
+                if choice["finish_reason"] == "stop":
+                    choice["native_finish_reason"] = native
+
+            self.change = change
+            result = await self.check()
+            self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "transport"))
+            self.assertEqual(result["cases"]["one"]["posts"], 3)
+            self.assertEqual(result["cases"]["one"]["replies"], 2)
+
     async def test_invalid_model_does_not_reach_confirmation(self):
         def mixed_batch(data):
             calls = data["choices"][0]["message"]["tool_calls"]
@@ -217,10 +286,6 @@ class DirectTests(HTTPPeer):
 
         for change in (
             mixed_batch,
-            lambda r: r["choices"][0]["message"].update(reasoning=MARKER),
-            lambda r: r["choices"][0]["message"].update(refusal=MARKER),
-            lambda r: r["choices"][0].update(native_finish_reason="length"),
-            lambda r: r["choices"][0]["message"]["tool_calls"][0].update(index=1),
             lambda r: r["choices"][0]["message"]["tool_calls"][0]["function"].update(arguments='{"offset":false}'),
             lambda r: r["choices"][0]["message"]["tool_calls"][0]["function"].update(name=MARKER),
         ):
@@ -235,6 +300,7 @@ class DirectTests(HTTPPeer):
             choice = data["choices"][0]
             if choice["finish_reason"] == "stop":
                 value = json.loads(choice["message"]["content"])
+                choice["native_finish_reason"] = None
                 value["choice"]["roll"] = 20
                 choice["message"]["content"] = json.dumps(value)
 
@@ -301,6 +367,13 @@ class DirectTests(HTTPPeer):
             lambda r: r["usage"].update(is_byok=True),
             lambda r: r["usage"].pop("cost"),
             lambda r: r["usage"].update(cost=False),
+            lambda r: r["usage"].update(cost=None, cost_details=None),
+            lambda r: r["usage"].update(cost_details=False),
+            lambda r: r["usage"].update(prompt_tokens_details=[]),
+            lambda r: r["usage"].update(completion_tokens_details={"unknown": None}),
+            lambda r: r["usage"].update(prompt_tokens_details={"cached_tokens": None}),
+            lambda r: r["usage"]["cost_details"].update(upstream_inference_request_cost=0.2),
+            lambda r: r["usage"]["cost_details"].update(upstream_inference_prompt_cost=None),
             lambda r: r["usage"]["cost_details"].update(upstream_inference_prompt_cost=0.1),
             lambda r: r["usage"].update(total_tokens=3044),
             lambda r: r["usage"].update(completion_tokens=1025, total_tokens=4025),

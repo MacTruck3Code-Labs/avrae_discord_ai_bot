@@ -86,7 +86,18 @@ zero prices and the required parameters. Require [exact routing](https://openrou
 with fallback disabled, parameter support and zero price caps.
 Check the returned provider, model, usage, non-BYOK flag and zero cost.
 Require one nonstreaming [chat response](https://openrouter.ai/docs/api_reference/overview)
-with consistent finish reasons. Request [reasoning exclusion](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+with a normalized finish reason and a native reason. For `stop`, accept only
+`stop`, `completed` or JSON null as the native reason. For `tool_calls`, accept
+only `tool_calls` or JSON null. A null native reason still requires a complete,
+unambiguous message of the normalized type. Missing or contradictory
+reasons, truncation and filtering stop the trial.
+
+The [chat schema](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion.md)
+allows null token and cost breakdowns and certain null completion counters.
+These convey no detail. Require positive, consistent token totals, numeric
+zero cost and explicit non-BYOK on every reply, even without breakdowns.
+Reject unknown counters and nonzero charges, including per-request fees.
+Request [reasoning exclusion](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 and reject nonempty reasoning, refusals, errors or unexpected data.
 The strict provider validates ordered batches and final schemas before use.
 
@@ -104,9 +115,10 @@ metadata attempts, POST time in milliseconds, tool counts and assertions.
 Reconcile with independent provider records. No raw transcript, headers,
 endpoint, key, model reasoning or player IDs belong in shared evidence.
 
-**PASS** requires both observed behaviors. **FAIL** means a model or
-command assertion failed. **NOT TESTED** covers unverified setup, route,
-cost, HTTP errors, missing or incomplete evidence. Missing, skipped,
+**PASS** requires both observed behaviors. **FAIL** means an invalid
+model decision, invalid tool arguments or a failed command assertion.
+**NOT TESTED** covers unverified setup, route or cost, HTTP errors,
+unsupported response formats and missing or incomplete evidence. Missing, skipped,
 cancelled or stale runs count as untested even if the UI is green.
 Stop on the first failure. Never rerun or switch providers automatically.
 

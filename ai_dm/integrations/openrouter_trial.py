@@ -68,20 +68,38 @@ def _check_route(route):
 
 def _accounting(data):
     require(data.pop("is_byok") is False and _zero(data.pop("cost")))
-    details = data.pop("cost_details", {})
-    require(
-        details.keys()
-        <= {
-            "upstream_inference_cost",
-            "upstream_inference_prompt_cost",
-            "upstream_inference_completions_cost",
-            "server_tool_cost",
-        }
-    )
-    for name, value in details.items():
-        require(_zero(value) or (name in {"upstream_inference_cost", "server_tool_cost"} and value is None))
+    details = data.pop("cost_details", None)
+    if details is not None:
+        require(
+            {"upstream_inference_prompt_cost", "upstream_inference_completions_cost"}
+            <= details.keys()
+            <= {
+                "upstream_inference_cost",
+                "upstream_inference_prompt_cost",
+                "upstream_inference_completions_cost",
+                "upstream_inference_request_cost",
+                "server_tool_cost",
+            }
+        )
+        for name, value in details.items():
+            require(_zero(value) or (name in {"upstream_inference_cost", "server_tool_cost"} and value is None))
     for group in ("prompt", "completion"):
-        counts = data.get(group + "_tokens_details", {})
+        # Optional breakdowns may be unavailable. Never default authoritative counters to zero.
+        key = group + "_tokens_details"
+        counts = data.get(key)
+        if counts is None:
+            data.pop(key, None)
+            continue
+        require(type(counts) is dict)
+        if group == "completion":
+            for field in (
+                "audio_tokens",
+                "reasoning_tokens",
+                "accepted_prediction_tokens",
+                "rejected_prediction_tokens",
+            ):
+                if counts.get(field) is None:
+                    counts.pop(field, None)
         # These counters are OpenRouter-only for their respective sides of a text exchange.
         extra = counts.pop("video_tokens" if group == "prompt" else "image_tokens", 0)
         require(type(extra) is int and extra == 0)
@@ -93,22 +111,30 @@ def _accounting(data):
 
 
 def _project(response):
-    # This is the only adaptation. Keep the actual IDs, argument strings, call order and decision intact.
+    # Keep the actual IDs, argument strings, call order and decision intact.
     choice = response["choices"][0]
     finish = choice["finish_reason"]
-    require(finish in ("stop", "tool_calls") and choice.pop("native_finish_reason") == finish)
+    # The normalized reason selects the shape. A null native reason supplies no extra signal.
+    native = choice.pop("native_finish_reason")
+    require(
+        (finish == "stop" and native in ("stop", "completed", None))
+        or (finish == "tool_calls" and native in ("tool_calls", None))
+    )
     provider._choice(response)
     message = choice["message"]
     require(message.pop("reasoning", None) in (None, "") and message.pop("reasoning_details", None) in (None, []))
     if finish == "tool_calls":
-        require(message["content"] in ("", None))
+        require(message.keys() == {"role", "content", "tool_calls"} and message["content"] in ("", None))
+        require(type(message["tool_calls"]) is list and message["tool_calls"])
         message["content"] = None
         for index, call in enumerate(message["tool_calls"]):
             position = call.pop("index", index)
             require(type(position) is int and position == index)
+            require(call.keys() == {"id", "type", "function"} and call["type"] == "function")
+            require(call["function"].keys() == {"name", "arguments"})
+            require(all(type(value) is str for value in (call["id"], *call["function"].values())))
     else:
         require(type(message["content"]) is str and message.keys() == {"role", "content"})
-        return provider.document(message["content"], 4096)["choice"]
 
 
 class Trial:
@@ -170,13 +196,14 @@ class Trial:
         require(completion <= body["max_tokens"] and self._tokens <= self.limits.max_total_tokens)
         require(type(response["choices"]) is list)
         (choice,) = response["choices"]
-        require(choice.keys() <= {"message", "index", "logprobs", "finish_reason", "native_finish_reason"})
-        require("index" in choice and choice["finish_reason"] != "error" and "native_finish_reason" in choice)
+        required = {"message", "index", "finish_reason", "native_finish_reason"}
+        require(required <= choice.keys() <= required | {"logprobs"})
         provider._check_metadata(response, choice)
-        require(choice["message"]["role"] == "assistant" and "error" not in choice["message"])
+        _project(response)
+        # Only attribute behavior to the model once the complete provider envelope is understood.
         self.phase = "model"
-        self.decision = _project(response)
         if choice["finish_reason"] == "stop":
+            self.decision = provider.document(choice["message"]["content"], 4096)["choice"]
             require(type(self.decision) is dict)
         self.validated += 1
         self.phase = "ready" if self.decision is None else "final"
