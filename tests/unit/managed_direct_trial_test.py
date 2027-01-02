@@ -29,16 +29,22 @@ ENV = {
     "TRIAL_SHA": "a" * 40,
 }
 KEY = dict(is_free_tier=True, usage=0, usage_daily=0, byok_usage=0, byok_usage_daily=0)
+# Synthetic endpoint metadata. The pinned text route lists no flat request fee.
 ROW = dict(
-    model_id=route.MODEL,
+    model_id="z-ai/glm-5.3:free",
     tag="decart/fp4",
     provider_name="Decart",
     quantization="fp4",
     status=0,
-    context_length=65536,
-    max_completion_tokens=2048,
-    supported_parameters=["tools", "tool_choice", "response_format", "structured_outputs", "max_tokens", "reasoning"],
-    pricing=dict(prompt="0", completion="0.0", request="0", internal_reasoning="0"),
+    context_length=1048576,
+    max_completion_tokens=943718,
+    max_prompt_tokens=None,
+    supported_parameters=(
+        "reasoning include_reasoning temperature top_p top_k min_p frequency_penalty presence_penalty "
+        "repetition_penalty stop seed max_tokens response_format structured_outputs tools "
+        "tool_choice reasoning_effort"
+    ).split(),
+    pricing=dict(prompt="0", completion="0", discount=0),
 )
 
 
@@ -390,18 +396,53 @@ class DirectTests(HTTPPeer):
             self.assertEqual(profile.phase, "transport")
         self.assertFalse(route._zero(route._decode('{"cost":1e-9999}')["cost"]))
 
+    async def test_price_checks_precede_each_inference(self):
+        row = self.route["endpoints"][0]
+        prices = row["pricing"]
+        for invalid in (dict(prices, request="0.1"), dict(prices, completion="0.1"), dict(prices, prompt="0.1")):
+            row["pricing"] = invalid
+            result = await self.check()
+            self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "preflight"))
+            self.assertEqual(result["cases"]["one"]["posts"], 0)
+            self.assertEqual(self.posts, [])
+
+        row["pricing"] = dict(prices, request="0", internal_reasoning="0")
+        self.change = lambda _: row["pricing"].update(request=1)
+        result = await self.check()
+        self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "preflight"))
+        self.assertEqual(result["cases"]["one"]["metadata"], 4)
+        self.assertEqual(len(self.posts), 1)
+
     async def test_unavailable_ambiguous_or_paid_route_never_posts(self):
+        prices = ROW["pricing"]
+        for invalid in (
+            {"completion": "0"},
+            {"prompt": "0"},
+            dict(prices, prompt=False),
+            dict(prices, completion=None),
+            dict(prices, request=False),
+            dict(prices, request=None),
+            dict(prices, request=""),
+            dict(prices, request="1e-9999"),
+            dict(prices, prompt="-1"),
+            dict(prices, discount=1),
+            dict(prices, internal_reasoning="0.01"),
+            dict(prices, unknown=0),
+            dict(prices, overrides=[]),
+            dict(prices, overrides=[{"min_prompt_tokens": 100, "prompt": "1"}]),
+        ):
+            with self.assertRaises(ValueError):
+                route._check_route(dict(id=route.MODEL, endpoints=[dict(ROW, pricing=invalid)]))
         for changes in (
             dict(tag="decart"),
+            dict(model_id="other:free"),
             dict(provider_name="Other"),
             dict(status=False),
             dict(status=1),
             dict(quantization="fp8"),
             dict(context_length=100),
             dict(max_completion_tokens=10),
-            dict(pricing={"prompt": 0}),
-            dict(pricing={**ROW["pricing"], "request": "1e-9999"}),
-            dict(pricing={**ROW["pricing"], "extra": False}),
+            dict(pricing=None),
             *(dict(supported_parameters=sorted(route.PARAMETERS - {name})) for name in route.PARAMETERS),
         ):
             with self.assertRaises(ValueError):

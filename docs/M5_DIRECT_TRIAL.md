@@ -85,6 +85,19 @@ for a free account, no recorded spending, a unique active matching route,
 zero prices and the required parameters. Require [exact routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 with fallback disabled, parameter support and zero price caps.
 Check the returned provider, model, usage, non-BYOK flag and zero cost.
+
+**Pricing interpretation requires human review before acceptance.**
+For this pinned text route, require the exact endpoint model ID and FP4
+quantization. The [pricing guide](https://openrouter.ai/docs/guides/overview/models#pricing)
+and [routing caps](https://openrouter.ai/docs/guides/routing/provider-selection#max-price)
+distinguish an absent flat `request` fee from token charges. Accept that
+omission only with explicit zero `prompt` and `completion` rates. If listed,
+`request`, `discount` and `internal_reasoning` must also be zero. Reject
+unknown fields, tiers, overrides and malformed rates. Never infer that
+another missing price is free. Keep independent zero caps on every POST,
+repeat preflight and verify actual zero cost after each reply. Authenticated
+metadata and inference remain unverified.
+
 Require one nonstreaming [chat response](https://openrouter.ai/docs/api_reference/overview)
 with a normalized finish reason and a native reason. For `stop`, accept only
 `stop`, `completed` or JSON null as the native reason. For `tool_calls`, accept
