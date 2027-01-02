@@ -118,6 +118,8 @@ async def run():
         # Never forward exceptions or model fields to the runner.
         if trial is not None:
             report["phase"] = trial.phase
+            if trial.failure is not None:
+                report["failure"] = trial.failure
             if trial.phase in {"model", "ready", "final"} and trial.attempts:
                 report["status"] = "FAIL"
     return report

@@ -7,7 +7,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from ai_dm.integrations import openrouter_trial as route
-from scripts.direct_trial import run
+from scripts.direct_trial import evidence, run
 from tests.unit import model_acceptance as harness
 from tests.unit.managed_chat_api_test import HTTPPeer, MARKER, http
 
@@ -31,19 +31,16 @@ ENV = {
 KEY = dict(is_free_tier=True, usage=0, usage_daily=0, byok_usage=0, byok_usage_daily=0)
 # Synthetic endpoint metadata. The pinned text route lists no flat request fee.
 ROW = dict(
-    model_id="z-ai/glm-5.3:free",
-    tag="decart/fp4",
-    provider_name="Decart",
-    quantization="fp4",
+    model_id="prime-intellect/intellect-4:free",
+    tag="primeintellect/mxfp8",
+    provider_name="PrimeIntellect",
+    quantization="mxfp8",
     status=0,
     context_length=1048576,
-    max_completion_tokens=943718,
+    max_completion_tokens=131072,
     max_prompt_tokens=None,
-    supported_parameters=(
-        "reasoning include_reasoning temperature top_p top_k min_p frequency_penalty presence_penalty "
-        "repetition_penalty stop seed max_tokens response_format structured_outputs tools "
-        "tool_choice reasoning_effort"
-    ).split(),
+    supported_parameters="reasoning max_tokens response_format structured_outputs tools tool_choice".split(),
+    supports_tool_choice=dict(auto=True),
     pricing=dict(prompt="0", completion="0", discount=0),
 )
 
@@ -54,7 +51,7 @@ def envelope(raw, number):
     data.update(
         id=f"gen-{number}",
         model=route.MODEL,
-        provider="Decart",
+        provider="PrimeIntellect",
         object="chat.completion",
         created=1750000000,
         system_fingerprint=None,
@@ -130,8 +127,24 @@ class DirectTests(HTTPPeer):
     async def check(self):
         with patch.dict(os.environ, ENV, clear=True), patch.object(harness, "scripted", side_effect=AssertionError):
             result = await run.main()
-        for field in (MARKER, self.hostname, run.PROMPT, "authorization", "choices", "messages", "remote_"):
-            self.assertFalse(field in json.dumps(result))
+        summary, passed = evidence.summary(ENV["GITHUB_SHA"], json.dumps(result))
+        self.assertEqual(passed, result["status"] == "PASS")
+        if "failure" in result:
+            label = "HTTP 429" if result["failure"] == "http-429" else result["failure"]
+            self.assertIn(" · " + label, summary)
+        for field in (
+            MARKER,
+            self.hostname,
+            route.MODEL,
+            route.TAG,
+            route.PROVIDER,
+            run.PROMPT,
+            "authorization",
+            "choices",
+            "messages",
+            "remote_",
+        ):
+            self.assertFalse(field in json.dumps(result) + summary)
         return result
 
     async def test_direct_decisions_follow_the_only_changed_feature(self):
@@ -149,14 +162,15 @@ class DirectTests(HTTPPeer):
             self.assertEqual(headers["Host"], self.hostname)
             self.assertTrue(headers["Authorization"] == "Bearer " + MARKER)
             if body:
-                self.assertEqual(body["provider"]["only"], ["decart/fp4"])
-                self.assertEqual(body["provider"]["order"], ["decart/fp4"])
+                self.assertEqual(body["provider"]["only"], ["primeintellect/mxfp8"])
+                self.assertEqual(body["provider"]["order"], ["primeintellect/mxfp8"])
                 self.assertIs(body["provider"]["allow_fallbacks"], False)
                 self.assertIs(body["provider"]["require_parameters"], True)
                 self.assertEqual(
                     body["provider"]["max_price"], dict(prompt=0, completion=0, request=0, image=0, audio=0)
                 )
-                self.assertEqual(body["model"], "z-ai/glm-5.3:free")
+                self.assertEqual(body["model"], "prime-intellect/intellect-4:free")
+                self.assertEqual(body["tool_choice"], "auto")
                 self.assertNotIn("models", body)
                 self.assertEqual(body["reasoning"], {"exclude": True})
                 self.assertNotIn(MARKER, json.dumps(body))
@@ -183,14 +197,49 @@ class DirectTests(HTTPPeer):
         self.assertEqual(result["cases"]["one"]["posts"], 1)
 
     async def test_bad_accounting_and_http_failure_are_not_model_failures(self):
-        for status in (200, 429):
+        for status, failure in (
+            (200, "accounting-200"),
+            (202, "http-other"),
+            (307, "http-3xx"),
+            (403, "http-4xx"),
+            (503, "http-5xx"),
+        ):
             self.status = status
             self.change = lambda r: r["usage"].update(cost=0.001)
             result = await self.check()
             self.assertEqual(result["status"], "NOT TESTED")
-            self.assertEqual(result["phase"], "transport")
-            self.assertEqual(result["cases"]["one"]["posts"], 1)
-        self.assertEqual(len(self.posts), 2)
+            self.assertEqual((result["phase"], result["failure"]), ("transport", failure))
+            row = result["cases"]["one"]
+            self.assertEqual((row["posts"], row["replies"], row["metadata"], row["tools"]), (1, 0, 2, {}))
+        self.assertEqual(len(self.posts), 5)
+
+    async def test_http_429_stops_at_either_metadata_get_or_post_without_retry(self):
+        respond = self.respond
+        limited = http(MARKER, 429, headers=f"Retry-After: 1\r\nX-Private: {MARKER}\r\n")
+        for position in (1, 2, 3):
+            self.requests.clear()
+            self.respond = lambda *args: limited if len(self.requests) == position else respond(*args)
+            result = await self.check()
+            phase = "transport" if position == 3 else "preflight"
+            self.assertEqual((result["status"], result["phase"], result["failure"]), ("NOT TESTED", phase, "http-429"))
+            self.assertEqual(list(result["cases"]), ["one"])
+            row = result["cases"]["one"]
+            self.assertEqual((row["metadata"], row["posts"], row["replies"]), (min(position, 2), position // 3, 0))
+            self.assertEqual(row["tools"], {})
+            self.assertEqual(len(self.requests), position)
+
+    async def test_rejected_200_stages_never_export_untrusted_data(self):
+        respond = self.respond
+        for packet, failure in (
+            (http(MARKER, headers=f"Content-Encoding: {MARKER}\r\n"), "body-200"),
+            (http(MARKER), "schema-200"),
+            (http(json.dumps({"error": MARKER})), "schema-200"),
+            (http(json.dumps({"provider": MARKER})), "identity-200"),
+        ):
+            self.respond = lambda line, headers, body: respond(line, headers, body) if body is None else packet
+            result = await self.check()
+            self.assertEqual((result["status"], result["failure"]), ("NOT TESTED", failure))
+        self.assertEqual(len(self.requests), 12)
 
     async def test_metadata_disconnect_never_retries(self):
         self.respond = lambda *_: None
@@ -213,6 +262,7 @@ class DirectTests(HTTPPeer):
         self.assertEqual(result["status"], "NOT TESTED")
         self.assertEqual(result["cases"]["one"]["posts"], 1)
         self.assertEqual(self.connect.await_count, 3)
+        self.assertEqual(result["failure"], "no-status")
 
     async def test_completed_native_stop_is_a_valid_terminal_envelope(self):
         def change(data):
@@ -268,6 +318,7 @@ class DirectTests(HTTPPeer):
             self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "transport"))
             self.assertEqual(result["cases"]["one"]["posts"], 1)
             self.assertEqual(result["cases"]["one"]["replies"], 0)
+            self.assertEqual(result["failure"], "schema-200")
 
     async def test_contradictory_or_truncated_final_is_not_tested(self):
         for native in ("tool_calls", "length", "content_filter", "error", "unknown"):
@@ -329,6 +380,7 @@ class DirectTests(HTTPPeer):
         )
         for changes in (
             {"AVRAE_LLM_MODEL": "other:free"},
+            {"AVRAE_LLM_MODEL": "z-ai/glm-5.3:free"},
             {"AVRAE_LLM_ENDPOINT": "https://other.invalid/chat/completions"},
             {"GITHUB_REF": "refs/heads/untrusted"},
             {"GITHUB_REF_PROTECTED": "false"},
@@ -364,7 +416,9 @@ class DirectTests(HTTPPeer):
         )
         for change in (
             lambda r: r.update(provider="Other"),
-            lambda r: r.update(provider_tag="decart/other"),
+            lambda r: r.update(provider_tag="decart/fp4"),
+            lambda r: r.update(provider="Decart"),
+            lambda r: r.update(model="z-ai/glm-5.3:free"),
             lambda r: r.update(model="other:free"),
             lambda r: r.update(error=MARKER),
             lambda r: r.update(unrecognized=MARKER),
@@ -434,7 +488,7 @@ class DirectTests(HTTPPeer):
             with self.assertRaises(ValueError):
                 route._check_route(dict(id=route.MODEL, endpoints=[dict(ROW, pricing=invalid)]))
         for changes in (
-            dict(tag="decart"),
+            dict(tag="primeintellect"),
             dict(model_id="other:free"),
             dict(provider_name="Other"),
             dict(status=False),
@@ -443,14 +497,20 @@ class DirectTests(HTTPPeer):
             dict(context_length=100),
             dict(max_completion_tokens=10),
             dict(pricing=None),
+            dict(supports_tool_choice=dict(auto=1)),
+            dict(supports_tool_choice=dict(auto=False)),
             *(dict(supported_parameters=sorted(route.PARAMETERS - {name})) for name in route.PARAMETERS),
         ):
             with self.assertRaises(ValueError):
                 route._check_route(dict(id=route.MODEL, endpoints=[dict(ROW, **changes)]))
-        self.route["endpoints"].append(dict(ROW, tag="decart/fp4/us"))
-        result = await self.check()
-        self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "preflight"))
-        self.assertEqual(self.posts, [])
+        old = dict(ROW, model_id="z-ai/glm-5.3:free", tag="decart/fp4", provider_name="Decart", quantization="fp4")
+        no_mode = dict(ROW)
+        del no_mode["supports_tool_choice"]
+        for endpoints in ([old], [no_mode], [ROW, dict(ROW, tag="primeintellect/mxfp8/us")], [ROW, ROW]):
+            self.route["endpoints"] = endpoints
+            result = await self.check()
+            self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "preflight"))
+            self.assertEqual(self.posts, [])
 
     async def test_generic_parser_still_rejects_vendor_metadata(self):
         from ai_dm.integrations.provider import ChatCompletions
@@ -462,7 +522,7 @@ class DirectTests(HTTPPeer):
                 value = json.loads(raw)
                 choice = value["choices"][0]
                 if name == "provider":
-                    value[name] = "Decart"
+                    value[name] = "PrimeIntellect"
                 elif name == "cost":
                     value["usage"][name] = 0
                 else:

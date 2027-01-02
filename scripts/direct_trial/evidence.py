@@ -5,6 +5,17 @@ import os
 import re
 import sys
 
+# Independent of the application and provider. Accept only fixed labels for the last failed request.
+HTTP_FAILURES = {"http-3xx", "http-4xx", "http-429", "http-5xx", "http-other"}
+TRANSPORT_FAILURES = {
+    *HTTP_FAILURES,
+    "no-status",
+    "body-200",
+    "schema-200",
+    "identity-200",
+    "accounting-200",
+}
+
 
 def check(valid):
     if not valid:
@@ -19,12 +30,20 @@ def unique_object(items):
 def summary(sha, raw):
     check(len(raw) <= 4096 and re.fullmatch("[0-9a-f]{40}", sha))
     result = json.loads(raw, object_pairs_hook=unique_object)
-    check(result.keys() == {"status", "phase", "cases"})
+    fields = {"status", "phase", "cases"}
+    if result.get("phase") == "transport" or (result.get("phase") == "preflight" and "failure" in result):
+        fields.add("failure")
+    check(result.keys() == fields)
     status, phase, cases = result["status"], result["phase"], result["cases"]
     check(status in {"PASS", "FAIL", "NOT TESTED"})
     check(phase in {"setup", "preflight", "transport", "ready", "model", "final", "complete"})
     check(type(cases) is dict and list(cases) in ([], ["one"], ["one", "two"]))
     lines = [f"Direct synthetic API trial · {status} · {phase} · {sha}"]
+    if "failure" in result:
+        failure = result["failure"]
+        allowed = HTTP_FAILURES if phase == "preflight" else TRANSPORT_FAILURES
+        check(status == "NOT TESTED" and cases and type(failure) is str and failure in allowed)
+        lines[0] += " · HTTP 429" if failure == "http-429" else f" · {failure}"
     for case, row in cases.items():
         check(row.keys() == {"passed", "posts", "replies", "metadata", "ms", "tools"})
         posts, replies, metadata, ms = (row[k] for k in ("posts", "replies", "metadata", "ms"))
@@ -34,6 +53,15 @@ def summary(sha, raw):
         check(tools.keys() <= {"location", "context", "legal_actions", "rules", "adventure"})
         check(all(type(count) is int and count == 1 for count in tools.values()))
         check(type(row["passed"]) is bool)
+        if "failure" in result:
+            if case == next(reversed(cases)):
+                check(not row["passed"])
+                if phase == "transport":
+                    check(posts == replies + 1 and metadata == 2 * posts)
+                else:
+                    check(posts == replies and metadata - 2 * posts in (1, 2))
+            else:
+                check(row["passed"])
         assertion = "unverified"
         if row["passed"]:
             check(posts == replies and metadata == 2 * posts and "location" in tools and posts >= 2)
