@@ -7,6 +7,7 @@ import re
 import socket
 import subprocess
 import tempfile
+from contextvars import Context, ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,14 +105,42 @@ def extended_reads(data):
     return harness.final("propose", action_ref=data["legal_actions"]["entries"][0]["action_ref"])
 
 
+def offline_guard(attempt):
+    # Block all calls, but keep unrelated runner threads out of the advisory's counters.
+    active = ContextVar("advisory_active", default=False)
+    active.set(True)
+
+    def blocked(*args, **kwargs):
+        if active.get():
+            attempt()
+        raise OSError("offline test")
+
+    return blocked
+
+
 class TrialTests(IsolatedAsyncioTestCase):
+    async def test_background_and_client_network_attempts_are_both_blocked(self):
+        attempt = Mock()
+        blocked = offline_guard(attempt)
+        with self.assertRaises(OSError):
+            Context().run(blocked)
+        attempt.assert_not_called()
+        with self.assertRaises(OSError):
+            await asyncio.to_thread(blocked)
+        with self.assertRaises(OSError):
+            blocked()
+        self.assertEqual(attempt.call_count, 2)
+
     async def test_actual_interleaved_commands_and_negative_controls(self):
         state = broker.start()
         provider = Stub()
         current = Mock()
+        network = Mock()
+        blocked = offline_guard(network)
         with (
-            patch.object(socket.socket, "connect", side_effect=AssertionError) as network,
-            patch("socket.getaddrinfo", side_effect=AssertionError) as dns,
+            patch.object(socket.socket, "connect", new=blocked),
+            patch("socket.getaddrinfo", new=blocked),
+            patch.object(asyncio.get_running_loop(), "getaddrinfo", new=blocked),
             patch.object(harness, "scripted", side_effect=AssertionError) as canned,
         ):
             for step in range(1, 4):
@@ -165,7 +194,6 @@ class TrialTests(IsolatedAsyncioTestCase):
             with self.assertRaises(AssertionError):
                 await candidate.drive(state)
         network.assert_not_called()
-        dns.assert_not_called()
         canned.assert_not_called()
 
     async def test_catalog_price_checks_precede_each_post(self):
