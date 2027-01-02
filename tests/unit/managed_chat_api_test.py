@@ -89,12 +89,17 @@ class Wire(asyncio.Transport):
             return
         line, *fields = head.decode().split("\r\n")
         headers = dict(field.split(": ", 1) for field in fields)
-        if len(raw) == int(headers["Content-Length"]):
-            reply = self.respond(line, headers, json.loads(raw))
-            asyncio.get_running_loop().call_soon(self.protocol.data_received, reply)
+        if len(raw) == int(headers.get("Content-Length", 0)):
+            reply = self.respond(line, headers, json.loads(raw) if raw else None)
+            if reply is None:
+                self.close()
+            else:
+                asyncio.get_running_loop().call_soon(self.protocol.data_received, reply)
 
 
-class ChatAPITests(IsolatedAsyncioTestCase):
+class HTTPPeer(IsolatedAsyncioTestCase):
+    hostname = HOSTNAME
+
     async def asyncSetUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -107,10 +112,10 @@ class ChatAPITests(IsolatedAsyncioTestCase):
 
         def respond(line, headers, body):
             self.requests.append((line, headers, body))
-            return self.reply(body)
+            return self.respond(line, headers, body)
 
         async def connect(factory, **kwargs):
-            self.assertEqual(kwargs["server_hostname"], HOSTNAME)
+            self.assertEqual(kwargs["server_hostname"], self.hostname)
             self.assertEqual(kwargs["ssl"].verify_mode, ssl.CERT_REQUIRED)
             self.assertTrue(kwargs["ssl"].check_hostname)
             protocol = factory()
@@ -128,6 +133,9 @@ class ChatAPITests(IsolatedAsyncioTestCase):
         self.connect = patched(aiohttp.TCPConnector, "_wrap_create_connection", side_effect=connect)
         patched(bootstrap, "SECRET_DIR", self.root)
 
+    def respond(self, line, headers, body):
+        return self.reply(body)
+
     @staticmethod
     def chat_reply(body):
         return http(chat(body))
@@ -139,6 +147,8 @@ class ChatAPITests(IsolatedAsyncioTestCase):
         with patch.dict(os.environ, env, clear=True), patch.object(Store, "open", return_value=Store(game.db)):
             await bootstrap.bind_runtime(game.cog.bot)
 
+
+class ChatAPITests(HTTPPeer):
     async def test_registered_exchange_retrieves_per_owner_and_confirms_once(self):
         async with saves() as restart, restart() as game:
             await self.bind(game)

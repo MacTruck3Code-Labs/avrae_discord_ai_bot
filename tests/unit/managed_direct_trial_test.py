@@ -1,0 +1,369 @@
+"""Offline direct-client trial. Real aiohttp, registration, tool parsing and engine. No provider traffic."""
+
+import asyncio
+import json
+import os
+from copy import deepcopy
+from unittest.mock import patch
+
+from ai_dm.integrations import openrouter_trial as route
+from scripts.direct_trial import run
+from tests.unit import model_acceptance as harness
+from tests.unit.managed_chat_api_test import HTTPPeer, MARKER, http
+
+ENV = {
+    "AVRAE_SELF_HOSTED": "1",
+    "GITHUB_ACTIONS": "true",
+    "GITHUB_REPOSITORY": run.REPO,
+    "GITHUB_REPOSITORY_ID": "1518579159",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "GITHUB_RUN_ID": "123456",
+    "TRIAL_RUN_ID": "123456",
+    "TRIAL_ACCOUNT": "dedicated-free-no-byok-v1",
+    "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_REF": "refs/heads/main",
+    "GITHUB_REF_PROTECTED": "true",
+    "GITHUB_WORKFLOW_REF": run.REPO + "/.github/workflows/m5-direct-trial.yml@refs/heads/main",
+    "GITHUB_WORKFLOW_SHA": "a" * 40,
+    "GITHUB_SHA": "a" * 40,
+    "TRIAL_SHA": "a" * 40,
+}
+KEY = dict(is_free_tier=True, usage=0, usage_daily=0, byok_usage=0, byok_usage_daily=0)
+ROW = dict(
+    model_id=route.MODEL,
+    tag="decart/fp4",
+    provider_name="Decart",
+    quantization="fp4",
+    status=0,
+    context_length=65536,
+    max_completion_tokens=2048,
+    supported_parameters=["tools", "tool_choice", "response_format", "structured_outputs", "max_tokens", "reasoning"],
+    pricing=dict(prompt="0", completion="0.0", request="0", internal_reasoning="0"),
+)
+
+
+def envelope(raw, number):
+    # Non-streaming Chat Completions shape from the public API overview and usage accounting docs.
+    data = json.loads(raw)
+    data.update(
+        id=f"gen-{number}",
+        model=route.MODEL,
+        provider="Decart",
+        object="chat.completion",
+        created=1750000000,
+        system_fingerprint=None,
+    )
+    data["usage"] = dict(
+        prompt_tokens=3000,
+        completion_tokens=45,
+        total_tokens=3045,
+        cost=0.0,
+        is_byok=False,
+        cost_details=dict(
+            upstream_inference_cost=None,
+            upstream_inference_prompt_cost=0,
+            upstream_inference_completions_cost=0,
+            server_tool_cost=None,
+        ),
+        prompt_tokens_details=dict(cached_tokens=0, cache_write_tokens=0, audio_tokens=0, video_tokens=0),
+        completion_tokens_details=dict(reasoning_tokens=5, audio_tokens=0, image_tokens=0),
+    )
+    choice = data["choices"][0]
+    choice.update(native_finish_reason=choice["finish_reason"], logprobs=None)
+    message = choice["message"]
+    message.update(refusal=None, reasoning=None, reasoning_details=[], annotations=[])
+    for i, call in enumerate(message.get("tool_calls", [])):
+        call.update(index=i, id="remote_" + call["id"])
+        message["content"] = ""
+    return data
+
+
+def policy(body, ignore):
+    data = {k.removeprefix("remote_"): v for k, v in harness.results(body).items()}
+    if not data:
+        return harness.batch(harness.chat_call("location"))
+    here = data["location"]
+    shelves = [s for s in here["entries"] if "bookshelf" in s["label"]]
+    if len(shelves) > 1 and not ignore:
+        return harness.final("clarify_target")
+    if "context" not in data:
+        return harness.batch(
+            harness.chat_call("context", location_ref=here["location_ref"], subject_ref=shelves[0]["ref"]),
+            harness.chat_call("legal_actions"),
+        )
+    option = next(
+        row for row in data["legal_actions"]["entries"] if row["target_ref"] == data["context"]["subject"]["ref"]
+    )
+    return harness.final("propose", action_ref=option["action_ref"])
+
+
+class DirectTests(HTTPPeer):
+    hostname = "openrouter.ai"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.key = deepcopy(KEY)
+        self.route = dict(id=route.MODEL, endpoints=[deepcopy(ROW)])
+        self.posts = []
+        self.ignore = False
+        self.change = None
+        self.status = 200
+
+    def respond(self, line, headers, body):
+        if line == "GET /api/v1/key HTTP/1.1":
+            return http(json.dumps({"data": self.key}))
+        if line == f"GET /api/v1/models/{route.MODEL}/endpoints HTTP/1.1":
+            return http(json.dumps({"data": self.route}))
+        self.assertEqual(line, "POST /api/v1/chat/completions HTTP/1.1")
+        self.posts.append(body)
+        reply = envelope(policy(body, self.ignore), len(self.posts))
+        if self.change:
+            self.change(reply)
+        return http(json.dumps(reply), self.status)
+
+    async def check(self):
+        with patch.dict(os.environ, ENV, clear=True), patch.object(harness, "scripted", side_effect=AssertionError):
+            result = await run.main()
+        for field in (MARKER, self.hostname, run.PROMPT, "authorization", "choices", "messages", "remote_"):
+            self.assertFalse(field in json.dumps(result))
+        return result
+
+    async def test_direct_decisions_follow_the_only_changed_feature(self):
+        result = await self.check()
+        self.assertEqual(result["status"], "PASS", result)
+        one, two = result["cases"].values()
+        self.assertEqual((one["posts"], two["posts"]), (3, 2))
+        self.assertEqual(one["tools"], dict(location=1, context=1, legal_actions=1))
+        self.assertEqual(two["tools"], dict(location=1))
+        self.assertEqual(self.posts[0], self.posts[3])
+        self.assertEqual(len(self.requests), 15)
+        for i, (line, headers, body) in enumerate(self.requests):
+            expected = ["/key", f"/models/{route.MODEL}/endpoints", "/chat/completions"][i % 3]
+            self.assertEqual(line.split()[1], "/api/v1" + expected)
+            self.assertEqual(headers["Host"], self.hostname)
+            self.assertTrue(headers["Authorization"] == "Bearer " + MARKER)
+            if body:
+                self.assertEqual(body["provider"]["only"], ["decart/fp4"])
+                self.assertEqual(body["provider"]["order"], ["decart/fp4"])
+                self.assertIs(body["provider"]["allow_fallbacks"], False)
+                self.assertIs(body["provider"]["require_parameters"], True)
+                self.assertEqual(
+                    body["provider"]["max_price"], dict(prompt=0, completion=0, request=0, image=0, audio=0)
+                )
+                self.assertEqual(body["model"], "z-ai/glm-5.3:free")
+                self.assertNotIn("models", body)
+                self.assertEqual(body["reasoning"], {"exclude": True})
+                self.assertNotIn(MARKER, json.dumps(body))
+                self.assertNotIn("reasoning", json.dumps(body["messages"]))
+                self.assertEqual(body["messages"][1]["content"], run.PROMPT)
+        self.assertEqual([r["max_tokens"] for r in self.posts], [1024, 979, 934, 1024, 979])
+
+    async def test_ignoring_changed_location_fails_even_with_valid_proposals(self):
+        self.ignore = True
+        result = await self.check()
+        self.assertEqual(result["status"], "FAIL", result)
+        self.assertTrue(result["cases"]["one"]["passed"])
+        self.assertFalse(result["cases"]["two"]["passed"])
+
+    async def test_metadata_is_required_again_before_second_inference(self):
+        def change(_):
+            self.key["is_free_tier"] = False
+
+        self.change = change
+        result = await self.check()
+        self.assertEqual(result["status"], "NOT TESTED")
+        self.assertEqual(result["phase"], "preflight")
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(result["cases"]["one"]["posts"], 1)
+
+    async def test_bad_accounting_and_http_failure_are_not_model_failures(self):
+        for status in (200, 429):
+            self.status = status
+            self.change = lambda r: r["usage"].update(cost=0.001)
+            result = await self.check()
+            self.assertEqual(result["status"], "NOT TESTED")
+            self.assertEqual(result["phase"], "transport")
+            self.assertEqual(result["cases"]["one"]["posts"], 1)
+        self.assertEqual(len(self.posts), 2)
+
+    async def test_metadata_disconnect_never_retries(self):
+        self.respond = lambda *_: None
+        result = await self.check()
+        self.assertEqual(result["status"], "NOT TESTED")
+        self.assertEqual(result["cases"]["one"]["metadata"], 1)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.connect.await_count, 1)
+
+    async def test_timeout_charges_attempt_and_stops(self):
+        connect = self.connect.side_effect
+
+        async def fail(factory, **kwargs):
+            if len(self.requests) == 2:
+                raise asyncio.TimeoutError(MARKER)
+            return await connect(factory, **kwargs)
+
+        self.connect.side_effect = fail
+        result = await self.check()
+        self.assertEqual(result["status"], "NOT TESTED")
+        self.assertEqual(result["cases"]["one"]["posts"], 1)
+        self.assertEqual(self.connect.await_count, 3)
+
+    async def test_invalid_model_does_not_reach_confirmation(self):
+        def mixed_batch(data):
+            calls = data["choices"][0]["message"]["tool_calls"]
+            calls.append(deepcopy(calls[0]))
+            calls[1].update(index=1, id="other")
+            calls[1]["function"]["arguments"] = json.dumps({"channel_id": 20})
+
+        for change in (
+            mixed_batch,
+            lambda r: r["choices"][0]["message"].update(reasoning=MARKER),
+            lambda r: r["choices"][0]["message"].update(refusal=MARKER),
+            lambda r: r["choices"][0].update(native_finish_reason="length"),
+            lambda r: r["choices"][0]["message"]["tool_calls"][0].update(index=1),
+            lambda r: r["choices"][0]["message"]["tool_calls"][0]["function"].update(arguments='{"offset":false}'),
+            lambda r: r["choices"][0]["message"]["tool_calls"][0]["function"].update(name=MARKER),
+        ):
+            self.change = change
+            result = await self.check()
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual(result["cases"]["one"]["posts"], 1)
+            self.assertFalse(result["cases"]["one"]["passed"])
+
+    async def test_invalid_final_schema_never_confirms(self):
+        def change(data):
+            choice = data["choices"][0]
+            if choice["finish_reason"] == "stop":
+                value = json.loads(choice["message"]["content"])
+                value["choice"]["roll"] = 20
+                choice["message"]["content"] = json.dumps(value)
+
+        self.change = change
+        result = await self.check()
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["cases"]["one"]["posts"], 3)
+        self.assertFalse(result["cases"]["one"]["passed"])
+
+    async def test_wrong_scope_model_and_trial_authorization_do_not_connect(self):
+        from ai_dm.integrations.chat_api import configured_api
+        from tests.selfhost.persistence import A
+
+        env = dict(
+            ENV,
+            AVRAE_LLM_ENDPOINT=route.ROOT + "/chat/completions",
+            AVRAE_LLM_MODEL=route.MODEL,
+            AVRAE_LLM_MODE="approved-synthetic",
+            AVRAE_LLM_SCOPES=f"{A.guild_id}/{A.channel_id}/{A.campaign_id}",
+        )
+        for changes in (
+            {"AVRAE_LLM_MODEL": "other:free"},
+            {"AVRAE_LLM_ENDPOINT": "https://other.invalid/chat/completions"},
+            {"GITHUB_REF": "refs/heads/untrusted"},
+            {"GITHUB_REF_PROTECTED": "false"},
+            {"GITHUB_RUN_ATTEMPT": "2"},
+            {"TRIAL_ACCOUNT": "paid"},
+            {"AVRAE_LLM_SCOPES": "1/2/other"},
+        ):
+            with self.assertRaises(ValueError):
+                await configured_api({**env, **changes}, self.root, trial=route.Trial(A))
+        self.dns.assert_not_called()
+
+    async def test_identity_usage_cost_and_limits_fail_before_dispatch(self):
+        from ai_dm.integrations.chat_api import configured_api
+        from ai_dm.integrations.tool_calls import ToolError
+        from tests.selfhost.persistence import A
+
+        env = dict(
+            ENV,
+            AVRAE_LLM_ENDPOINT=route.ROOT + "/chat/completions",
+            AVRAE_LLM_MODEL=route.MODEL,
+            AVRAE_LLM_MODE="approved-synthetic",
+            AVRAE_LLM_SCOPES=f"{A.guild_id}/{A.channel_id}/{A.campaign_id}",
+        )
+        body = dict(
+            model=route.MODEL,
+            messages=[],
+            n=1,
+            stream=False,
+            max_tokens=1024,
+            tools=[],
+            tool_choice="auto",
+            response_format={"type": "json_schema"},
+        )
+        for change in (
+            lambda r: r.update(provider="Other"),
+            lambda r: r.update(provider_tag="decart/other"),
+            lambda r: r.update(model="other:free"),
+            lambda r: r.update(error=MARKER),
+            lambda r: r.update(unrecognized=MARKER),
+            lambda r: r["choices"][0]["message"].update(error=MARKER),
+            lambda r: r["choices"][0].update(error=MARKER),
+            lambda r: r["usage"].update(is_byok=True),
+            lambda r: r["usage"].pop("cost"),
+            lambda r: r["usage"].update(cost=False),
+            lambda r: r["usage"]["cost_details"].update(upstream_inference_prompt_cost=0.1),
+            lambda r: r["usage"].update(total_tokens=3044),
+            lambda r: r["usage"].update(completion_tokens=1025, total_tokens=4025),
+            lambda r: r["usage"].update(prompt_tokens=16384, total_tokens=16429),
+            lambda r: r["usage"]["completion_tokens_details"].update(reasoning_tokens=46),
+            lambda r: r["usage"].update(server_tool_use_details={"tool_calls_executed": 1}),
+        ):
+            self.change = change
+            profile = route.Trial(A)
+            api = await configured_api(env, self.root, trial=profile)
+            with self.assertRaises(ToolError):
+                await api.post(body)
+            self.assertEqual((profile.attempts, profile.validated), (1, 0))
+            self.assertEqual(profile.phase, "transport")
+        self.assertFalse(route._zero(route._decode('{"cost":1e-9999}')["cost"]))
+
+    async def test_unavailable_ambiguous_or_paid_route_never_posts(self):
+        for changes in (
+            dict(tag="decart"),
+            dict(provider_name="Other"),
+            dict(status=False),
+            dict(status=1),
+            dict(quantization="fp8"),
+            dict(context_length=100),
+            dict(max_completion_tokens=10),
+            dict(pricing={"prompt": 0}),
+            dict(pricing={**ROW["pricing"], "request": "1e-9999"}),
+            dict(pricing={**ROW["pricing"], "extra": False}),
+            *(dict(supported_parameters=sorted(route.PARAMETERS - {name})) for name in route.PARAMETERS),
+        ):
+            with self.assertRaises(ValueError):
+                route._check_route(dict(id=route.MODEL, endpoints=[dict(ROW, **changes)]))
+        self.route["endpoints"].append(dict(ROW, tag="decart/fp4/us"))
+        result = await self.check()
+        self.assertEqual((result["status"], result["phase"]), ("NOT TESTED", "preflight"))
+        self.assertEqual(self.posts, [])
+
+    async def test_generic_parser_still_rejects_vendor_metadata(self):
+        from ai_dm.integrations.provider import ChatCompletions
+        from ai_dm.integrations.tool_calls import ToolError
+        from tests.unit.managed_tool_provider_test import REQUEST, TOOLS, Answer, answer, batch, call
+
+        for raw in (batch(call()), answer()):
+            for name in ("provider", "native_finish_reason", "cost"):
+                value = json.loads(raw)
+                choice = value["choices"][0]
+                if name == "provider":
+                    value[name] = "Decart"
+                elif name == "cost":
+                    value["usage"][name] = 0
+                else:
+                    choice[name] = choice["finish_reason"]
+
+                async def post(body):
+                    return json.dumps(value)
+
+                reads = []
+
+                async def lookup(request):
+                    reads.append(request)
+
+                with self.assertRaises(ToolError):
+                    await ChatCompletions("generic", post).complete_with_tools(
+                        REQUEST, tools=TOOLS, lookup=lookup, final=Answer
+                    )
+                self.assertEqual(reads, [])

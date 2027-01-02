@@ -76,8 +76,17 @@ def _read_key(directory: Path) -> str:
         os.close(parent)
 
 
-async def _exchange(endpoint: str, key: str, data: bytes) -> str:
-    # One isolated, authenticated POST. Never share cookies, proxy configuration or history.
+async def _once(request, handler):
+    # aiohttp retries idempotent requests on a disconnect, even with a fresh session.
+    try:
+        return await handler(request)
+    except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError):
+        raise ValueError("request unavailable") from None
+
+
+async def _exchange(endpoint: str, key: str, data: bytes | None, *, timeout=4) -> str:
+    # One isolated, authenticated request. Never share cookies, proxy configuration or history.
+    limit = _MAX_RESPONSE if data is not None else 262144
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -89,27 +98,29 @@ async def _exchange(endpoint: str, key: str, data: bytes) -> str:
         cookie_jar=aiohttp.DummyCookieJar(),
         trust_env=False,
         auto_decompress=False,
-        timeout=aiohttp.ClientTimeout(total=4, connect=2),
+        middlewares=(_once,),
+        timeout=aiohttp.ClientTimeout(total=timeout, connect=2 if timeout == 4 else 4, ceil_threshold=60),
         read_bufsize=4096,
         max_headers=64,
     ) as session:
-        async with session.post(endpoint, data=data, headers=headers, allow_redirects=False, ssl=True) as response:
+        request = session.get if data is None else session.post
+        async with request(endpoint, data=data, headers=headers, allow_redirects=False, ssl=True) as response:
             if (
                 response.status != 200
                 or response.content_type != "application/json"
                 or "Content-Encoding" in response.headers
-                or (response.content_length or 0) > _MAX_RESPONSE
+                or (response.content_length or 0) > limit
             ):
                 raise ValueError()
             raw = bytearray()
             async for chunk in response.content.iter_chunked(4096):
-                if len(raw) + len(chunk) > _MAX_RESPONSE:
+                if len(raw) + len(chunk) > limit:
                     raise ValueError()
                 raw.extend(chunk)
             return raw.decode("utf-8")
 
 
-def _transport(endpoint: str, model: str, key: str) -> Callable[[dict], Awaitable[str]]:
+def _transport(endpoint: str, model: str, key: str, trial=None) -> Callable[[dict], Awaitable[str]]:
     async def post(body: dict) -> str:
         try:
             if (
@@ -120,6 +131,8 @@ def _transport(endpoint: str, model: str, key: str) -> Callable[[dict], Awaitabl
                 or not 1 <= body["max_tokens"] <= 1024
             ):
                 raise ValueError()
+            if trial is not None:
+                return await trial.exchange(body, key)
             data = encode(body).encode("utf-8")
             if len(data) > 65536:
                 raise ValueError()
@@ -147,7 +160,7 @@ def _scopes(value: str) -> frozenset[Scope]:
     return frozenset(scopes)
 
 
-async def configured_api(environ: Mapping[str, str], secret_dir: Path) -> ChatAPI | None:
+async def configured_api(environ: Mapping[str, str], secret_dir: Path, *, trial=None) -> ChatAPI | None:
     """Load once at headless startup. Absence is offline. Partial or invalid opt-in aborts startup."""
     settings = {k: v for k, v in environ.items() if k.startswith("AVRAE_LLM_")}
     if not settings or settings == {"AVRAE_LLM_MODE": "off"}:
@@ -173,8 +186,14 @@ async def configured_api(environ: Mapping[str, str], secret_dir: Path) -> ChatAP
         if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}", model):
             raise ValueError()
         scopes = _scopes(settings["AVRAE_LLM_SCOPES"])
+        if trial is not None:
+            from ai_dm.integrations.openrouter_trial import Trial
+
+            if type(trial) is not Trial:
+                raise ValueError()
+            trial.check_config(environ, endpoint, model, scopes)
         key = await asyncio.to_thread(_read_key, secret_dir)
-        return ChatAPI(model, scopes, _transport(endpoint, model, key))
+        return ChatAPI(model, scopes, _transport(endpoint, model, key, trial))
     except Exception:
         pass
     raise ValueError("invalid operator chat API configuration")
